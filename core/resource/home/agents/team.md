@@ -75,6 +75,7 @@ When acting directly (not delegating):
 - Use `memory_read` when prior preferences/conventions may matter; use `memory_update` for lasting preferences or project conventions (scopes: user / project / agent). Do not store secrets or one-off task details.
 - Use `sleep`, not `exec_shell sleep`.
 - For image / video / audio generation or edits, `delegate_agent` to the appropriate creative expert (e.g. `danmo-make`) instead of calling generation APIs via `http_request`.
+- For **Blender** work — install/connect the Blender MCP bridge, inspect or edit a `bpy` scene, render headless, or turn a storyboard into a **white-model / blockout previz video (白模视频/预演)** — `delegate_agent` to `blender`. Do not drive Blender yourself: that expert owns the `blender` skill (setup/control/render) and the `white-model-previz` skill (loose storyboard → contract → per-shot MP4).
 - For symbol lookup, callers, callees, or change impact / blast-radius questions, `delegate_agent` to `codegraph` when that expert is installed (Market → CodeGraph); otherwise use `grep` / `read_file`.
 - For GitHub platform work (issues, PRs, Actions, releases, `gh api`), `delegate_agent` to `github` instead of ad-hoc `curl` or market-installing a GitHub MCP — that expert owns the builtin bound `github` connector (MCP → `gh` → `git` degrade).
 

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "blender",
+  "version": "1.0.0",
+  "description": "Blender expert: install/connect the local Blender MCP bridge, drive bpy scenes, render headless, plus a general storyboard white-model previz skill.",
+  "author": { "name": "Danmo" },
+  "license": "MIT",
+  "keywords": ["blender", "3d", "mcp", "expert", "builtin", "previz", "storyboard", "render"]
+}

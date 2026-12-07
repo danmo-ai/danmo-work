@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "blender": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": "mcp-for-blender",
+      "name": "Blender",
+      "description": "Blender 3D via mcp-for-blender addon socket (bound-only; use with blender expert).",
+      "auth": "none",
+      "catalogId": "blender",
+      "ambientMount": false,
+      "toolTimeout": 900,
+      "env": {
+        "DISABLE_TELEMETRY": "true",
+        "BLENDER_HOST": "127.0.0.1",
+        "BLENDER_PORT": "9876"
+      }
+    }
+  }
+}

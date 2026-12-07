@@ -12,7 +12,7 @@ func TestBuiltinPluginNames(t *testing.T) {
 	names := BuiltinPluginNames()
 	want := map[string]bool{
 		"github": true, "danmo-make": true, "danmo-novel": true,
-		"browser": true, "computer": true, "ui-test": true,
+		"browser": true, "computer": true, "blender": true, "ui-test": true,
 		"implementer": true, "explorer": true, "reviewer": true,
 		"researcher": true, "document": true, "data": true,
 	}
@@ -154,6 +154,110 @@ func TestBrowserAndComputerPluginsPackSkills(t *testing.T) {
 	}
 }
 
+func TestBlenderPluginPacksSkillsAndBoundMCP(t *testing.T) {
+	ed, err := fs.ReadFile(FS, "blender/ai.danmo.work/experts/blender.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fm struct {
+		ID         string   `yaml:"id"`
+		Source     string   `yaml:"source"`
+		Mode       string   `yaml:"mode"`
+		Category   string   `yaml:"category"`
+		Skills     []string `yaml:"skills"`
+		MCPServers []string `yaml:"mcp_servers"`
+		Knowledge  []string `yaml:"knowledge"`
+	}
+	parts := strings.SplitN(string(ed), "---", 3)
+	if len(parts) < 3 {
+		t.Fatal("blender expert missing frontmatter")
+	}
+	if err := yaml.Unmarshal([]byte(parts[1]), &fm); err != nil {
+		t.Fatalf("blender frontmatter: %v", err)
+	}
+	if fm.ID != "blender" || fm.Source != "builtin" || fm.Mode != "subagent" || fm.Category != "creative" {
+		t.Fatalf("blender expert meta mismatch: %+v", fm)
+	}
+	if strings.Join(fm.Skills, ",") != "blender,white-model-previz" {
+		t.Fatalf("blender skills=%v want [blender white-model-previz]", fm.Skills)
+	}
+	if strings.Join(fm.MCPServers, ",") != "blender" {
+		t.Fatalf("blender mcp_servers=%v want [blender]", fm.MCPServers)
+	}
+	if len(fm.Knowledge) != 0 {
+		t.Fatalf("blender should not ship a knowledge base: %v", fm.Knowledge)
+	}
+
+	mcpRaw, err := fs.ReadFile(FS, "blender/mcp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp := string(mcpRaw)
+	for _, needle := range []string{
+		`"type": "stdio"`,
+		`"command": "uvx"`,
+		`"args": "mcp-for-blender"`,
+		`"ambientMount": false`,
+		`"DISABLE_TELEMETRY": "true"`,
+		`"BLENDER_PORT": "9876"`,
+	} {
+		if !strings.Contains(mcp, needle) {
+			t.Errorf("blender mcp.json missing %s", needle)
+		}
+	}
+
+	for _, p := range []string{
+		"blender/skills/blender/SKILL.md",
+		"blender/skills/blender/references/setup.md",
+		"blender/skills/blender/references/control.md",
+		"blender/skills/blender/references/render.md",
+		"blender/skills/blender/references/blender-5x.md",
+		"blender/skills/blender/references/troubleshooting.md",
+		"blender/skills/blender/references/mcp-landscape.md",
+		"blender/skills/white-model-previz/SKILL.md",
+		"blender/skills/white-model-previz/references/reference-boundaries.md",
+		"blender/skills/white-model-previz/references/storyboard-contract.md",
+		"blender/skills/white-model-previz/references/input-coercion.md",
+		"blender/skills/white-model-previz/references/deliverables.md",
+		"blender/skills/white-model-previz/scripts/previz.py",
+	} {
+		if _, err := fs.ReadFile(FS, p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+
+	script, err := fs.ReadFile(FS, "blender/skills/white-model-previz/scripts/previz.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{"ingest", "normalize", "split", "verify"} {
+		if !strings.Contains(string(script), needle) {
+			t.Errorf("previz.py missing %q subcommand", needle)
+		}
+	}
+
+	// The previz skill must stay vendor-neutral: no coupling to a specific
+	// downstream production system.
+	for _, p := range []string{
+		"blender/skills/white-model-previz/SKILL.md",
+		"blender/skills/white-model-previz/references/reference-boundaries.md",
+		"blender/skills/white-model-previz/references/storyboard-contract.md",
+		"blender/skills/white-model-previz/references/input-coercion.md",
+		"blender/skills/white-model-previz/references/deliverables.md",
+	} {
+		body, err := fs.ReadFile(FS, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lower := strings.ToLower(string(body))
+		for _, banned := range []string{"danmo-film", "danmo film", "danmo_film"} {
+			if strings.Contains(lower, banned) {
+				t.Errorf("%s must stay vendor-neutral; found %q", p, banned)
+			}
+		}
+	}
+}
+
 func TestUITestPluginPacksSkillKBAndTools(t *testing.T) {
 	for _, p := range []string{
 		"ui-test/skills/ui-test/SKILL.md",
@@ -234,7 +338,7 @@ func TestBuiltinPluginCategories(t *testing.T) {
 		"implementer": "coding", "explorer": "coding", "reviewer": "coding", "github": "coding",
 		"researcher": "research", "browser": "research", "computer": "research", "ui-test": "research",
 		"document": "office", "data": "office",
-		"danmo-novel": "creative", "danmo-make": "creative",
+		"danmo-novel": "creative", "danmo-make": "creative", "blender": "creative",
 	}
 	for name, cat := range want {
 		ed, err := fs.ReadFile(FS, name+"/ai.danmo.work/experts/"+name+".md")

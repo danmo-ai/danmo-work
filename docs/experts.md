@@ -81,6 +81,7 @@ delegate_agent(agent_id="<id>", goal="...")
 | 职场写作 | `data` | Data | 专家 |
 | 创作 | `danmo-novel` | Danmo Novel | 专家 + skill + bound MCP（生成在 danmo-novel 内，candidate-accept） |
 | 创作 | `danmo-make` | Danmo Make | 专家 + skill + bound MCP |
+| 创作 | `blender` | Blender | 专家 + 2 个 skill（`blender` 工具机制 / `white-model-previz` 预演 SOP）+ bound MCP（`uvx mcp-for-blender`，仅绑定） |
 
 **Comms 已并入 Document**：职场沟通写作不再单独召唤 `comms`。
 
@@ -124,6 +125,47 @@ delegate_agent(agent_id="<id>", goal="...")
 6. 写入项目内 `ui-tests/runs/<YYYYMMDD-HHMMSS>/report.md`，按专家输出格式交 SUMMARY / CHANGES / RESULTS / ARTIFACTS。
 
 沙箱：容器后端设 `runtime.sandbox.profile=desktop`（Xvfb + Chromium CDP + noVNC），见 [agent-desktop-sandbox.md](./agent-desktop-sandbox.md)。禁止脚手架 Playwright / Cypress；`exec_shell` 不用于点 UI。
+
+---
+
+## 4c. Blender 专家（简介）
+
+`blender` 是本地 Blender 专家：**工具机制**与**预演领域 SOP** 分成两个技能，放在同一个插件里。
+
+| 技能 | 负责 |
+|------|------|
+| `blender` | 装 uv/addon、连接 MCP、`bpy` 场景操控、headless 渲染、5.x API 陷阱、排障 |
+| `white-model-previz` | 分镜归一、参考边界、几何校验、逐镜导出、交付口径（厂商中立） |
+
+### 一次性安装
+
+1. 装 `uv`（`brew install uv` / 官方 installer / `winget install astral-sh.uv`），确认 `uvx --version`。
+2. `uvx mcp-for-blender install-addon`。
+3. Blender → `Edit → Preferences → Add-ons` → 启用 `Interface: MCP for Blender` → 视口 `N` 面板 → **Start MCP Server**。
+4. 重启应用，让插件 MCP（`uvx mcp-for-blender`，`127.0.0.1:9876`）重新 spawn。
+
+> 官方 Blender Lab addon 与社区 addon 默认都用 **9876**，同一时刻只允许一个。切换方法见插件技能 `blender/references/setup.md`。
+
+### 委派路径
+
+Team（主链）**不要直接操作 Blender**。说「让 blender 专家……」「做白模预演」「把这份分镜转成白模视频」时，Team 走 `delegate_agent` 到 `blender` 专家：
+
+1. 专家先 `read_skill(blender)`，预演目标再 `read_skill(white-model-previz)`。
+2. `get_addon_status` / `get_scene_info` 探测；不通就按 `setup.md` 处理，不猜。
+3. `execute_blender_code` 只做搭建与短预览；长渲染走 `exec_shell` 的 `blender --background`。
+
+### 通用分镜输入
+
+`white-model-previz` 不假设任何特定制作系统。接受自由文本、CSV/TSV、Markdown 表格、半结构化 JSON 或已是合约的 JSON：
+
+```bash
+python3 ~/.danmo-work/plugins/blender/skills/white-model-previz/scripts/previz.py \
+  ingest storyboard.md -o build/storyboard.json      # 推导字段 + assumptions
+python3 .../previz.py normalize build/storyboard.json -o build/previz_manifest.json
+python3 .../previz.py verify build/previz_manifest.json exports --master exports/master.mp4
+```
+
+`ingest` 的每个推导都写进 `inferred` / `assumptions[]` 并生成 `ingest_review.md`；专家必须先把这些假设回述给用户再建模。`--strict` 可禁止任何推导。
 
 ---
 

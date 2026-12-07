@@ -214,8 +214,8 @@ func TestBuiltinPluginsRegisterExpertsAndMCP(t *testing.T) {
 	}
 
 	list := pm.ListInstalled()
-	if len(list) < 12 {
-		t.Fatalf("installed plugins=%d want >=12", len(list))
+	if len(list) < 13 {
+		t.Fatalf("installed plugins=%d want >=13", len(list))
 	}
 	var dnovel, uiTest *domain.PluginInstalled
 	for i := range list {
@@ -275,5 +275,36 @@ func TestBuiltinPluginsRegisterExpertsAndMCP(t *testing.T) {
 	}
 	if !strings.Contains(string(skillBody), "mcp_danmo_novel") {
 		t.Fatalf("danmo-novel SKILL.md should reference MCP tools, got %d bytes", len(skillBody))
+	}
+
+	// blender: bound-only stdio MCP (uvx mcp-for-blender) + two skills.
+	bl, err := mm.Get(context.Background(), "blender")
+	if err != nil {
+		t.Fatalf("blender mcp: %v", err)
+	}
+	if bl.AmbientMount {
+		t.Fatal("blender mcp must be bound-only")
+	}
+	if bl.Transport != "stdio" || bl.Command != "uvx" || !strings.Contains(bl.Args, "mcp-for-blender") {
+		t.Fatalf("blender mcp should be stdio uvx mcp-for-blender: %+v", bl)
+	}
+	if !strings.Contains(bl.Env, "DISABLE_TELEMETRY=true") || !strings.Contains(bl.Env, "BLENDER_PORT=9876") {
+		t.Fatalf("blender mcp env=%q", bl.Env)
+	}
+	blAgent, err := am.Get(context.Background(), "blender")
+	if err != nil {
+		t.Fatalf("blender expert: %v", err)
+	}
+	if !blAgent.Builtin || blAgent.Mode != domain.AgentModeSubagent {
+		t.Fatalf("blender agent: %+v", blAgent)
+	}
+	for _, name := range []string{"blender", "white-model-previz"} {
+		sk, err := sm.Get(context.Background(), name)
+		if err != nil {
+			t.Fatalf("%s skill: %v", name, err)
+		}
+		if !strings.Contains(sk.Dir, filepath.Join("blender", "skills", name)) {
+			t.Fatalf("%s skill Dir=%q", name, sk.Dir)
+		}
 	}
 }
