@@ -433,6 +433,14 @@ impl NativeApp {
         }
     }
 
+    fn project_label(&self, id: &str) -> String {
+        self.projects
+            .iter()
+            .find(|project| project.id == id)
+            .map(project_display_name)
+            .unwrap_or_else(|| id.to_owned())
+    }
+
     fn current_project(&self) -> Option<String> {
         self.current()
             .and_then(|session| session.project_id.clone())
@@ -1261,7 +1269,11 @@ impl NativeApp {
                                     inspector_kv(
                                         ui,
                                         "项目",
-                                        session.project_id.as_deref().unwrap_or("—"),
+                                        &session
+                                            .project_id
+                                            .as_deref()
+                                            .map(|id| self.project_label(id))
+                                            .unwrap_or_else(|| "—".to_owned()),
                                     );
                                 } else {
                                     inspector_empty(ui, "选择一个会话查看详情。");
@@ -2580,6 +2592,30 @@ struct SessionGroup<'a> {
     sessions: Vec<&'a SessionDto>,
 }
 
+fn project_display_name(project: &ProjectDto) -> String {
+    let name = project.name.trim();
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    if !project.directory.trim().is_empty() {
+        if let Some(base) = std::path::Path::new(&project.directory)
+            .file_name()
+            .and_then(|base| base.to_str())
+        {
+            if !base.is_empty() {
+                return base.to_owned();
+            }
+        }
+    }
+    format!("未命名项目 · {}", short_id(&project.id))
+}
+
+fn short_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    let start = chars.len().saturating_sub(6);
+    chars[start..].iter().collect()
+}
+
 fn session_groups<'a>(
     sessions: &'a [SessionDto],
     projects: &[ProjectDto],
@@ -2608,11 +2644,7 @@ fn session_groups<'a>(
         let list = by_project.remove(project.id.as_str()).unwrap_or_default();
         groups.push(SessionGroup {
             id: project.id.clone(),
-            name: if project.name.is_empty() {
-                project.id.clone()
-            } else {
-                project.name.clone()
-            },
+            name: project_display_name(project),
             sessions: list,
         });
     }
@@ -2651,4 +2683,34 @@ fn truncate(text: &str, max: usize) -> String {
         result.push('…');
     }
     result
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    fn project(name: &str, directory: &str, id: &str) -> ProjectDto {
+        ProjectDto {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            directory: directory.to_owned(),
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn project_name_falls_back_to_directory_then_id() {
+        assert_eq!(
+            project_display_name(&project("Danmo", "/tmp/x", "p1")),
+            "Danmo"
+        );
+        assert_eq!(
+            project_display_name(&project("", "/Users/me/coding/danmo-work", "p2")),
+            "danmo-work"
+        );
+        assert_eq!(
+            project_display_name(&project("", "", "proj-178412811056865000")),
+            "未命名项目 · 865000"
+        );
+    }
 }

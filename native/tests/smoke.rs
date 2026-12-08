@@ -166,11 +166,15 @@ fn left_sidebar_groups_by_project() {
     assert!(harness.query_all_by_label("Danmo Novel").next().is_some());
     assert!(harness.query_all_by_label("浏览器回归").next().is_some());
 
-    harness.get_by_label("danmo-work").click();
+    harness
+        .get_by_role_and_label(egui::Role::Button, "danmo-work")
+        .click();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("浏览器回归").next().is_none());
 
-    harness.get_by_label("danmo-work").click();
+    harness
+        .get_by_role_and_label(egui::Role::Button, "danmo-work")
+        .click();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("浏览器回归").next().is_some());
 }
