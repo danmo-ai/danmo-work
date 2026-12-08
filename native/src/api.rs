@@ -45,6 +45,60 @@ pub struct AgentDto {
     /// `primary` agents can own a session; `subagent` experts cannot.
     #[serde(default)]
     pub mode: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// Durable memory row from `GET /memories`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub scope_id: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Table summary from `GET /tables`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableInfoDto {
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub scope_id: String,
+    #[serde(default)]
+    pub table: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
+/// Table row from `GET /tables/:table/rows`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableRowDto {
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub scope_id: String,
+    #[serde(default)]
+    pub table: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 /// Inline image attachment accepted by `POST /sessions` and `POST /turns`.
@@ -301,6 +355,16 @@ impl Api {
         &self.base
     }
 
+    /// Typed GET for module pages that keep their DTOs local.
+    pub fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.get(path)
+    }
+
+    /// POST without a body, for module actions such as reset / toggle / run.
+    pub fn post_action(&self, path: &str) -> Result<(), String> {
+        self.post_json(path, serde_json::json!({}))
+    }
+
     pub fn sessions(&self) -> Result<Vec<SessionDto>, String> {
         self.get("/sessions")
     }
@@ -315,6 +379,64 @@ impl Api {
 
     pub fn agents(&self) -> Result<Vec<AgentDto>, String> {
         self.get("/agents")
+    }
+
+    pub fn memories(
+        &self,
+        project_id: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<Vec<MemoryDto>, String> {
+        let mut path = String::from("/memories?allAgents=true");
+        if let Some(project_id) = project_id {
+            path.push_str(&format!("&projectId={}", encode_query(project_id)));
+        }
+        if let Some(agent_id) = agent_id {
+            path.push_str(&format!("&agentId={}", encode_query(agent_id)));
+        }
+        self.get(&path)
+    }
+
+    pub fn tables(
+        &self,
+        project_id: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<Vec<TableInfoDto>, String> {
+        let mut path = String::from("/tables");
+        let mut query: Vec<String> = Vec::new();
+        if let Some(project_id) = project_id {
+            query.push(format!("projectId={}", encode_query(project_id)));
+        }
+        if let Some(agent_id) = agent_id {
+            query.push(format!("agentId={}", encode_query(agent_id)));
+        }
+        if !query.is_empty() {
+            path.push('?');
+            path.push_str(&query.join("&"));
+        }
+        self.get(&path)
+    }
+
+    pub fn table_rows(
+        &self,
+        scope: &str,
+        scope_id: &str,
+        table: &str,
+    ) -> Result<Vec<TableRowDto>, String> {
+        self.get(&format!(
+            "/tables/{}/rows?scope={}&scopeId={}&limit=100",
+            encode_query(table),
+            encode_query(scope),
+            encode_query(scope_id)
+        ))
+    }
+
+    pub fn delete_memory(&self, scope: &str, scope_id: &str, key: &str) -> Result<(), String> {
+        self.delete_url(&format!(
+            "/memories?scope={}&scopeId={}&key={}",
+            encode_query(scope),
+            encode_query(scope_id),
+            encode_query(key)
+        ))
     }
 
     pub fn llm_configs(&self) -> Result<Vec<LLMConfigDto>, String> {

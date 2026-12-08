@@ -1,0 +1,343 @@
+//! Usage module: token accounting from `/usage/*`.
+
+use danmo_ui::egui::{self, RichText, ScrollArea};
+use danmo_ui::prelude::*;
+
+use super::dto::{UsageAgents, UsageModels, UsageRow, UsageSeries, UsageSummary};
+use super::{
+    empty_block, error_block, format_compact, format_count, loading_block, page_header, stat_tile,
+};
+use super::{ModuleCtx, Remote};
+
+#[derive(Default)]
+pub struct UsageModule {
+    summary: Remote<UsageSummary>,
+    series: Remote<UsageSeries>,
+    models: Remote<UsageModels>,
+    agents: Remote<UsageAgents>,
+    tab: usize,
+}
+
+impl UsageModule {
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let refresh = page_header(
+            ui,
+            ctx.theme,
+            "用量",
+            "Token 统计来自 GET /usage/*，与 Web 用量页同源。",
+        );
+        if refresh {
+            self.summary.reset();
+            self.series.reset();
+            self.models.reset();
+            self.agents.reset();
+        }
+        if !ctx.network {
+            self.seed_demo();
+        }
+        ctx.load(&mut self.summary, |api| api.get_json("/usage/summary"));
+        ctx.load(&mut self.series, |api| api.get_json("/usage/series"));
+        ctx.load(&mut self.models, |api| api.get_json("/usage/models"));
+        ctx.load(&mut self.agents, |api| api.get_json("/usage/agents"));
+
+        let tabs = [
+            TabItem::new("概览"),
+            TabItem::new("模型"),
+            TabItem::new("Agents"),
+        ];
+        PillTabs::new("native-usage-tabs", &mut self.tab, &tabs).show(ui);
+        ui.add_space(12.0);
+
+        eprintln!("USAGE before scroll avail={}", ui.available_width());
+        ScrollArea::vertical()
+            .id_salt("native-usage-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                eprintln!("USAGE inside scroll avail={}", ui.available_width());
+                match self.tab {
+                    0 => self.overview(ui, ctx),
+                    1 => self.breakdown_models(ui, ctx),
+                    _ => self.breakdown_agents(ui, ctx),
+                }
+            });
+    }
+
+    fn overview(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let theme = ctx.theme;
+        if let Some(error) = self.summary.error().cloned() {
+            error_block(ui, error.as_str());
+            return;
+        }
+        let Some(summary) = self.summary.value().cloned() else {
+            if self.summary.loading() {
+                loading_block(ui);
+            }
+            return;
+        };
+        let width = ui.available_width();
+        let tiles: Vec<(&str, String, String)> = vec![
+            (
+                "总 Tokens",
+                format_compact(summary.total_tokens),
+                String::new(),
+            ),
+            ("输入", format_compact(summary.prompt_tokens), String::new()),
+            (
+                "输出",
+                format_compact(summary.completion_tokens),
+                String::new(),
+            ),
+            (
+                "缓存读取",
+                format_compact(summary.cache_read_tokens),
+                format!(
+                    "缓存占比 {}",
+                    percent(summary.cache_read_tokens, summary.prompt_tokens)
+                ),
+            ),
+            ("调用次数", format_count(summary.call_count), String::new()),
+            ("轮次", format_count(summary.turn_count), String::new()),
+            (
+                "平均每轮",
+                format_compact(summary.avg_turn_tokens),
+                String::new(),
+            ),
+            (
+                "单次最大输入",
+                format_compact(summary.max_prompt_tokens),
+                String::new(),
+            ),
+        ];
+        let per_row = if width > 940.0 {
+            4
+        } else if width > 640.0 {
+            3
+        } else {
+            2
+        };
+        let gap = 8.0;
+        let tile_width = ((width - gap * (per_row as f32 - 1.0)) / per_row as f32).max(140.0);
+        for chunk in tiles.chunks(per_row) {
+            ui.horizontal(|ui| {
+                for (label, value, hint) in chunk {
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(tile_width, 76.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(tile_width);
+                            ui.set_min_height(76.0);
+                            stat_tile(ui, theme, label, value.as_str(), hint.as_str());
+                        },
+                    );
+                    ui.add_space(gap);
+                }
+            });
+            ui.add_space(gap);
+        }
+        ui.add_space(16.0);
+
+        ui.label(
+            RichText::new("按天用量")
+                .size(12.0)
+                .color(theme.palette.label_tertiary),
+        );
+        ui.add_space(6.0);
+        let points = self
+            .series
+            .value()
+            .map(|series| series.points.clone())
+            .unwrap_or_default();
+        if points.is_empty() {
+            if self.series.loading() {
+                Skeleton::new(ui.available_width(), 100.0).show(ui);
+            } else {
+                empty_block(
+                    ui,
+                    Icon::Code,
+                    "还没有用量记录",
+                    "完成一轮对话后这里会出现曲线。",
+                );
+            }
+            return;
+        }
+        let chart_points: Vec<ChartPoint> = points
+            .iter()
+            .map(|point| {
+                ChartPoint::new(
+                    short_date(point.period_start.as_str()),
+                    point.total_tokens as f64,
+                )
+            })
+            .collect();
+        BarChart::new("native-usage-series", &chart_points)
+            .name("Tokens")
+            .height(150.0)
+            .tone(Tone::Accent)
+            .show(ui);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("按天总量，悬停查看明细")
+                .size(11.0)
+                .color(theme.palette.label_quaternary),
+        );
+    }
+
+    fn breakdown_models(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let rows = self
+            .models
+            .value()
+            .map(|models| models.models.clone())
+            .unwrap_or_default();
+        self.breakdown(ui, ctx, rows, "还没有模型用量");
+    }
+
+    fn breakdown_agents(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let rows = self
+            .agents
+            .value()
+            .map(|agents| agents.agents.clone())
+            .unwrap_or_default();
+        self.breakdown(ui, ctx, rows, "还没有 Agent 用量");
+    }
+
+    fn breakdown(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, rows: Vec<UsageRow>, empty: &str) {
+        let theme = ctx.theme;
+        if rows.is_empty() {
+            empty_block(ui, Icon::Code, empty, "统计来自历史相册与调用日志。");
+            return;
+        }
+        let total: i64 = rows.iter().map(|row| row.total_tokens).sum();
+        for row in rows.iter().take(40) {
+            let share = if total > 0 {
+                row.total_tokens as f32 / total as f32
+            } else {
+                0.0
+            };
+            egui::Frame::new()
+                .fill(theme.palette.surface_inset)
+                .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(row.ref_id.as_str())
+                                .size(12.0)
+                                .color(theme.palette.label_primary),
+                        );
+                        Badge::new(format_compact(row.total_tokens))
+                            .tone(Tone::Accent)
+                            .show(ui);
+                        Badge::new(format!("{:.0}%", share * 100.0))
+                            .bordered(false)
+                            .show(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} 次 · 输入 {} · 输出 {}",
+                                    format_count(row.call_count),
+                                    format_compact(row.prompt_tokens),
+                                    format_compact(row.completion_tokens)
+                                ))
+                                .size(11.0)
+                                .color(theme.palette.label_quaternary),
+                            );
+                        });
+                    });
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(ui.available_width(), 3.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(2),
+                        theme.palette.fill_muted,
+                    );
+                    let mut filled = rect;
+                    filled.set_width((rect.width() * share.clamp(0.0, 1.0)).max(2.0));
+                    ui.painter().rect_filled(
+                        filled,
+                        egui::CornerRadius::same(2),
+                        theme.palette.accent,
+                    );
+                });
+            ui.add_space(6.0);
+        }
+    }
+
+    fn seed_demo(&mut self) {
+        if self.summary.value().is_some() {
+            return;
+        }
+        self.summary.set(UsageSummary {
+            prompt_tokens: 18_240_000,
+            completion_tokens: 640_000,
+            total_tokens: 18_880_000,
+            cache_read_tokens: 12_100_000,
+            call_count: 412,
+            max_prompt_tokens: 96_000,
+            turn_count: 88,
+            avg_turn_tokens: 214_545,
+        });
+        self.series.set(UsageSeries {
+            points: (0..14)
+                .map(|index| {
+                    let total = 480_000 + (index as i64 % 5) * 260_000;
+                    let day = 25 + index;
+                    let (month, day) = if day > 30 { (12, day - 30) } else { (11, day) };
+                    super::dto::UsagePoint {
+                        period_start: format!("2026-{month:02}-{day:02}T00:00:00Z"),
+                        prompt_tokens: total,
+                        completion_tokens: total / 12,
+                        total_tokens: total + total / 12,
+                        call_count: 12 + index as i64,
+                    }
+                })
+                .collect(),
+        });
+        self.models.set(UsageModels {
+            models: vec![
+                usage_row("claude-sonnet-4.6", 9_400_000, 22),
+                usage_row("deepseek/deepseek-flash", 5_200_000, 8),
+                usage_row("gpt-5.2", 3_100_000, 4),
+            ],
+        });
+        self.agents.set(UsageAgents {
+            agents: vec![
+                usage_row("team", 12_400_000, 30),
+                usage_row("reviewer", 3_200_000, 9),
+                usage_row("explorer", 1_800_000, 5),
+            ],
+        });
+    }
+}
+
+fn usage_row(id: &str, total: i64, calls: i64) -> UsageRow {
+    UsageRow {
+        ref_id: id.to_owned(),
+        model: id.to_owned(),
+        agent_id: id.to_owned(),
+        prompt_tokens: total,
+        completion_tokens: total / 10,
+        total_tokens: total + total / 10,
+        cache_read_tokens: total / 2,
+        call_count: calls,
+        max_prompt_tokens: total / 40,
+        updated_at: "2026-12-08T12:00:00Z".to_owned(),
+    }
+}
+
+fn percent(part: i64, whole: i64) -> String {
+    if whole <= 0 {
+        "—".to_owned()
+    } else {
+        format!("{:.0}%", part as f64 / whole as f64 * 100.0)
+    }
+}
+
+fn short_date(value: &str) -> String {
+    value
+        .get(5..10)
+        .map(|slice| slice.replace('-', "/"))
+        .unwrap_or_default()
+}

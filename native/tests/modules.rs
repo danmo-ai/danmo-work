@@ -1,0 +1,145 @@
+//! Smoke tests for the product modules (demo data, no network).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+
+use danmo_work_native::modules::Module;
+use danmo_work_native::NativeApp;
+
+fn harness() -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
+    let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+    let handle = app.clone();
+    let harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .build_ui(move |ui| {
+            let mut guard = handle.borrow_mut();
+            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    (harness, app)
+}
+
+fn open(module: Module) -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    app.borrow_mut().as_mut().unwrap().open_module(module);
+    harness.run_steps(4);
+    (harness, app)
+}
+
+#[test]
+fn module_selector_is_present() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    assert!(
+        harness
+            .query_all_by_role(egui::Role::ComboBox)
+            .next()
+            .is_some(),
+        "module select should be a combo box"
+    );
+}
+
+#[test]
+fn workers_module_lists_agents() {
+    let (harness, _app) = open(Module::Workers);
+    assert!(harness.query_all_by_label("Workers").next().is_some());
+    assert!(harness.query_all_by_label("Team Lead").next().is_some());
+    assert!(harness.query_all_by_label("Reviewer").next().is_some());
+    assert!(harness.query_all_by_label("重置").next().is_some());
+}
+
+#[test]
+fn knowledge_module_lists_bases_then_docs() {
+    let (mut harness, _app) = open(Module::Knowledge);
+    assert!(harness.query_all_by_label("Web UI 测试").next().is_some());
+    assert!(harness
+        .query_all_by_label("Office IR 与 Stage 格式")
+        .next()
+        .is_some());
+    harness.get_by_label("Web UI 测试").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("返回").next().is_some());
+    assert!(harness
+        .query_all_by_label("开源 Web UI 自动化路线与选型")
+        .next()
+        .is_some());
+
+    harness.get_by_label("开源 Web UI 自动化路线与选型").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("原生壳复用现有 REST 接口")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn skills_module_filters_and_expands() {
+    let (mut harness, _app) = open(Module::Skills);
+    assert!(harness.query_all_by_label("brainstorming").next().is_some());
+    harness.get_by_label("brainstorming").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("先问清目标")
+        .next()
+        .is_some());
+
+    harness.get_by_label("搜索技能").focus();
+    harness.run_steps(1);
+    harness.get_by_label("搜索技能").type_text("white");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("brainstorming").next().is_none());
+    assert!(harness
+        .query_all_by_label("white-model-previz")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn plugins_module_shows_components() {
+    let (harness, _app) = open(Module::Plugins);
+    assert!(harness.query_all_by_label("browser").next().is_some());
+    assert!(harness.query_all_by_label("blender").next().is_some());
+    assert!(harness.query_all_by_label_contains("技能").next().is_some());
+}
+
+#[test]
+fn mcp_module_expands_tools() {
+    let (mut harness, _app) = open(Module::Mcp);
+    assert!(harness.query_all_by_label("Blender").next().is_some());
+    harness.get_by_label("查看工具").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("get_scene_info")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn automations_module_shows_schedule() {
+    let (harness, _app) = open(Module::Automations);
+    assert!(harness.query_all_by_label("每日发布清单").next().is_some());
+    assert!(harness.query_all_by_label("0 9 * * *").next().is_some());
+    assert!(harness.query_all_by_label("立即运行").next().is_some());
+}
+
+#[test]
+fn usage_module_renders_overview_and_breakdowns() {
+    let (mut harness, _app) = open(Module::Usage);
+    assert!(harness.query_all_by_label("总 Tokens").next().is_some());
+    assert!(harness.query_all_by_label("调用次数").next().is_some());
+
+    harness.get_by_label("模型").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("claude-sonnet-4.6")
+        .next()
+        .is_some());
+
+    harness.get_by_label("Agents").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("team").next().is_some());
+}

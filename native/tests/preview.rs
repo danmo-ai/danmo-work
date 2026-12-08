@@ -199,3 +199,66 @@ fn preview_attachment() {
     image.save(&path).expect("save preview");
     println!("wrote {}", path.display());
 }
+
+#[test]
+#[ignore = "renders a PNG for manual visual review"]
+fn preview_modules() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for (module, name) in [
+        (danmo_work_native::modules::Module::Usage, "usage"),
+        (danmo_work_native::modules::Module::Workers, "workers"),
+        (danmo_work_native::modules::Module::Knowledge, "knowledge"),
+    ] {
+        let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+        let handle = app.clone();
+        let mut harness = Harness::builder()
+            .with_size([1280.0, 860.0])
+            .with_pixels_per_point(1.0)
+            .build_ui(move |ui| {
+                let mut guard = handle.borrow_mut();
+                let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+                app.show_ui(ui);
+            });
+        for _ in 0..4 {
+            harness.step();
+        }
+        app.borrow_mut().as_mut().unwrap().open_module(module);
+        for _ in 0..4 {
+            harness.step();
+        }
+        let image = harness.render().expect("render module");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../out/run/preview-native-{name}.png"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image.save(&path).expect("save preview");
+        println!("wrote {}", path.display());
+    }
+}
+
+#[test]
+#[ignore = "renders a PNG for manual visual review"]
+fn preview_memory_tab() {
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    harness.get_by_label("记忆").click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let image = harness.render().expect("render memory tab");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-memory.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}

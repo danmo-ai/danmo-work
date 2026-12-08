@@ -18,13 +18,23 @@ use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileContentDto,
-    FileNodeDto, GitChangesDto, GitDiffDto, LLMConfigDto, ModelDto, PendingDto, ProjectDto,
-    SessionDto, TurnDto,
+    FileNodeDto, GitChangesDto, GitDiffDto, LLMConfigDto, MemoryDto, ModelDto, PendingDto,
+    ProjectDto, SessionDto, TableInfoDto, TableRowDto, TurnDto,
 };
 use crate::attach::Attachment;
+use crate::modules::{self, Module, ModuleCtx, Remote};
 use crate::plan::{self, PlanDoc};
 use crate::trajectory::{self, RowKind, RowState};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
+
+const TAB_PLAN: usize = 0;
+const TAB_FILES: usize = 1;
+const TAB_MEMORY: usize = 2;
+const TAB_TABLES: usize = 3;
+const TAB_CHANGES: usize = 4;
+const TAB_TERMINAL: usize = 5;
+const TAB_TRAJECTORY: usize = 6;
+const TAB_INSPECTOR: usize = 7;
 
 enum FilePreview {
     Markdown(Box<MarkdownView>),
@@ -118,6 +128,10 @@ enum Loaded {
     ProjectFailed {
         error: String,
     },
+    Toast {
+        success: bool,
+        message: String,
+    },
     Settings {
         configs: Vec<LLMConfigDto>,
     },
@@ -170,11 +184,17 @@ pub struct NativeApp {
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
     rail_collapsed: bool,
-    settings_open: bool,
+    module: Module,
+    modules: modules::Modules,
     settings_tab: usize,
     settings_loading: bool,
     settings_error: Option<String>,
     llm_configs: Vec<LLMConfigDto>,
+    memories: Remote<Vec<MemoryDto>>,
+    tables: Remote<Vec<TableInfoDto>>,
+    table_rows: Remote<Vec<TableRowDto>>,
+    table_selected: Option<TableInfoDto>,
+    memory_confirm: Option<String>,
     attachments: Vec<Attachment>,
     attach_open: bool,
     attach_path: String,
@@ -280,11 +300,17 @@ impl NativeApp {
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
             rail_collapsed: false,
-            settings_open: false,
+            module: Module::Sessions,
+            modules: modules::Modules::default(),
             settings_tab: 0,
             settings_loading: false,
             settings_error: None,
             llm_configs: Vec::new(),
+            memories: Remote::new(),
+            tables: Remote::new(),
+            table_rows: Remote::new(),
+            table_selected: None,
+            memory_confirm: None,
             attachments: Vec::new(),
             attach_open: false,
             attach_path: String::new(),
@@ -323,7 +349,7 @@ impl NativeApp {
             error: None,
             preset: ThemePreset::MacDark,
             inspector_open: true,
-            right_tab: 4,
+            right_tab: TAB_INSPECTOR,
             palette: CommandPaletteState::new(),
             commands: CommandRegistry::new(),
             toasts: ToastHost::new(),
@@ -408,12 +434,16 @@ impl NativeApp {
                 name: "Team Lead".to_owned(),
                 description: "编排与实现".to_owned(),
                 mode: "primary".to_owned(),
+                builtin: true,
+                source: "builtin".to_owned(),
             },
             AgentDto {
                 id: "reviewer".to_owned(),
                 name: "Reviewer".to_owned(),
                 description: "代码审查".to_owned(),
                 mode: "subagent".to_owned(),
+                builtin: true,
+                source: "builtin".to_owned(),
             },
         ];
         app.models = vec![
@@ -481,7 +511,16 @@ impl NativeApp {
             .register(Command::new("theme.mac-light", "主题：Mac 浅色").category("外观"))
             .register(Command::new("theme.nord", "主题：Nord").category("外观"))
             .register(Command::new("theme.tokyo", "主题：Tokyo Night").category("外观"))
-            .register(Command::new("theme.minimal", "主题：Minimal 浅色").category("外观"));
+            .register(Command::new("theme.minimal", "主题：Minimal 浅色").category("外观"))
+            .register(Command::new("module.sessions", "模块：会话").category("模块"))
+            .register(Command::new("module.workers", "模块：Workers").category("模块"))
+            .register(Command::new("module.knowledge", "模块：知识库").category("模块"))
+            .register(Command::new("module.skills", "模块：技能").category("模块"))
+            .register(Command::new("module.plugins", "模块：插件").category("模块"))
+            .register(Command::new("module.mcp", "模块：MCP").category("模块"))
+            .register(Command::new("module.automations", "模块：自动化").category("模块"))
+            .register(Command::new("module.usage", "模块：用量").category("模块"))
+            .register(Command::new("module.settings", "模块：设置").category("模块"));
     }
 
     pub fn selected_id(&self) -> Option<&str> {
@@ -608,6 +647,11 @@ impl NativeApp {
         self.changes_error = None;
         self.diff = None;
         self.diff_target = None;
+        self.memories.reset();
+        self.tables.reset();
+        self.table_rows.reset();
+        self.table_selected = None;
+        self.memory_confirm = None;
         self.error = None;
         self.last_seq = 0;
         self.stop_stream();
@@ -1223,6 +1267,13 @@ impl NativeApp {
                     self.settings_loading = false;
                     self.settings_error = Some(error);
                 }
+                Loaded::Toast { success, message } => {
+                    if success {
+                        self.toasts.success(&self.ctx, message);
+                    } else {
+                        self.toasts.danger(&self.ctx, message);
+                    }
+                }
                 Loaded::ProjectFailed { error } => {
                     self.project_busy = false;
                     self.toasts.danger(&self.ctx, error);
@@ -1396,6 +1447,15 @@ impl NativeApp {
             "theme.nord" => self.set_preset(ThemePreset::NordDark),
             "theme.tokyo" => self.set_preset(ThemePreset::TokyoNight),
             "theme.minimal" => self.set_preset(ThemePreset::MinimalLight),
+            "module.sessions" => self.open_module(Module::Sessions),
+            "module.workers" => self.open_module(Module::Workers),
+            "module.knowledge" => self.open_module(Module::Knowledge),
+            "module.skills" => self.open_module(Module::Skills),
+            "module.plugins" => self.open_module(Module::Plugins),
+            "module.mcp" => self.open_module(Module::Mcp),
+            "module.automations" => self.open_module(Module::Automations),
+            "module.usage" => self.open_module(Module::Usage),
+            "module.settings" => self.open_module(Module::Settings),
             _ => {}
         }
     }
@@ -1829,12 +1889,13 @@ impl NativeApp {
                 let mut refresh = false;
                 let mut toggle_inspector = false;
                 let mut toggle_settings = false;
+                let mut next_module: Option<Module> = None;
                 let mut open_palette = false;
                 let mut next_preset = None;
                 let preset = self.preset;
                 let inspector_open = self.inspector_open;
-                let title = if self.settings_open {
-                    "设置"
+                let title = if self.module != Module::Sessions {
+                    self.module.label()
                 } else if self.compose_open {
                     "新会话"
                 } else {
@@ -1854,6 +1915,18 @@ impl NativeApp {
                         }
                     })
                     .actions(|ui| {
+                        let mut selected_module = self.current_module();
+                        let module_options: Vec<(Module, &str)> = Module::ALL
+                            .iter()
+                            .map(|module| (*module, module.label()))
+                            .collect();
+                        if Select::new("native-module", &mut selected_module, &module_options)
+                            .width(120.0)
+                            .show(ui)
+                            .changed()
+                        {
+                            next_module = Some(selected_module);
+                        }
                         let mut selected = preset;
                         let options: Vec<(ThemePreset, &str)> = ThemePreset::ALL
                             .iter()
@@ -1872,7 +1945,7 @@ impl NativeApp {
                             "打开检查器"
                         };
                         if IconButton::new(Icon::Sliders, "设置")
-                            .selected(self.settings_open)
+                            .selected(self.module == Module::Settings)
                             .show(ui)
                             .clicked()
                         {
@@ -1911,16 +1984,16 @@ impl NativeApp {
                     self.inspector_open = !self.inspector_open;
                 }
                 if toggle_settings {
-                    self.settings_open = !self.settings_open;
-                    if self.settings_open && self.llm_configs.is_empty() {
-                        self.load_settings();
-                    }
+                    self.open_module(Module::Settings);
                 }
                 if open_palette {
                     self.palette.open();
                 }
                 if let Some(preset) = next_preset {
                     self.set_preset(preset);
+                }
+                if let Some(module) = next_module {
+                    self.open_module(module);
                 }
             });
 
@@ -1931,7 +2004,7 @@ impl NativeApp {
         let mut plan_prefill: Option<String> = None;
         let mut file_action: Option<FileUiAction> = None;
         let mut changes_action: Option<ChangesUiAction> = None;
-        if !self.settings_open {
+        if self.module == Module::Sessions {
             egui::Panel::left("native-sessions")
                 .exact_size(rail_width)
                 .resizable(false)
@@ -2309,30 +2382,62 @@ impl NativeApp {
                         .as_ref()
                         .map(|changes| changes.changes.len())
                         .unwrap_or(0);
-                    let tabs = [
-                        TabItem::new("计划").badge(todo_count.to_string()),
-                        TabItem::new("文件"),
-                        TabItem::new("变更").badge(change_count.to_string()),
-                        TabItem::new("轨迹"),
-                        TabItem::new("检查器"),
+                    let memory_count = self.memories.value().map(|items| items.len()).unwrap_or(0);
+                    let table_count = self.tables.value().map(|items| items.len()).unwrap_or(0);
+                    let tabs: [(usize, Icon, &str, usize); 8] = [
+                        (TAB_PLAN, Icon::Sparkles, "计划", todo_count),
+                        (TAB_FILES, Icon::FileText, "文件", 0),
+                        (TAB_MEMORY, Icon::List, "记忆", memory_count),
+                        (TAB_TABLES, Icon::Grid, "表格", table_count),
+                        (TAB_CHANGES, Icon::GitBranch, "变更", change_count),
+                        (TAB_TERMINAL, Icon::Terminal, "终端", 0),
+                        (TAB_TRAJECTORY, Icon::Code, "轨迹", 0),
+                        (TAB_INSPECTOR, Icon::Sliders, "检查器", 0),
                     ];
-                    let tabs_response =
-                        PillTabs::new("native-right-tabs", &mut self.right_tab, &tabs).show(ui);
-                    if tabs_response.changed()
-                        && self.right_tab == 2
-                        && self.changes.is_none()
-                        && !self.changes_loading
-                    {
-                        changes_action = Some(ChangesUiAction::Refresh);
+                    let mut next_tab = None;
+                    ui.horizontal(|ui| {
+                        for (index, icon, label, count) in tabs {
+                            let response = IconButton::new(icon, label)
+                                .selected(self.right_tab == index)
+                                .show(ui);
+                            let tip = if count > 0 {
+                                format!("{label}（{count}）")
+                            } else {
+                                label.to_owned()
+                            };
+                            let clicked = response.clicked();
+                            response.on_hover_text(tip);
+                            if clicked {
+                                next_tab = Some(index);
+                            }
+                        }
+                    });
+                    if let Some(index) = next_tab {
+                        self.right_tab = index;
+                        if index == TAB_CHANGES && self.changes.is_none() && !self.changes_loading {
+                            changes_action = Some(ChangesUiAction::Refresh);
+                        }
+                        if index == TAB_MEMORY {
+                            self.load_memories();
+                        }
+                        if index == TAB_TABLES {
+                            self.load_tables();
+                        }
                     }
                     ui.add_space(10.0);
-                    if self.right_tab == 0 {
+                    if self.right_tab == TAB_PLAN {
                         plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
-                    } else if self.right_tab == 1 {
+                    } else if self.right_tab == TAB_FILES {
                         file_action = self.file_panel(ui, &theme);
-                    } else if self.right_tab == 2 {
+                    } else if self.right_tab == TAB_MEMORY {
+                        self.memory_panel(ui, &theme);
+                    } else if self.right_tab == TAB_TABLES {
+                        self.tables_panel(ui, &theme);
+                    } else if self.right_tab == TAB_CHANGES {
                         changes_action = self.changes_panel(ui, &theme);
-                    } else if self.right_tab == 3 {
+                    } else if self.right_tab == TAB_TERMINAL {
+                        self.terminal_panel(ui, &theme);
+                    } else if self.right_tab == TAB_TRAJECTORY {
                         self.trajectory_panel(ui, &theme);
                     } else {
                     let session = self.current().cloned();
@@ -2463,7 +2568,7 @@ impl NativeApp {
 
         let mut submitted = false;
         let mut queued = false;
-        if !self.settings_open {
+        if self.module == Module::Sessions {
             egui::Panel::bottom("native-composer")
                 .frame(egui::Frame::new().fill(palette.bg_page))
                 .show(root, |ui| {
@@ -2554,8 +2659,12 @@ impl NativeApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.bg_page))
             .show(root, |ui| {
-                if self.settings_open {
+                if self.module == Module::Settings {
                     self.settings_view(ui, &theme);
+                    return;
+                }
+                if self.module != Module::Sessions {
+                    self.module_view(ui, &theme);
                     return;
                 }
                 ScrollArea::vertical()
@@ -2998,6 +3107,49 @@ impl NativeApp {
         }
     }
 
+    pub fn current_module(&self) -> Module {
+        self.module
+    }
+
+    pub fn open_module(&mut self, module: Module) {
+        self.module = module;
+        if module == Module::Settings && self.llm_configs.is_empty() {
+            self.load_settings();
+        }
+    }
+
+    fn module_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.add_space(18.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(22.0);
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 22.0).min(1000.0));
+                eprintln!(
+                    "MODULE view avail={} max={:?}",
+                    ui.available_width(),
+                    ui.max_rect()
+                );
+                let ctx = ModuleCtx {
+                    api: &self.api,
+                    ctx: &self.ctx,
+                    theme,
+                    network: self.network,
+                };
+                match self.module {
+                    Module::Workers => self.modules.agents.ui(ui, &ctx),
+                    Module::Knowledge => self.modules.knowledge.ui(ui, &ctx),
+                    Module::Skills => self.modules.skills.ui(ui, &ctx),
+                    Module::Plugins => self.modules.plugins.ui(ui, &ctx),
+                    Module::Mcp => self.modules.mcp.ui(ui, &ctx),
+                    Module::Automations => self.modules.automations.ui(ui, &ctx),
+                    Module::Usage => self.modules.usage.ui(ui, &ctx),
+                    _ => {}
+                }
+            });
+        });
+        ui.add_space(24.0);
+    }
+
     fn settings_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         ui.add_space(18.0);
         ui.horizontal_top(|ui| {
@@ -3062,7 +3214,7 @@ impl NativeApp {
                         _ => self.settings_general(ui, theme),
                     });
                 if back {
-                    self.settings_open = false;
+                    self.module = Module::Sessions;
                 }
             });
         });
@@ -3233,6 +3385,370 @@ impl NativeApp {
             "只读切片",
             "设置页目前只展示现有配置；写入与 OAuth 仍走 Web 设置，引擎未改动。",
         );
+    }
+
+    fn load_memories(&mut self) {
+        if !self.network {
+            if self.memories.value().is_none() {
+                self.memories.set(demo_memories());
+            }
+            return;
+        }
+        let project = self.current_project();
+        let agent = self.current().and_then(|session| session.agent_id.clone());
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.memories.ensure(&ctx, move || {
+            api.memories(project.as_deref(), agent.as_deref())
+        });
+    }
+
+    fn load_tables(&mut self) {
+        if !self.network {
+            if self.tables.value().is_none() {
+                self.tables.set(demo_tables());
+            }
+            if let Some(table) = &self.table_selected {
+                if self.table_rows.value().is_none() {
+                    self.table_rows.set(demo_table_rows(table.table.as_str()));
+                }
+            }
+            return;
+        }
+        let project = self.current_project();
+        let agent = self.current().and_then(|session| session.agent_id.clone());
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.tables.ensure(&ctx, move || {
+            api.tables(project.as_deref(), agent.as_deref())
+        });
+        if let Some(table) = &self.table_selected {
+            let scope = table.scope.clone();
+            let scope_id = table.scope_id.clone();
+            let name = table.table.clone();
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.table_rows
+                .ensure(&ctx, move || api.table_rows(&scope, &scope_id, &name));
+        }
+    }
+
+    fn memory_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        self.load_memories();
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            Badge::new(format!(
+                "{} 条记忆",
+                self.memories.value().map(|items| items.len()).unwrap_or(0)
+            ))
+            .show(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if IconButton::new(Icon::Refresh, "刷新记忆")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if refresh {
+            self.memories.reset();
+            self.load_memories();
+        }
+        if let Some(error) = self.memories.error().cloned() {
+            Notice::danger("读取记忆失败").body(error.as_str()).show(ui);
+            return;
+        }
+        let Some(memories) = self.memories.value().cloned() else {
+            if self.memories.loading() {
+                for _ in 0..4 {
+                    Skeleton::text().show(ui);
+                    ui.add_space(6.0);
+                }
+            }
+            return;
+        };
+        if memories.is_empty() {
+            EmptyState::new(Icon::List, "还没有记忆")
+                .description("Agent 通过 memory_update 写入后会出现在这里。")
+                .show(ui);
+            return;
+        }
+        let mut delete: Option<MemoryDto> = None;
+        ScrollArea::vertical()
+            .id_salt("native-memory-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for memory in &memories {
+                    egui::Frame::new()
+                        .fill(theme.palette.surface_inset)
+                        .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                Badge::new(memory.scope.as_str())
+                                    .tone(match memory.scope.as_str() {
+                                        "user" => Tone::Accent,
+                                        "project" => Tone::Success,
+                                        _ => Tone::Neutral,
+                                    })
+                                    .bordered(false)
+                                    .show(ui);
+                                ui.label(
+                                    RichText::new(memory.key.as_str())
+                                        .size(12.0)
+                                        .color(theme.palette.label_primary),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if IconButton::new(Icon::Trash, "删除记忆")
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        self.memory_confirm = Some(memory.id.clone());
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(truncate(memory.content.as_str(), 220))
+                                    .size(11.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                            if self.memory_confirm.as_deref() == Some(memory.id.as_str()) {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("删除这条记忆？")
+                                            .size(11.0)
+                                            .color(theme.palette.label_secondary),
+                                    );
+                                    if Button::new("取消")
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        self.memory_confirm = None;
+                                    }
+                                    if Button::danger("删除")
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        delete = Some(memory.clone());
+                                        self.memory_confirm = None;
+                                    }
+                                });
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+        if let Some(memory) = delete {
+            if !self.network {
+                let mut kept = self.memories.value().cloned().unwrap_or_default();
+                kept.retain(|item| item.id != memory.id);
+                self.memories.set(kept);
+                self.toasts.success(
+                    &self.ctx,
+                    format!("已删除记忆「{}」（演示数据）", memory.key),
+                );
+                return;
+            }
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            self.memories.reset();
+            std::thread::spawn(move || {
+                let message = match api.delete_memory(
+                    memory.scope.as_str(),
+                    memory.scope_id.as_str(),
+                    memory.key.as_str(),
+                ) {
+                    Ok(()) => Loaded::Toast {
+                        success: true,
+                        message: format!("已删除记忆「{}」", memory.key),
+                    },
+                    Err(error) => Loaded::Toast {
+                        success: false,
+                        message: error,
+                    },
+                };
+                let _ = tx.send(message);
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn tables_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        self.load_tables();
+        let mut refresh = false;
+        let mut back = false;
+        ui.horizontal(|ui| {
+            if let Some(table) = &self.table_selected {
+                if IconButton::new(Icon::ChevronLeft, "返回表格列表")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back = true;
+                }
+                Badge::new(table.table.as_str()).tone(Tone::Accent).show(ui);
+            } else {
+                Badge::new(format!(
+                    "{} 张表",
+                    self.tables.value().map(|items| items.len()).unwrap_or(0)
+                ))
+                .show(ui);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if IconButton::new(Icon::Refresh, "刷新表格")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if back {
+            self.table_selected = None;
+            self.table_rows.reset();
+        }
+        if refresh {
+            self.tables.reset();
+            self.table_rows.reset();
+            self.load_tables();
+        }
+        if self.table_selected.is_some() {
+            if let Some(error) = self.table_rows.error().cloned() {
+                Notice::danger("读取表格行失败")
+                    .body(error.as_str())
+                    .show(ui);
+                return;
+            }
+            let Some(rows) = self.table_rows.value().cloned() else {
+                if self.table_rows.loading() {
+                    for _ in 0..4 {
+                        Skeleton::text().show(ui);
+                        ui.add_space(6.0);
+                    }
+                }
+                return;
+            };
+            if rows.is_empty() {
+                EmptyState::new(Icon::Grid, "这张表还没有行").show(ui);
+                return;
+            }
+            ScrollArea::vertical()
+                .id_salt("native-table-rows")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for row in &rows {
+                        egui::Frame::new()
+                            .fill(theme.palette.surface_inset)
+                            .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(row.key.as_str())
+                                        .size(12.0)
+                                        .color(theme.palette.label_primary),
+                                );
+                                let pretty =
+                                    serde_json::to_string_pretty(&row.data).unwrap_or_default();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(truncate(pretty.as_str(), 400))
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_secondary),
+                                    )
+                                    .selectable(true)
+                                    .wrap(),
+                                );
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            return;
+        }
+        if let Some(error) = self.tables.error().cloned() {
+            Notice::danger("读取表格失败").body(error.as_str()).show(ui);
+            return;
+        }
+        let Some(tables) = self.tables.value().cloned() else {
+            if self.tables.loading() {
+                for _ in 0..4 {
+                    Skeleton::text().show(ui);
+                    ui.add_space(6.0);
+                }
+            }
+            return;
+        };
+        if tables.is_empty() {
+            EmptyState::new(Icon::Grid, "还没有业务表")
+                .description("Agent 通过 table_upsert 写入后会出现在这里。")
+                .show(ui);
+            return;
+        }
+        let mut open: Option<TableInfoDto> = None;
+        ScrollArea::vertical()
+            .id_salt("native-table-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for table in &tables {
+                    let response = egui::Frame::new()
+                        .fill(theme.palette.surface_inset)
+                        .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(table.table.as_str())
+                                        .size(12.0)
+                                        .color(theme.palette.label_primary),
+                                );
+                                Badge::new(table.scope.as_str()).bordered(false).show(ui);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    Badge::new(format!("{} 行", table.count))
+                                        .tone(Tone::Accent)
+                                        .show(ui);
+                                });
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if response.clicked() {
+                        open = Some(table.clone());
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        if let Some(table) = open {
+            self.table_selected = Some(table);
+            self.table_rows.reset();
+            self.load_tables();
+        }
+    }
+
+    fn terminal_panel(&self, ui: &mut egui::Ui, _theme: &Theme) {
+        Notice::info("终端尚未迁移")
+            .body("项目终端依赖 WebSocket PTY 通道，原生壳先用 Web 终端。")
+            .show(ui);
+        ui.add_space(8.0);
+        if Button::new("打开 Web 终端")
+            .icon(Icon::ExternalLink)
+            .show(ui)
+            .clicked()
+        {
+            self.ctx
+                .open_url(egui::OpenUrl::new_tab("http://127.0.0.1:5801/app/"));
+        }
     }
 
     fn trajectory_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -4268,6 +4784,57 @@ fn demo_diff(path: &str, staged: bool) -> GitDiffDto {
         patch: patch.to_owned(),
         ..Default::default()
     }
+}
+
+fn demo_memories() -> Vec<MemoryDto> {
+    vec![
+        MemoryDto {
+            id: "mem-user-lang".to_owned(),
+            scope: "user".to_owned(),
+            scope_id: "user".to_owned(),
+            key: "language".to_owned(),
+            content: "回复使用中文；代码注释保持英文。".to_owned(),
+            updated_at: "2026-12-08T10:00:00Z".to_owned(),
+        },
+        MemoryDto {
+            id: "mem-project-ports".to_owned(),
+            scope: "project".to_owned(),
+            scope_id: "proj-demo".to_owned(),
+            key: "dev-ports".to_owned(),
+            content: "后端 7801，前端 5801；原生壳通过 DQ_BACKEND_URL 指向后端。".to_owned(),
+            updated_at: "2026-12-08T11:00:00Z".to_owned(),
+        },
+    ]
+}
+
+fn demo_tables() -> Vec<TableInfoDto> {
+    vec![TableInfoDto {
+        scope: "project".to_owned(),
+        scope_id: "proj-demo".to_owned(),
+        table: "release_checklist".to_owned(),
+        count: 2,
+    }]
+}
+
+fn demo_table_rows(table: &str) -> Vec<TableRowDto> {
+    vec![
+        TableRowDto {
+            scope: "project".to_owned(),
+            scope_id: "proj-demo".to_owned(),
+            table: table.to_owned(),
+            key: "native-shell".to_owned(),
+            data: serde_json::json!({ "status": "in_progress", "owner": "team" }),
+            updated_at: "2026-12-08T11:30:00Z".to_owned(),
+        },
+        TableRowDto {
+            scope: "project".to_owned(),
+            scope_id: "proj-demo".to_owned(),
+            table: table.to_owned(),
+            key: "charts".to_owned(),
+            data: serde_json::json!({ "status": "done", "owner": "team" }),
+            updated_at: "2026-12-08T11:40:00Z".to_owned(),
+        },
+    ]
 }
 
 fn settings_agent_row(ui: &mut egui::Ui, theme: &Theme, agent: &AgentDto) {

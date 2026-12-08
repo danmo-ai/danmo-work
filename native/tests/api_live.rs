@@ -166,3 +166,78 @@ fn reads_llm_configs_without_keys() {
         configs[0].models.len()
     );
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_every_module_endpoint() {
+    use danmo_work_native::modules::dto::*;
+
+    let api = Api::from_env();
+    let summary: UsageSummary = api.get_json("/usage/summary").expect("usage summary");
+    let series: UsageSeries = api.get_json("/usage/series").expect("usage series");
+    let models: UsageModels = api.get_json("/usage/models").expect("usage models");
+    let agents: UsageAgents = api.get_json("/usage/agents").expect("usage agents");
+    let bases: Vec<KnowledgeBase> = api.get_json("/knowledge/bases").expect("knowledge bases");
+    let skills: Vec<Skill> = api.get_json("/skills").expect("skills");
+    let plugins: Vec<Plugin> = api.get_json("/plugins").expect("plugins");
+    let servers: Vec<McpServer> = api.get_json("/mcp/servers").expect("mcp servers");
+    let automations: Vec<Automation> = api.get_json("/automations").expect("automations");
+
+    let first_docs: Vec<KnowledgeDoc> = api
+        .get_json(&format!("/knowledge/bases/{}/docs", bases[0].id))
+        .expect("knowledge docs");
+    let first_doc: KnowledgeDoc = api
+        .get_json(&format!("/knowledge/docs/{}", first_docs[0].id))
+        .expect("knowledge doc");
+
+    println!(
+        "usage={{total:{}, points:{}, models:{}, agents:{}}} kb={} docs={} doc_bytes={} skills={} plugins={} mcp={} automations={}",
+        summary.total_tokens,
+        series.points.len(),
+        models.models.len(),
+        agents.agents.len(),
+        bases.len(),
+        first_docs.len(),
+        first_doc.content.len(),
+        skills.len(),
+        plugins.len(),
+        servers.len(),
+        automations.len()
+    );
+    assert!(!bases.is_empty());
+    assert!(!skills.is_empty());
+    assert!(!plugins.is_empty());
+    assert!(!servers.is_empty());
+}
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_memories_and_tables() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("sessions");
+    let project = sessions
+        .iter()
+        .find_map(|session| session.project_id.clone());
+    let agent = sessions
+        .first()
+        .and_then(|session| session.agent_id.clone());
+    let memories = api
+        .memories(project.as_deref(), agent.as_deref())
+        .expect("memories");
+    let tables = api
+        .tables(project.as_deref(), agent.as_deref())
+        .expect("tables");
+    println!(
+        "memories={} tables={} project={:?} agent={:?}",
+        memories.len(),
+        tables.len(),
+        project,
+        agent
+    );
+    if let Some(table) = tables.first() {
+        let rows = api
+            .table_rows(&table.scope, &table.scope_id, &table.table)
+            .expect("table rows");
+        println!("table={} rows={}", table.table, rows.len());
+    }
+}

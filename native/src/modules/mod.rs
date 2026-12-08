@@ -1,0 +1,327 @@
+//! Product modules mirrored from the Web UI (Workers, Knowledge, Skills,
+//! Plugins, MCP, Automations, Usage).
+//!
+//! Each module keeps its own state and loads through `Remote`, so the shell
+//! only wires navigation. API DTOs stay local to the modules.
+
+pub mod agents;
+pub mod automations;
+pub mod dto;
+pub mod knowledge;
+pub mod mcp;
+pub mod plugins;
+pub mod skills;
+pub mod usage;
+
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+
+use danmo_ui::egui::{self, Context, RichText};
+use danmo_ui::prelude::*;
+
+use crate::api::Api;
+
+/// Top-level app modules, matching `frontend/src/router/index.ts`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Module {
+    Sessions,
+    Workers,
+    Knowledge,
+    Skills,
+    Plugins,
+    Mcp,
+    Automations,
+    Usage,
+    Settings,
+}
+
+impl Module {
+    pub const ALL: [Module; 9] = [
+        Module::Sessions,
+        Module::Workers,
+        Module::Knowledge,
+        Module::Skills,
+        Module::Plugins,
+        Module::Mcp,
+        Module::Automations,
+        Module::Usage,
+        Module::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Module::Sessions => "会话",
+            Module::Workers => "Workers",
+            Module::Knowledge => "知识库",
+            Module::Skills => "技能",
+            Module::Plugins => "插件",
+            Module::Mcp => "MCP",
+            Module::Automations => "自动化",
+            Module::Usage => "用量",
+            Module::Settings => "设置",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Module::Sessions => Icon::List,
+            Module::Workers => Icon::Sparkles,
+            Module::Knowledge => Icon::FileText,
+            Module::Skills => Icon::Grid,
+            Module::Plugins => Icon::Folder,
+            Module::Mcp => Icon::Terminal,
+            Module::Automations => Icon::Play,
+            Module::Usage => Icon::Code,
+            Module::Settings => Icon::Sliders,
+        }
+    }
+}
+
+/// Everything a module page needs from the shell.
+pub struct ModuleCtx<'a> {
+    pub api: &'a Api,
+    pub ctx: &'a Context,
+    pub theme: &'a Theme,
+    pub network: bool,
+}
+
+impl ModuleCtx<'_> {
+    pub fn load<T: Send + 'static>(
+        &self,
+        remote: &mut Remote<T>,
+        load: impl FnOnce(&Api) -> Result<T, String> + Send + 'static,
+    ) {
+        if !self.network {
+            return;
+        }
+        let api = self.api.clone();
+        remote.ensure(self.ctx, move || load(&api));
+    }
+
+    pub fn post(&self, path: String) -> Result<(), String> {
+        self.api.post_action(&path)
+    }
+}
+
+/// A value loaded on a worker thread.
+pub struct Remote<T> {
+    value: Option<T>,
+    error: Option<String>,
+    loading: bool,
+    rx: Option<Receiver<Result<T, String>>>,
+    started: bool,
+}
+
+impl<T> Default for Remote<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Remote<T> {
+    pub fn new() -> Self {
+        Self {
+            value: None,
+            error: None,
+            loading: false,
+            rx: None,
+            started: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn set(&mut self, value: T) {
+        self.value = Some(value);
+        self.error = None;
+        self.loading = false;
+        self.rx = None;
+        self.started = true;
+    }
+
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(value)) => {
+                self.value = Some(value);
+                self.error = None;
+                self.loading = false;
+                self.rx = None;
+            }
+            Ok(Err(error)) => {
+                self.error = Some(error);
+                self.loading = false;
+                self.rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.loading = false;
+                self.rx = None;
+            }
+        }
+    }
+
+    pub fn value(&mut self) -> Option<&T> {
+        self.poll();
+        self.value.as_ref()
+    }
+
+    pub fn loading(&mut self) -> bool {
+        self.poll();
+        self.loading
+    }
+
+    pub fn error(&mut self) -> Option<&String> {
+        self.poll();
+        self.error.as_ref()
+    }
+}
+
+impl<T: Send + 'static> Remote<T> {
+    pub fn ensure(
+        &mut self,
+        ctx: &Context,
+        load: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        self.loading = true;
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(load());
+            ctx.request_repaint();
+        });
+    }
+}
+
+/// Per-module UI state owned by the shell.
+#[derive(Default)]
+pub struct Modules {
+    pub agents: agents::AgentsModule,
+    pub knowledge: knowledge::KnowledgeModule,
+    pub skills: skills::SkillsModule,
+    pub plugins: plugins::PluginsModule,
+    pub mcp: mcp::McpModule,
+    pub automations: automations::AutomationsModule,
+    pub usage: usage::UsageModule,
+}
+
+/// Page header with title, subtitle and a refresh action.
+pub fn page_header(ui: &mut egui::Ui, theme: &Theme, title: &str, subtitle: &str) -> bool {
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(title)
+                    .size(22.0)
+                    .strong()
+                    .color(theme.palette.label_primary),
+            );
+            ui.label(
+                RichText::new(subtitle)
+                    .size(12.0)
+                    .color(theme.palette.label_tertiary),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if IconButton::new(Icon::Refresh, "刷新列表")
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                refresh = true;
+            }
+        });
+    });
+    ui.add_space(12.0);
+    refresh
+}
+
+pub fn loading_block(ui: &mut egui::Ui) {
+    for _ in 0..5 {
+        Skeleton::text().show(ui);
+        ui.add_space(8.0);
+    }
+}
+
+pub fn error_block(ui: &mut egui::Ui, error: &str) {
+    Notice::danger("加载失败").body(error).show(ui);
+}
+
+pub fn empty_block(ui: &mut egui::Ui, icon: Icon, title: &str, body: &str) {
+    EmptyState::new(icon, title).description(body).show(ui);
+}
+
+pub fn stat_tile(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str, hint: &str) {
+    egui::Frame::new()
+        .fill(theme.palette.surface_inset)
+        .corner_radius(egui::CornerRadius::same(theme.radius.card))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(150.0);
+            ui.label(
+                RichText::new(label)
+                    .size(11.0)
+                    .color(theme.palette.label_tertiary),
+            );
+            ui.label(
+                RichText::new(value)
+                    .size(20.0)
+                    .strong()
+                    .color(theme.palette.label_primary),
+            );
+            if !hint.is_empty() {
+                ui.label(
+                    RichText::new(hint)
+                        .size(11.0)
+                        .color(theme.palette.label_quaternary),
+                );
+            }
+        });
+}
+
+/// Counters with thousands separators.
+pub fn format_count(value: i64) -> String {
+    let digits = value.abs().to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if value < 0 {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+/// `1.2M` / `345K` short form for compact rows.
+pub fn format_compact(value: i64) -> String {
+    let value_f = value as f64;
+    if value_f >= 1_000_000_000.0 {
+        format!("{:.2}B", value_f / 1_000_000_000.0)
+    } else if value_f >= 1_000_000.0 {
+        format!("{:.1}M", value_f / 1_000_000.0)
+    } else if value_f >= 1_000.0 {
+        format!("{:.1}K", value_f / 1_000.0)
+    } else {
+        format_count(value)
+    }
+}
+
+pub fn source_tone(source: &str) -> Tone {
+    match source {
+        "market" => Tone::Accent,
+        "user" => Tone::Success,
+        _ => Tone::Neutral,
+    }
+}

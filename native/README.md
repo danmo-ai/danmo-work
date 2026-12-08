@@ -24,6 +24,10 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - File tab: browse project directories (`/projects/:id/files`) and preview Markdown / code / text files read-only
 - Changes tab: git branch / ahead / behind, file status list, unified patch viewer (`/git-changes`, `/git-diff`)
 - Trajectory tab: per-turn event log derived client-side from buffered events (tool calls merged by `callId`, filter, fold tools)
+- Right workspace icon tabs mirror the Web UI: plan / files / memory / tables / changes / terminal / trajectory / inspector
+- Memory tab: `/memories` list with scope badges and delete confirmation
+- Tables tab: `/tables` + `/tables/:table/rows` browsing
+- Product modules: Workers, Knowledge, Skills, Plugins, MCP, Automations, Usage (`/usage/*` charts via danmo-ui `egui_plot` components)
 - Inspector, command palette, theme presets, streaming Markdown rendering
 
 The engine, REST handlers and schema are **untouched**. The native shell only

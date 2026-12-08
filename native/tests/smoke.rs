@@ -440,3 +440,68 @@ fn add_image_attachment_then_send() {
 
     assert_eq!(app.borrow().as_ref().unwrap().attachment_count(), 0);
 }
+
+#[test]
+fn memory_tab_lists_and_deletes() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("记忆").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("language").next().is_some());
+    assert!(harness.query_all_by_label("dev-ports").next().is_some());
+
+    harness
+        .get_all_by_label("删除记忆")
+        .next()
+        .expect("delete memory button")
+        .click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("删除这条记忆？")
+        .next()
+        .is_some());
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "删除")
+        .last()
+        .expect("confirm delete")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("language").next().is_none());
+    assert!(harness.query_all_by_label("dev-ports").next().is_some());
+}
+
+#[test]
+fn tables_tab_lists_tables_and_rows() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("表格").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("release_checklist")
+        .next()
+        .is_some());
+
+    harness.get_by_label("release_checklist").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("native-shell").next().is_some());
+    assert!(harness.query_all_by_label("charts").next().is_some());
+
+    harness.get_by_label("返回表格列表").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("release_checklist")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn terminal_tab_points_to_web() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("终端").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("终端尚未迁移").next().is_some());
+    assert!(harness.query_all_by_label("打开 Web 终端").next().is_some());
+}
