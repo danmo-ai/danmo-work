@@ -69,3 +69,40 @@ fn reads_project_files() {
     }
     panic!("no project with files");
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_git_changes_and_diff() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("list sessions");
+    let mut seen = std::collections::HashSet::new();
+    for session in &sessions {
+        let Some(project) = session.project_id.clone() else {
+            continue;
+        };
+        if !seen.insert(project.clone()) {
+            continue;
+        }
+        let Ok(changes) = api.git_changes(&project) else {
+            continue;
+        };
+        if changes.code == "git_missing" || !changes.error.is_empty() {
+            continue;
+        }
+        if let Some(change) = changes.changes.first() {
+            let diff = api
+                .git_diff(&project, &change.file, change.staged)
+                .expect("git diff");
+            println!(
+                "project={} branch={} changes={} sample={} patch={} bytes",
+                project,
+                changes.branch,
+                changes.changes.len(),
+                change.file,
+                diff.patch.len()
+            );
+            return;
+        }
+    }
+    panic!("no project with git changes");
+}

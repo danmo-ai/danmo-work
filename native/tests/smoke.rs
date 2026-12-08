@@ -204,3 +204,21 @@ fn sidebar_search_filters_sessions() {
         .is_some());
     assert!(harness.query_all_by_label("浏览器回归").next().is_none());
 }
+
+#[test]
+fn changes_tab_lists_and_shows_diff() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("变更").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("main").next().is_some());
+    assert!(harness.query_all_by_label("README.md").next().is_some());
+
+    harness.get_by_label("README.md").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("hello from diff")
+        .next()
+        .is_some());
+}

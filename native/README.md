@@ -16,13 +16,14 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - Pending queue: list / enqueue / steer / delete / clear (`/sessions/:id/pending`); Composer has a queue action
 - Plan panel: parse `create_plan` / `update_plan` tool events, render plan Markdown + todo progress, prefill the Composer
 - File tab: browse project directories (`/projects/:id/files`) and preview Markdown / code / text files read-only
+- Changes tab: git branch / ahead / behind, file status list, unified patch viewer (`/git-changes`, `/git-diff`)
 - Inspector, command palette, theme presets, streaming Markdown rendering
 
 The engine, REST handlers and schema are **untouched**. The native shell only
 consumes the existing public API.
 
-Not migrated yet: file writes / diffs, trajectory, settings pages,
-attachments, rich `ask_user` form widgets.
+Not migrated yet: file writes, trajectory, settings pages, attachments,
+rich `ask_user` form widgets.
 
 ## Run
 

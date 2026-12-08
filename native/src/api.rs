@@ -32,6 +32,61 @@ pub struct SessionDto {
     pub updated_at: Option<String>,
 }
 
+/// Git status for a project from `GET /projects/:id/git-changes`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChangesDto {
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub ahead: i64,
+    #[serde(default)]
+    pub behind: i64,
+    #[serde(default)]
+    pub has_remote: bool,
+    #[serde(default)]
+    pub changes: Vec<GitFileChangeDto>,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub code: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileChangeDto {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub orig_file: Option<String>,
+    #[serde(default)]
+    pub staged: bool,
+}
+
+/// Unified diff from `GET /projects/:id/git-diff`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDiffDto {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub staged: bool,
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub binary: bool,
+    #[serde(default)]
+    pub untracked: bool,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub code: String,
+}
+
 /// Cross-session activity from `GET /sessions/activity`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -283,6 +338,23 @@ impl Api {
             format!("?path={}", encode_query(path))
         };
         self.get(&format!("/projects/{project_id}/files{suffix}"))
+    }
+
+    pub fn git_changes(&self, project_id: &str) -> Result<GitChangesDto, String> {
+        self.get(&format!("/projects/{project_id}/git-changes"))
+    }
+
+    pub fn git_diff(
+        &self,
+        project_id: &str,
+        path: &str,
+        staged: bool,
+    ) -> Result<GitDiffDto, String> {
+        self.get(&format!(
+            "/projects/{project_id}/git-diff?path={}&staged={}",
+            encode_query(path),
+            if staged { 1 } else { 0 }
+        ))
     }
 
     pub fn read_file(&self, project_id: &str, path: &str) -> Result<FileContentDto, String> {

@@ -17,8 +17,8 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, ActivityDto, Api, EventDto, FileContentDto, FileNodeDto, PendingDto, ProjectDto,
-    SessionDto, TurnDto,
+    payload_text, ActivityDto, Api, EventDto, FileContentDto, FileNodeDto, GitChangesDto,
+    GitDiffDto, PendingDto, ProjectDto, SessionDto, TurnDto,
 };
 use crate::plan::{self, PlanDoc};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
@@ -28,6 +28,12 @@ enum FilePreview {
     Code(Box<CodeView>),
     Text(String),
     Binary,
+}
+
+enum ChangesUiAction {
+    Refresh,
+    Open { path: String, staged: bool },
+    Back,
 }
 
 enum FileUiAction {
@@ -71,6 +77,19 @@ enum Loaded {
         content: FileContentDto,
     },
     FilesFailed {
+        error: String,
+    },
+    Changes {
+        project_id: String,
+        changes: GitChangesDto,
+    },
+    Diff {
+        project_id: String,
+        path: String,
+        staged: bool,
+        diff: GitDiffDto,
+    },
+    ChangesFailed {
         error: String,
     },
     StreamEnded {
@@ -117,6 +136,11 @@ pub struct NativeApp {
     files_error: Option<String>,
     file_selected: Option<String>,
     file_preview: Option<FilePreview>,
+    changes: Option<GitChangesDto>,
+    changes_loading: bool,
+    changes_error: Option<String>,
+    diff: Option<GitDiffDto>,
+    diff_target: Option<(String, bool)>,
     draft: String,
     loading_sessions: bool,
     loading_session: bool,
@@ -192,13 +216,18 @@ impl NativeApp {
             files_error: None,
             file_selected: None,
             file_preview: None,
+            changes: None,
+            changes_loading: false,
+            changes_error: None,
+            diff: None,
+            diff_target: None,
             draft: String::new(),
             loading_sessions: false,
             loading_session: false,
             error: None,
             preset: ThemePreset::MacDark,
             inspector_open: true,
-            right_tab: 2,
+            right_tab: 3,
             palette: CommandPaletteState::new(),
             commands: CommandRegistry::new(),
             toasts: ToastHost::new(),
@@ -300,6 +329,7 @@ impl NativeApp {
         }];
         app.events = demo_events();
         app.files = demo_files("");
+        app.changes = Some(demo_changes());
         app.pending = vec![
             PendingDto {
                 id: "demo-pending-1".to_owned(),
@@ -424,6 +454,11 @@ impl NativeApp {
         self.files_error = None;
         self.file_selected = None;
         self.file_preview = None;
+        self.changes = None;
+        self.changes_loading = false;
+        self.changes_error = None;
+        self.diff = None;
+        self.diff_target = None;
         self.error = None;
         self.last_seq = 0;
         self.stop_stream();
@@ -445,6 +480,7 @@ impl NativeApp {
         self.start_stream();
         if self.current_project().is_some() {
             self.load_files(String::new());
+            self.load_changes();
         }
     }
 
@@ -522,6 +558,76 @@ impl NativeApp {
             let _ = tx.send(message);
             ctx.request_repaint();
         });
+    }
+
+    fn load_changes(&mut self) {
+        let Some(project_id) = self.current_project() else {
+            self.changes = None;
+            self.changes_error = Some("当前会话没有关联项目".to_owned());
+            return;
+        };
+        self.changes_error = None;
+        self.diff = None;
+        self.diff_target = None;
+        if !self.network {
+            self.changes = Some(demo_changes());
+            self.changes_loading = false;
+            return;
+        }
+        self.changes_loading = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.git_changes(&project_id) {
+                Ok(changes) => Loaded::Changes {
+                    project_id,
+                    changes,
+                },
+                Err(error) => Loaded::ChangesFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn load_diff(&mut self, path: String, staged: bool) {
+        let Some(project_id) = self.current_project() else {
+            return;
+        };
+        self.diff_target = Some((path.clone(), staged));
+        self.diff = None;
+        if !self.network {
+            self.diff = Some(demo_diff(&path, staged));
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.git_diff(&project_id, &path, staged) {
+                Ok(diff) => Loaded::Diff {
+                    project_id,
+                    path,
+                    staged,
+                    diff,
+                },
+                Err(error) => Loaded::ChangesFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn handle_changes_action(&mut self, action: ChangesUiAction) {
+        match action {
+            ChangesUiAction::Refresh => self.load_changes(),
+            ChangesUiAction::Open { path, staged } => self.load_diff(path, staged),
+            ChangesUiAction::Back => {
+                self.diff = None;
+                self.diff_target = None;
+            }
+        }
     }
 
     fn handle_file_action(&mut self, action: FileUiAction) {
@@ -872,6 +978,32 @@ impl NativeApp {
                 Loaded::FilesFailed { error } => {
                     self.files_loading = false;
                     self.files_error = Some(error);
+                }
+                Loaded::Changes {
+                    project_id,
+                    changes,
+                } => {
+                    if self.current_project().as_deref() == Some(project_id.as_str()) {
+                        self.changes = Some(changes);
+                        self.changes_loading = false;
+                        self.changes_error = None;
+                    }
+                }
+                Loaded::Diff {
+                    project_id,
+                    path,
+                    staged,
+                    diff,
+                } => {
+                    if self.current_project().as_deref() == Some(project_id.as_str())
+                        && self.diff_target.as_ref() == Some(&(path.clone(), staged))
+                    {
+                        self.diff = Some(diff);
+                    }
+                }
+                Loaded::ChangesFailed { error } => {
+                    self.changes_loading = false;
+                    self.changes_error = Some(error);
                 }
                 Loaded::PendingFailed { error, restore } => {
                     self.pending_busy.clear();
@@ -1268,6 +1400,7 @@ impl NativeApp {
         let mut pending_action: Option<PendingUiAction> = None;
         let mut plan_prefill: Option<String> = None;
         let mut file_action: Option<FileUiAction> = None;
+        let mut changes_action: Option<ChangesUiAction> = None;
         if self.inspector_open {
             egui::Panel::right("native-inspector")
                 .exact_size(360.0)
@@ -1280,17 +1413,33 @@ impl NativeApp {
                 .show(root, |ui| {
                     let plan_doc = plan::from_events(&self.events);
                     let todo_count = plan_doc.as_ref().map(|doc| doc.todos.len()).unwrap_or(0);
+                    let change_count = self
+                        .changes
+                        .as_ref()
+                        .map(|changes| changes.changes.len())
+                        .unwrap_or(0);
                     let tabs = [
                         TabItem::new("计划").badge(todo_count.to_string()),
                         TabItem::new("文件"),
+                        TabItem::new("变更").badge(change_count.to_string()),
                         TabItem::new("检查器"),
                     ];
-                    PillTabs::new("native-right-tabs", &mut self.right_tab, &tabs).show(ui);
+                    let tabs_response =
+                        PillTabs::new("native-right-tabs", &mut self.right_tab, &tabs).show(ui);
+                    if tabs_response.changed()
+                        && self.right_tab == 2
+                        && self.changes.is_none()
+                        && !self.changes_loading
+                    {
+                        changes_action = Some(ChangesUiAction::Refresh);
+                    }
                     ui.add_space(10.0);
                     if self.right_tab == 0 {
                         plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
                     } else if self.right_tab == 1 {
                         file_action = self.file_panel(ui, &theme);
+                    } else if self.right_tab == 2 {
+                        changes_action = self.changes_panel(ui, &theme);
                     } else {
                     let session = self.current().cloned();
                     Inspector::new("会话检查器")
@@ -1409,6 +1558,9 @@ impl NativeApp {
         }
         if let Some(action) = file_action {
             self.handle_file_action(action);
+        }
+        if let Some(action) = changes_action {
+            self.handle_changes_action(action);
         }
         if let Some(action) = pending_action {
             self.mutate_pending(action);
@@ -1786,6 +1938,134 @@ impl NativeApp {
                 }
             }
         }
+    }
+
+    fn changes_panel(&self, ui: &mut egui::Ui, theme: &Theme) -> Option<ChangesUiAction> {
+        if let Some((path, staged)) = &self.diff_target {
+            let mut back = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(path.as_str())
+                        .size(12.0)
+                        .color(theme.palette.label_secondary),
+                );
+                if *staged {
+                    Badge::new("已暂存").show(ui);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if IconButton::new(Icon::ChevronLeft, "返回变更列表")
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        back = true;
+                    }
+                });
+            });
+            if back {
+                return Some(ChangesUiAction::Back);
+            }
+            ui.add_space(6.0);
+            if let Some(error) = &self.changes_error {
+                Notice::danger("读取 diff 失败")
+                    .body(error.as_str())
+                    .show(ui);
+                return None;
+            }
+            if let Some(diff) = &self.diff {
+                ScrollArea::vertical()
+                    .id_salt("native-git-diff")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| render_patch(ui, theme, diff));
+            } else {
+                Skeleton::new(ui.available_width(), 14.0).show(ui);
+            }
+            return None;
+        }
+
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            if let Some(changes) = &self.changes {
+                if !changes.branch.is_empty() {
+                    Badge::new(changes.branch.as_str())
+                        .tone(Tone::Accent)
+                        .show(ui);
+                }
+                if changes.ahead > 0 {
+                    Badge::new(format!("↑{}", changes.ahead)).show(ui);
+                }
+                if changes.behind > 0 {
+                    Badge::new(format!("↓{}", changes.behind)).show(ui);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if IconButton::new(Icon::Refresh, "刷新变更")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+            });
+        });
+        if refresh {
+            return Some(ChangesUiAction::Refresh);
+        }
+        ui.add_space(6.0);
+
+        if let Some(error) = &self.changes_error {
+            Notice::danger("读取 git 状态失败")
+                .body(error.as_str())
+                .show(ui);
+            return None;
+        }
+        if self.changes_loading {
+            for _ in 0..6 {
+                Skeleton::text().show(ui);
+                ui.add_space(6.0);
+            }
+            return None;
+        }
+        let Some(changes) = &self.changes else {
+            EmptyState::new(Icon::GitBranch, "还没有变更")
+                .description("打开会话后刷新，或确认项目是一个 git 仓库。")
+                .show(ui);
+            return None;
+        };
+        if !changes.error.is_empty() {
+            Notice::warning("Git 不可用")
+                .body(changes.error.as_str())
+                .show(ui);
+            return None;
+        }
+        if changes.changes.is_empty() {
+            EmptyState::new(Icon::Check, "工作区干净").show(ui);
+            return None;
+        }
+
+        let mut clicked = None;
+        ScrollArea::vertical()
+            .id_salt("native-git-changes")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for change in &changes.changes {
+                    let tone = git_status_tone(&change.status);
+                    let trailing = if change.staged { "已暂存" } else { "" };
+                    if ListRow::new(change.file.as_str())
+                        .icon(Icon::FileText)
+                        .badge(change.status.as_str(), tone)
+                        .trailing(trailing)
+                        .show(ui)
+                        .clicked()
+                    {
+                        clicked = Some(ChangesUiAction::Open {
+                            path: change.file.clone(),
+                            staged: change.staged,
+                        });
+                    }
+                }
+            });
+        clicked
     }
 
     fn file_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
@@ -2482,6 +2762,110 @@ fn demo_events() -> Vec<EventDto> {
             ..Default::default()
         },
     ]
+}
+
+fn git_status_tone(status: &str) -> Tone {
+    match status {
+        "A" | "??" => Tone::Success,
+        "M" | "R" | "C" => Tone::Warning,
+        "D" => Tone::Danger,
+        "U" => Tone::Danger,
+        _ => Tone::Neutral,
+    }
+}
+
+fn render_patch(ui: &mut egui::Ui, theme: &Theme, diff: &GitDiffDto) {
+    if diff.binary {
+        Notice::warning("二进制文件")
+            .body("该文件没有可显示的文本 diff。")
+            .show(ui);
+        return;
+    }
+    if diff.untracked {
+        Notice::info("未跟踪文件")
+            .body("该文件尚未加入 git，diff 显示的是完整内容。")
+            .show(ui);
+        ui.add_space(6.0);
+    }
+    if !diff.error.is_empty() {
+        Notice::danger("Diff 不可用")
+            .body(diff.error.as_str())
+            .show(ui);
+        return;
+    }
+    if diff.truncated {
+        Notice::warning("Diff 已截断").show(ui);
+        ui.add_space(6.0);
+    }
+
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let mono = theme.font_id(TextRole::MonoSmall);
+    for line in diff.patch.lines() {
+        let (color, background) = if line.starts_with("+++") || line.starts_with("---") {
+            (theme.palette.label_tertiary, egui::Color32::TRANSPARENT)
+        } else if line.starts_with("@@") {
+            (theme.palette.accent, theme.palette.accent_surface)
+        } else if line.starts_with('+') {
+            (theme.palette.success, theme.palette.success_surface)
+        } else if line.starts_with('-') {
+            (theme.palette.danger, theme.palette.danger_surface)
+        } else {
+            (theme.palette.label_secondary, egui::Color32::TRANSPARENT)
+        };
+        job.append(
+            &format!("{line}\n"),
+            0.0,
+            egui::TextFormat {
+                font_id: mono.clone(),
+                color,
+                background,
+                ..Default::default()
+            },
+        );
+    }
+    ui.add(
+        egui::Label::new(job)
+            .selectable(true)
+            .wrap_mode(egui::TextWrapMode::Extend),
+    );
+}
+
+fn demo_changes() -> GitChangesDto {
+    GitChangesDto {
+        branch: "main".to_owned(),
+        ahead: 1,
+        has_remote: true,
+        changes: vec![
+            crate::api::GitFileChangeDto {
+                status: "M".to_owned(),
+                file: "README.md".to_owned(),
+                orig_file: None,
+                staged: false,
+            },
+            crate::api::GitFileChangeDto {
+                status: "A".to_owned(),
+                file: "src/main.rs".to_owned(),
+                orig_file: None,
+                staged: true,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn demo_diff(path: &str, staged: bool) -> GitDiffDto {
+    let patch = match path {
+        "README.md" => "@@ -1,2 +1,2 @@\n # demo\n-hello old\n+hello from diff\n",
+        "src/main.rs" => "@@ -0,0 +1,3 @@\n+fn main() {\n+    println!(\"hi\");\n+}\n",
+        _ => "",
+    };
+    GitDiffDto {
+        path: path.to_owned(),
+        staged,
+        patch: patch.to_owned(),
+        ..Default::default()
+    }
 }
 
 fn session_state(
