@@ -21,6 +21,7 @@ use crate::api::{
     GitDiffDto, ModelDto, PendingDto, ProjectDto, SessionDto, TurnDto,
 };
 use crate::plan::{self, PlanDoc};
+use crate::trajectory::{self, RowKind, RowState};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
 
 enum FilePreview {
@@ -150,6 +151,9 @@ pub struct NativeApp {
     compose_agent: String,
     compose_model: String,
     compose_busy: bool,
+    traj_filter: String,
+    traj_fold_tools: bool,
+    traj_expanded: HashSet<i64>,
     sidebar_filter: String,
     expanded_projects: HashSet<String>,
     expanded_sessions: HashSet<String>,
@@ -243,6 +247,9 @@ impl NativeApp {
             compose_agent: String::new(),
             compose_model: String::new(),
             compose_busy: false,
+            traj_filter: String::new(),
+            traj_fold_tools: false,
+            traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
             expanded_projects: HashSet::new(),
             expanded_sessions: HashSet::new(),
@@ -274,7 +281,7 @@ impl NativeApp {
             error: None,
             preset: ThemePreset::MacDark,
             inspector_open: true,
-            right_tab: 3,
+            right_tab: 4,
             palette: CommandPaletteState::new(),
             commands: CommandRegistry::new(),
             toasts: ToastHost::new(),
@@ -1951,6 +1958,7 @@ impl NativeApp {
                         TabItem::new("计划").badge(todo_count.to_string()),
                         TabItem::new("文件"),
                         TabItem::new("变更").badge(change_count.to_string()),
+                        TabItem::new("轨迹"),
                         TabItem::new("检查器"),
                     ];
                     let tabs_response =
@@ -1969,6 +1977,8 @@ impl NativeApp {
                         file_action = self.file_panel(ui, &theme);
                     } else if self.right_tab == 2 {
                         changes_action = self.changes_panel(ui, &theme);
+                    } else if self.right_tab == 3 {
+                        self.trajectory_panel(ui, &theme);
                     } else {
                     let session = self.current().cloned();
                     Inspector::new("会话检查器")
@@ -2575,6 +2585,110 @@ impl NativeApp {
                 }
             }
         }
+    }
+
+    fn trajectory_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        TextInput::new(&mut self.traj_filter)
+            .hint("过滤轨迹")
+            .icon(Icon::Search)
+            .accessible_name("过滤轨迹")
+            .show(ui);
+        let mut groups = if self.compose_open {
+            Vec::new()
+        } else {
+            trajectory::groups(&self.events, self.traj_fold_tools)
+        };
+        let filter = self.traj_filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            for group in &mut groups {
+                group.rows.retain(|row| {
+                    row.text.to_lowercase().contains(&filter)
+                        || row.detail.to_lowercase().contains(&filter)
+                });
+            }
+            groups.retain(|group| !group.rows.is_empty());
+        }
+        let row_count: usize = groups.iter().map(|group| group.rows.len()).sum();
+
+        ui.horizontal(|ui| {
+            Badge::new(format!("{row_count} 行")).show(ui);
+            if self.traj_fold_tools {
+                Badge::new("工具已折叠").bordered(false).show(ui);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.traj_fold_tools {
+                    "显示工具"
+                } else {
+                    "折叠工具"
+                };
+                if Button::new(label)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.traj_fold_tools = !self.traj_fold_tools;
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        if self.compose_open {
+            Notice::info("新会话还没有轨迹")
+                .body("发送第一条消息后，这里会按回合列出事件。")
+                .show(ui);
+            return;
+        }
+        if groups.is_empty() {
+            EmptyState::new(Icon::List, "还没有轨迹")
+                .description("事件到达后会按回合分组显示。")
+                .show(ui);
+            return;
+        }
+
+        let mut turn_info: HashMap<String, (String, String)> = HashMap::new();
+        for turn in &self.turns {
+            turn_info.insert(turn.id.clone(), (turn.goal.clone(), turn.status.clone()));
+        }
+
+        ScrollArea::vertical()
+            .id_salt("native-trajectory")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (index, group) in groups.iter().enumerate() {
+                    let (goal, status) = turn_info
+                        .get(&group.turn_id)
+                        .cloned()
+                        .unwrap_or_else(|| (String::new(), String::new()));
+                    ui.horizontal(|ui| {
+                        Badge::new(format!("回合 {}", index + 1))
+                            .tone(Tone::Accent)
+                            .bordered(false)
+                            .show(ui);
+                        if !status.is_empty() {
+                            Badge::new(status.as_str())
+                                .tone(status_tone(&status))
+                                .show(ui);
+                        }
+                        if group.tools > 0 {
+                            Badge::new(format!("{} 工具", group.tools))
+                                .bordered(false)
+                                .show(ui);
+                        }
+                        if !goal.is_empty() {
+                            ui.label(
+                                RichText::new(truncate(goal.as_str(), 48))
+                                    .size(12.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+                    for row in &group.rows {
+                        render_traj_row(ui, theme, row, &mut self.traj_expanded);
+                    }
+                    ui.add_space(10.0);
+                }
+            });
     }
 
     fn changes_panel(&self, ui: &mut egui::Ui, theme: &Theme) -> Option<ChangesUiAction> {
@@ -3323,22 +3437,25 @@ fn demo_events() -> Vec<EventDto> {
         },
         EventDto {
             seq: 3,
-            kind: "tool.call".to_owned(),
+            kind: "tool.pending".to_owned(),
             payload: serde_json::json!({
-                "tool": "read_file",
-                "summary": "README.md",
-                "text": "正在读取 README.md"
+                "callId": "call-demo-1",
+                "name": "read_file",
+                "description": "README.md",
+                "status": "pending"
             }),
             created_at: Some("2026-12-08T12:04:20Z".to_owned()),
             ..Default::default()
         },
         EventDto {
             seq: 4,
-            kind: "tool.result".to_owned(),
+            kind: "tool.completed".to_owned(),
             payload: serde_json::json!({
-                "tool": "read_file",
-                "summary": "README.md",
-                "text": "已读取 240 行"
+                "callId": "call-demo-1",
+                "name": "read_file",
+                "description": "README.md",
+                "output": "已读取 240 行",
+                "status": "completed"
             }),
             created_at: Some("2026-12-08T12:04:24Z".to_owned()),
             ..Default::default()
@@ -3502,6 +3619,82 @@ fn demo_diff(path: &str, staged: bool) -> GitDiffDto {
         staged,
         patch: patch.to_owned(),
         ..Default::default()
+    }
+}
+
+fn render_traj_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    row: &trajectory::TrajRow,
+    expanded: &mut HashSet<i64>,
+) {
+    let tone = traj_tone(row.kind, row.state);
+    let response = egui::Frame::new()
+        .corner_radius(egui::CornerRadius::same(theme.radius.button))
+        .inner_margin(Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                Badge::new(row.kind.tag()).tone(tone).show(ui);
+                let text = row.text.replace('\n', " ");
+                ui.add(
+                    egui::Label::new(RichText::new(text).size(12.0).color(
+                        if row.kind == RowKind::System {
+                            theme.palette.label_tertiary
+                        } else {
+                            theme.palette.label_secondary
+                        },
+                    ))
+                    .truncate(),
+                );
+                if row.state == RowState::Running {
+                    Spinner::new().show(ui);
+                }
+            });
+        })
+        .response
+        .interact(egui::Sense::click());
+    if row.has_detail() && response.clicked() && !expanded.remove(&row.seq) {
+        expanded.insert(row.seq);
+    }
+    if row.has_detail() && expanded.contains(&row.seq) {
+        egui::Frame::new()
+            .fill(theme.palette.surface_inset)
+            .corner_radius(egui::CornerRadius::same(theme.radius.button))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for line in row.detail.lines().take(60) {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(truncate(line, 160))
+                                .font(theme.font_id(TextRole::MonoSmall))
+                                .color(theme.palette.label_secondary),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                }
+            });
+    }
+}
+
+fn traj_tone(kind: RowKind, state: RowState) -> Tone {
+    match state {
+        RowState::Error => return Tone::Danger,
+        RowState::Pending | RowState::Running => return Tone::Warning,
+        RowState::Muted => return Tone::Neutral,
+        RowState::Ok => {}
+    }
+    match kind {
+        RowKind::User => Tone::Accent,
+        RowKind::Assistant => Tone::Success,
+        RowKind::Think => Tone::Neutral,
+        RowKind::Tool => Tone::Accent,
+        RowKind::Ask | RowKind::Permission => Tone::Warning,
+        RowKind::Delegate => Tone::Accent,
+        RowKind::Compacted | RowKind::System => Tone::Neutral,
+        RowKind::Error => Tone::Danger,
     }
 }
 

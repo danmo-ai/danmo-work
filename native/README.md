@@ -19,12 +19,13 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - Plan panel: parse `create_plan` / `update_plan` tool events, render plan Markdown + todo progress, prefill the Composer
 - File tab: browse project directories (`/projects/:id/files`) and preview Markdown / code / text files read-only
 - Changes tab: git branch / ahead / behind, file status list, unified patch viewer (`/git-changes`, `/git-diff`)
+- Trajectory tab: per-turn event log derived client-side from buffered events (tool calls merged by `callId`, filter, fold tools)
 - Inspector, command palette, theme presets, streaming Markdown rendering
 
 The engine, REST handlers and schema are **untouched**. The native shell only
 consumes the existing public API.
 
-Not migrated yet: file writes, trajectory, settings pages, attachments,
+Not migrated yet: file writes, settings pages, attachments,
 rich `ask_user` form widgets, project creation.
 
 ## Run

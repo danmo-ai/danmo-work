@@ -52,3 +52,55 @@ fn preview_compose() {
     image.save(&path).expect("save preview");
     println!("wrote {}", path.display());
 }
+
+#[test]
+#[ignore = "renders a PNG for manual visual review"]
+fn preview_trajectory() {
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    harness.get_by_label("轨迹").click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let image = harness.render().expect("render trajectory");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-trajectory.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}
+
+#[test]
+#[ignore = "debug wide layout"]
+fn preview_trajectory_wide() {
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1600.0, 900.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    harness.get_by_label("轨迹").click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let image = harness.render().expect("render trajectory");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-trajectory-wide.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}

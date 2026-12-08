@@ -306,3 +306,27 @@ fn new_session_defaults_to_primary_agent_and_project_scope() {
     assert_eq!(app.compose_agent(), "team");
     assert_eq!(app.compose_project_label().as_deref(), Some("Danmo Novel"));
 }
+
+#[test]
+fn trajectory_tab_lists_events_and_folds_tools() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("轨迹").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("回合 1").next().is_some());
+    assert!(harness.query_all_by_label_contains("工具").next().is_some());
+
+    harness.get_by_label("折叠工具").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("工具已折叠").next().is_some());
+
+    harness.get_by_label("显示工具").click();
+    harness.run_steps(3);
+    harness.get_by_label("过滤轨迹").focus();
+    harness.run_steps(1);
+    harness.get_by_label("过滤轨迹").type_text("read_file");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("审批").next().is_none());
+    assert!(harness.query_all_by_label("还没有轨迹").next().is_none());
+}

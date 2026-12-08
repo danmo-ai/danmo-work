@@ -6,6 +6,7 @@
 pub mod api;
 pub mod app;
 pub mod plan;
+pub mod trajectory;
 pub mod widgets;
 
 pub use app::NativeApp;

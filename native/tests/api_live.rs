@@ -123,3 +123,28 @@ fn reads_agents_and_models() {
         models[0].id
     );
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn builds_trajectory_from_live_events() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("list sessions");
+    let session = sessions.first().expect("at least one session");
+    let events = api.events(&session.id).expect("events");
+    if events.is_empty() {
+        println!("session {} has no buffered events", session.id);
+        return;
+    }
+    let groups = danmo_work_native::trajectory::groups(&events, false);
+    let rows: usize = groups.iter().map(|group| group.rows.len()).sum();
+    let tools: usize = groups.iter().map(|group| group.tools).sum();
+    println!(
+        "session={} events={} groups={} rows={} tools={}",
+        session.id,
+        events.len(),
+        groups.len(),
+        rows,
+        tools
+    );
+    assert!(!groups.is_empty());
+}
