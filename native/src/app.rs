@@ -16,6 +16,7 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{payload_text, Api, EventDto, PendingDto, SessionDto, TurnDto};
+use crate::plan::{self, PlanDoc};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
 
 enum Loaded {
@@ -75,6 +76,7 @@ pub struct NativeApp {
     error: Option<String>,
     preset: ThemePreset,
     inspector_open: bool,
+    right_tab: usize,
     palette: CommandPaletteState,
     commands: CommandRegistry,
     toasts: ToastHost,
@@ -138,6 +140,7 @@ impl NativeApp {
             error: None,
             preset: ThemePreset::MacDark,
             inspector_open: true,
+            right_tab: 1,
             palette: CommandPaletteState::new(),
             commands: CommandRegistry::new(),
             toasts: ToastHost::new(),
@@ -868,6 +871,7 @@ impl NativeApp {
             });
 
         let mut pending_action: Option<PendingUiAction> = None;
+        let mut plan_prefill: Option<String> = None;
         if self.inspector_open {
             egui::Panel::right("native-inspector")
                 .exact_size(300.0)
@@ -878,6 +882,17 @@ impl NativeApp {
                         .inner_margin(Margin::symmetric(14, 12)),
                 )
                 .show(root, |ui| {
+                    let plan_doc = plan::from_events(&self.events);
+                    let todo_count = plan_doc.as_ref().map(|doc| doc.todos.len()).unwrap_or(0);
+                    let tabs = [
+                        TabItem::new("计划").badge(todo_count.to_string()),
+                        TabItem::new("检查器"),
+                    ];
+                    PillTabs::new("native-right-tabs", &mut self.right_tab, &tabs).show(ui);
+                    ui.add_space(10.0);
+                    if self.right_tab == 0 {
+                        plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
+                    } else {
                     let session = self.current().cloned();
                     Inspector::new("会话检查器")
                         .subtitle(
@@ -982,7 +997,12 @@ impl NativeApp {
                                 }
                             });
                         });
+                    }
                 });
+        }
+        if let Some(text) = plan_prefill {
+            self.draft = text;
+            self.toasts.success(&self.ctx, "计划已填入输入框");
         }
         if let Some(action) = pending_action {
             self.mutate_pending(action);
@@ -1182,7 +1202,7 @@ impl NativeApp {
                 process_drawn = true;
                 let tool_ids: HashSet<String> = process
                     .iter()
-                    .filter(|event| event.kind.starts_with("tool."))
+                    .filter(|event| event.kind.starts_with("tool.") && !plan::is_plan_tool(event))
                     .map(|event| tool_key(event))
                     .collect();
                 let thinking = process
@@ -1220,6 +1240,9 @@ impl NativeApp {
                     .open(open)
                     .show(ui, |ui| {
                         for event in &process {
+                            if event.kind.starts_with("tool.") && plan::is_plan_tool(event) {
+                                continue;
+                            }
                             if event.kind.starts_with("tool.")
                                 && latest_tool.get(&tool_key(event)) != Some(&event.seq)
                             {
@@ -1357,6 +1380,97 @@ impl NativeApp {
                 }
             }
         }
+    }
+
+    fn plan_panel(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        plan: Option<&PlanDoc>,
+    ) -> Option<String> {
+        let Some(plan) = plan else {
+            EmptyState::new(Icon::List, "还没有计划")
+                .description("Plan Mode 中让 Agent 调用 create_plan 后，计划会显示在这里。")
+                .show(ui);
+            return None;
+        };
+        let mut prefill = None;
+        ScrollArea::vertical()
+            .id_salt("native-plan-panel")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !plan.name.is_empty() {
+                    ui.label(
+                        RichText::new(plan.name.as_str())
+                            .size(17.0)
+                            .strong()
+                            .color(theme.palette.label_primary),
+                    );
+                    ui.add_space(2.0);
+                }
+                if !plan.overview.is_empty() {
+                    ui.label(
+                        RichText::new(plan.overview.as_str())
+                            .size(12.0)
+                            .color(theme.palette.label_tertiary),
+                    );
+                    ui.add_space(6.0);
+                }
+
+                let completed = plan
+                    .todos
+                    .iter()
+                    .filter(|todo| todo.status == "completed")
+                    .count();
+                let running = plan
+                    .todos
+                    .iter()
+                    .filter(|todo| todo.status == "in_progress")
+                    .count();
+                ui.horizontal_wrapped(|ui| {
+                    Badge::new(format!("{completed}/{} 完成", plan.todos.len()))
+                        .tone(Tone::Success)
+                        .show(ui);
+                    if running > 0 {
+                        Badge::new(format!("{running} 进行中"))
+                            .tone(Tone::Accent)
+                            .show(ui);
+                    }
+                });
+                ui.add_space(8.0);
+
+                if !plan.plan.is_empty() {
+                    let mut markdown = MarkdownView::new(plan.plan.clone()).selectable(true);
+                    markdown.show(ui);
+                    ui.add_space(8.0);
+                }
+
+                for todo in &plan.todos {
+                    ui.horizontal_wrapped(|ui| {
+                        Badge::new(todo_label(&todo.status))
+                            .tone(todo_tone(&todo.status))
+                            .show(ui);
+                        ui.label(
+                            RichText::new(todo.content.as_str())
+                                .size(12.0)
+                                .color(theme.palette.label_secondary),
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
+
+                ui.add_space(10.0);
+                if Button::primary("填入输入框")
+                    .icon(Icon::Copy)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    prefill = Some(plan_prefill(plan));
+                }
+            });
+        prefill
     }
 
     fn approval_card(
@@ -1719,7 +1833,63 @@ fn demo_events() -> Vec<EventDto> {
             created_at: Some("2026-12-08T12:04:50Z".to_owned()),
             ..Default::default()
         },
+        EventDto {
+            seq: 8,
+            kind: "tool.completed".to_owned(),
+            payload: serde_json::json!({
+                "name": "create_plan",
+                "output": "Plan (created)",
+                "input": {
+                    "name": "Native 迁移计划",
+                    "overview": "先完成工作流壳，再接文件与计划面板",
+                    "plan": "## 目标\n\n- 完成 native 壳\n- 接入文件 Stage",
+                    "todos": [
+                        {"content": "接入会话流", "status": "completed"},
+                        {"content": "接入 Composer", "status": "completed"},
+                        {"content": "接入文件 Stage", "status": "in_progress"},
+                        {"content": "接入 Plan 面板", "status": "pending"}
+                    ]
+                }
+            }),
+            created_at: Some("2026-12-08T12:05:00Z".to_owned()),
+            ..Default::default()
+        },
     ]
+}
+
+fn todo_label(status: &str) -> &str {
+    match status {
+        "in_progress" => "进行中",
+        "completed" => "完成",
+        "cancelled" => "取消",
+        _ => "待办",
+    }
+}
+
+fn todo_tone(status: &str) -> Tone {
+    match status {
+        "in_progress" => Tone::Accent,
+        "completed" => Tone::Success,
+        "cancelled" => Tone::Warning,
+        _ => Tone::Neutral,
+    }
+}
+
+fn plan_prefill(plan: &PlanDoc) -> String {
+    let mut text = String::new();
+    if !plan.plan.is_empty() {
+        text.push_str(&plan.plan);
+    }
+    if !plan.todos.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        for todo in &plan.todos {
+            let mark = if todo.status == "completed" { "x" } else { " " };
+            text.push_str(&format!("- [{mark}] {}\n", todo.content));
+        }
+    }
+    text
 }
 
 fn is_process_kind(kind: &str) -> bool {

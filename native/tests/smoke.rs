@@ -121,3 +121,17 @@ fn pending_queue_clear_works() {
     harness.run_steps(3);
     assert_eq!(app.borrow().as_ref().unwrap().pending_count(), 0);
 }
+
+#[test]
+fn plan_panel_renders_plan_and_todos() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("计划").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("Native 迁移计划")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("填入输入框").next().is_some());
+}
