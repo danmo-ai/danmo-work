@@ -28,6 +28,8 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - Memory tab: `/memories` list with scope badges and delete confirmation
 - Tables tab: `/tables` + `/tables/:table/rows` browsing
 - Product modules: Workers, Knowledge, Skills, Plugins, MCP, Automations, Usage (`/usage/*` charts via danmo-ui `egui_plot` components)
+- Fixed session header with cancel / resume turn actions (`DELETE|POST /sessions/:id/turns/:turnId`)
+- Inspector: per-session usage (`/sessions/:id/usage`) and file-tool changes (`/sessions/:id/file-changes`)
 - Inspector, command palette, theme presets, streaming Markdown rendering
 
 The engine, REST handlers and schema are **untouched**. The native shell only

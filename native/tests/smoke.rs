@@ -505,3 +505,28 @@ fn terminal_tab_points_to_web() {
     assert!(harness.query_all_by_label("终端尚未迁移").next().is_some());
     assert!(harness.query_all_by_label("打开 Web 终端").next().is_some());
 }
+
+#[test]
+fn session_header_cancels_running_turn() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("取消运行").scroll_to_me();
+    harness.run_steps(2);
+    harness.get_by_label("取消运行").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("取消运行").next().is_none());
+}
+
+#[test]
+fn inspector_shows_usage_and_file_changes() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(5);
+    assert!(harness.query_all_by_label("用量").next().is_some());
+    assert!(harness.query_all_by_label("总 Tokens").next().is_some());
+    assert!(harness.query_all_by_label("文件变更").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("native/src/app.rs")
+        .next()
+        .is_some());
+}

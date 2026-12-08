@@ -17,9 +17,9 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileContentDto,
-    FileNodeDto, GitChangesDto, GitDiffDto, LLMConfigDto, MemoryDto, ModelDto, PendingDto,
-    ProjectDto, SessionDto, TableInfoDto, TableRowDto, TurnDto,
+    payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
+    FileContentDto, FileNodeDto, GitChangesDto, GitDiffDto, LLMConfigDto, MemoryDto, ModelDto,
+    PendingDto, ProjectDto, SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
@@ -190,6 +190,9 @@ pub struct NativeApp {
     settings_loading: bool,
     settings_error: Option<String>,
     llm_configs: Vec<LLMConfigDto>,
+    session_usage: Remote<SessionUsageDto>,
+    file_changes: Remote<Vec<FileChangeDto>>,
+    turn_busy: bool,
     memories: Remote<Vec<MemoryDto>>,
     tables: Remote<Vec<TableInfoDto>>,
     table_rows: Remote<Vec<TableRowDto>>,
@@ -306,6 +309,9 @@ impl NativeApp {
             settings_loading: false,
             settings_error: None,
             llm_configs: Vec::new(),
+            session_usage: Remote::new(),
+            file_changes: Remote::new(),
+            turn_busy: false,
             memories: Remote::new(),
             tables: Remote::new(),
             table_rows: Remote::new(),
@@ -647,6 +653,9 @@ impl NativeApp {
         self.changes_error = None;
         self.diff = None;
         self.diff_target = None;
+        self.session_usage.reset();
+        self.file_changes.reset();
+        self.turn_busy = false;
         self.memories.reset();
         self.tables.reset();
         self.table_rows.reset();
@@ -2366,6 +2375,7 @@ impl NativeApp {
                 });
 
             if self.inspector_open {
+                self.load_session_extras();
                 egui::Panel::right("native-inspector")
                 .exact_size(360.0)
                 .resizable(false)
@@ -2486,6 +2496,66 @@ impl NativeApp {
                                     "Native 切片",
                                     "列表与事件走 /sessions、/turns、/events；发送复用现有 /turns，引擎未改动。",
                                 );
+                            });
+                            inspector_section(ui, "usage", "用量", |ui| {
+                                match self.session_usage.value() {
+                                    Some(usage) => {
+                                        inspector_kv(
+                                            ui,
+                                            "总 Tokens",
+                                            &crate::modules::format_compact(
+                                                usage.summary.total_tokens,
+                                            ),
+                                        );
+                                        inspector_kv(
+                                            ui,
+                                            "输入 / 输出",
+                                            &format!(
+                                                "{} / {}",
+                                                crate::modules::format_compact(
+                                                    usage.summary.prompt_tokens
+                                                ),
+                                                crate::modules::format_compact(
+                                                    usage.summary.completion_tokens
+                                                )
+                                            ),
+                                        );
+                                        inspector_kv(
+                                            ui,
+                                            "调用 / 轮次",
+                                            &format!(
+                                                "{} / {}",
+                                                usage.summary.call_count, usage.summary.turn_count
+                                            ),
+                                        );
+                                    }
+                                    None => {
+                                        inspector_empty(ui, "暂无用量统计。");
+                                    }
+                                }
+                            });
+                            inspector_section(ui, "file-changes", "文件变更", |ui| {
+                                let changes = self.file_changes.value().cloned().unwrap_or_default();
+                                if changes.is_empty() {
+                                    inspector_empty(ui, "本会话还没有文件写入。");
+                                }
+                                for change in changes.iter().take(12) {
+                                    ui.horizontal(|ui| {
+                                        Badge::new(change.op.as_str())
+                                            .tone(match change.op.as_str() {
+                                                "create" => Tone::Success,
+                                                "delete" => Tone::Danger,
+                                                _ => Tone::Warning,
+                                            })
+                                            .bordered(false)
+                                            .show(ui);
+                                        ui.label(
+                                            RichText::new(truncate(change.path.as_str(), 40))
+                                                .size(11.0)
+                                                .color(theme.palette.label_secondary),
+                                        );
+                                    });
+                                }
                             });
                             inspector_section(ui, "pending", "待发送队列", |ui| {
                                 ui.horizontal(|ui| {
@@ -2667,26 +2737,33 @@ impl NativeApp {
                     self.module_view(ui, &theme);
                     return;
                 }
+                ui.add_space(14.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(22.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 22.0).min(860.0));
+                        if self.compose_open {
+                            if self.compose_header(ui, &theme) {
+                                cancel_compose = true;
+                            }
+                        } else {
+                            self.session_header(ui, &theme);
+                        }
+                        if let Some(error) = &self.error {
+                            Notice::danger("后端请求失败").body(error).show(ui);
+                            ui.add_space(10.0);
+                        }
+                    });
+                });
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        ui.add_space(18.0);
+                        ui.add_space(8.0);
                         ui.horizontal_top(|ui| {
                             ui.add_space(22.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width((ui.available_width() - 22.0).min(860.0));
-                                if self.compose_open {
-                                    if self.compose_header(ui, &theme) {
-                                        cancel_compose = true;
-                                    }
-                                } else {
-                                    self.session_header(ui, &theme);
-                                }
-                                if let Some(error) = &self.error {
-                                    Notice::danger("后端请求失败").body(error).show(ui);
-                                    ui.add_space(10.0);
-                                }
                                 if self.compose_open {
                                     self.compose_welcome(ui, &theme);
                                 } else {
@@ -2800,12 +2877,12 @@ impl NativeApp {
         );
     }
 
-    fn session_header(&self, ui: &mut egui::Ui, theme: &Theme) {
-        let Some(session) = self.current() else {
+    fn session_header(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let Some(session) = self.current().cloned() else {
             return;
         };
         ui.label(
-            RichText::new(Self::session_title(session))
+            RichText::new(Self::session_title(&session))
                 .size(22.0)
                 .strong()
                 .color(theme.palette.label_primary),
@@ -2827,7 +2904,66 @@ impl NativeApp {
                     .color(theme.palette.label_quaternary),
             );
         });
+        let running_turn = self
+            .activity
+            .get(&session.id)
+            .and_then(|activity| activity.running_turn_id.clone())
+            .or_else(|| {
+                self.turns
+                    .iter()
+                    .rev()
+                    .find(|turn| turn.status == "running")
+                    .map(|turn| turn.id.clone())
+            });
+        let resumable = self
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| {
+                matches!(
+                    turn.status.as_str(),
+                    "failed" | "cancelled" | "canceled" | "error"
+                )
+            })
+            .map(|turn| turn.id.clone());
+        let mut cancel = None;
+        let mut resume = None;
+        if running_turn.is_some() || resumable.is_some() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if let Some(turn) = running_turn {
+                    if Button::danger("取消运行")
+                        .icon(Icon::Stop)
+                        .size(ControlSize::Small)
+                        .enabled(!self.turn_busy)
+                        .show(ui)
+                        .clicked()
+                    {
+                        cancel = Some(turn);
+                    }
+                } else if let Some(turn) = resumable {
+                    if Button::new("继续运行")
+                        .icon(Icon::Play)
+                        .size(ControlSize::Small)
+                        .enabled(!self.turn_busy)
+                        .show(ui)
+                        .clicked()
+                    {
+                        resume = Some(turn);
+                    }
+                }
+                if self.turn_busy {
+                    Spinner::new().show(ui);
+                }
+            });
+        }
         ui.add_space(14.0);
+        if let Some(turn) = cancel {
+            self.cancel_running_turn(turn);
+        }
+        if let Some(turn) = resume {
+            self.resume_turn(turn);
+        }
     }
 
     fn timeline(&self, ui: &mut egui::Ui, theme: &Theme, actions: &mut Vec<UiAction>) {
@@ -3385,6 +3521,113 @@ impl NativeApp {
             "只读切片",
             "设置页目前只展示现有配置；写入与 OAuth 仍走 Web 设置，引擎未改动。",
         );
+    }
+
+    fn load_session_extras(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if !self.network {
+            if self.session_usage.value().is_none() {
+                self.session_usage.set(demo_session_usage());
+            }
+            if self.file_changes.value().is_none() {
+                self.file_changes.set(demo_file_changes());
+            }
+            return;
+        }
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        let usage_id = id.clone();
+        self.session_usage
+            .ensure(&ctx, move || api.session_usage(&usage_id));
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.file_changes
+            .ensure(&ctx, move || api.session_file_changes(&id));
+    }
+
+    fn cancel_running_turn(&mut self, turn_id: String) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if self.turn_busy {
+            return;
+        }
+        self.turn_busy = true;
+        if !self.network {
+            self.turn_busy = false;
+            if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+                session.status = "idle".to_owned();
+            }
+            self.activity.remove(&id);
+            for turn in &mut self.turns {
+                if turn.status == "running" {
+                    turn.status = "cancelled".to_owned();
+                }
+            }
+            self.toasts.success(&self.ctx, "已取消运行（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.cancel_turn(&id, &turn_id) {
+                Ok(()) => Loaded::Toast {
+                    success: true,
+                    message: "已取消运行".to_owned(),
+                },
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            if let (Ok(turns), Ok(pending)) = (api.turns(&id), api.pending(&id)) {
+                let _ = tx.send(Loaded::Session { id, turns, pending });
+            }
+            ctx.request_repaint();
+        });
+        self.turn_busy = false;
+        self.refresh_sessions();
+    }
+
+    fn resume_turn(&mut self, turn_id: String) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if self.turn_busy {
+            return;
+        }
+        self.turn_busy = true;
+        if !self.network {
+            self.turn_busy = false;
+            self.toasts.success(&self.ctx, "已继续运行（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.resume_turn(&id, &turn_id) {
+                Ok(()) => Loaded::Toast {
+                    success: true,
+                    message: "已继续运行".to_owned(),
+                },
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            if let (Ok(turns), Ok(pending)) = (api.turns(&id), api.pending(&id)) {
+                let _ = tx.send(Loaded::Session { id, turns, pending });
+            }
+            ctx.request_repaint();
+        });
+        self.turn_busy = false;
+        self.start_stream();
     }
 
     fn load_memories(&mut self) {
@@ -4747,6 +4990,36 @@ fn render_patch(ui: &mut egui::Ui, theme: &Theme, diff: &GitDiffDto) {
             .selectable(true)
             .wrap_mode(egui::TextWrapMode::Extend),
     );
+}
+
+fn demo_session_usage() -> SessionUsageDto {
+    SessionUsageDto {
+        summary: crate::api::UsageSummary {
+            prompt_tokens: 90_526,
+            completion_tokens: 922,
+            total_tokens: 91_448,
+            cache_read_tokens: 87_424,
+            call_count: 6,
+            max_prompt_tokens: 15_974,
+            turn_count: 2,
+            avg_turn_tokens: 45_724,
+        },
+        turns: Vec::new(),
+    }
+}
+
+fn demo_file_changes() -> Vec<FileChangeDto> {
+    vec![FileChangeDto {
+        seq: 12,
+        turn_id: "turn-1".to_owned(),
+        call_id: "call-demo-2".to_owned(),
+        tool: "edit_file".to_owned(),
+        path: "native/src/app.rs".to_owned(),
+        op: "update".to_owned(),
+        at: "2026-12-08T12:05:00Z".to_owned(),
+        bytes: 2048,
+        ..Default::default()
+    }]
 }
 
 fn demo_changes() -> GitChangesDto {

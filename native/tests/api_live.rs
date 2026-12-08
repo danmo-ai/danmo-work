@@ -241,3 +241,23 @@ fn reads_memories_and_tables() {
         println!("table={} rows={}", table.table, rows.len());
     }
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_session_usage_and_file_changes() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("sessions");
+    let session = sessions.first().expect("session");
+    let usage = api.session_usage(&session.id).expect("session usage");
+    let changes = api
+        .session_file_changes(&session.id)
+        .expect("session file changes");
+    println!(
+        "session={} total_tokens={} calls={} turns={} file_changes={}",
+        session.id,
+        usage.summary.total_tokens,
+        usage.summary.call_count,
+        usage.turns.len(),
+        changes.len()
+    );
+}

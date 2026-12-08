@@ -51,6 +51,129 @@ pub struct AgentDto {
     pub source: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummary {
+    #[serde(default)]
+    pub prompt_tokens: i64,
+    #[serde(default)]
+    pub completion_tokens: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub call_count: i64,
+    #[serde(default)]
+    pub max_prompt_tokens: i64,
+    #[serde(default)]
+    pub turn_count: i64,
+    #[serde(default)]
+    pub avg_turn_tokens: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSeries {
+    #[serde(default)]
+    pub points: Vec<UsagePoint>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePoint {
+    #[serde(default)]
+    pub period_start: String,
+    #[serde(default)]
+    pub prompt_tokens: i64,
+    #[serde(default)]
+    pub completion_tokens: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    #[serde(default)]
+    pub call_count: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModels {
+    #[serde(default)]
+    pub models: Vec<UsageRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAgents {
+    #[serde(default)]
+    pub agents: Vec<UsageRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRow {
+    #[serde(default)]
+    pub ref_id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub prompt_tokens: i64,
+    #[serde(default)]
+    pub completion_tokens: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub call_count: i64,
+    #[serde(default)]
+    pub max_prompt_tokens: i64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Per-session usage from `GET /sessions/:id/usage`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsageDto {
+    #[serde(default)]
+    pub summary: UsageSummary,
+    #[serde(default)]
+    pub turns: Vec<UsageRow>,
+}
+
+/// One file-tool mutation from `GET /sessions/:id/file-changes`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeDto {
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default)]
+    pub turn_id: String,
+    #[serde(default)]
+    pub call_id: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub op: String,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub diff: String,
+    #[serde(default)]
+    pub bytes: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangesDto {
+    #[serde(default)]
+    pub changes: Vec<FileChangeDto>,
+}
+
 /// Durable memory row from `GET /memories`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -379,6 +502,23 @@ impl Api {
 
     pub fn agents(&self) -> Result<Vec<AgentDto>, String> {
         self.get("/agents")
+    }
+
+    pub fn session_usage(&self, session_id: &str) -> Result<SessionUsageDto, String> {
+        self.get(&format!("/sessions/{session_id}/usage"))
+    }
+
+    pub fn session_file_changes(&self, session_id: &str) -> Result<Vec<FileChangeDto>, String> {
+        let response: FileChangesDto = self.get(&format!("/sessions/{session_id}/file-changes"))?;
+        Ok(response.changes)
+    }
+
+    pub fn cancel_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/sessions/{session_id}/turns/{turn_id}"))
+    }
+
+    pub fn resume_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
+        self.post_action(&format!("/sessions/{session_id}/turns/{turn_id}/resume"))
     }
 
     pub fn memories(
