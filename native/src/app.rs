@@ -17,7 +17,8 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, Api, EventDto, FileContentDto, FileNodeDto, PendingDto, SessionDto, TurnDto,
+    payload_text, Api, EventDto, FileContentDto, FileNodeDto, PendingDto, ProjectDto, SessionDto,
+    TurnDto,
 };
 use crate::plan::{self, PlanDoc};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
@@ -38,7 +39,10 @@ enum FileUiAction {
 }
 
 enum Loaded {
-    Sessions(Vec<SessionDto>),
+    Sessions {
+        sessions: Vec<SessionDto>,
+        projects: Vec<ProjectDto>,
+    },
     Session {
         id: String,
         turns: Vec<TurnDto>,
@@ -96,6 +100,9 @@ pub struct NativeApp {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     sessions: Vec<SessionDto>,
+    projects: Vec<ProjectDto>,
+    expanded_projects: HashSet<String>,
+    expanded_sessions: HashSet<String>,
     selected: Option<String>,
     turns: Vec<TurnDto>,
     events: Vec<EventDto>,
@@ -166,6 +173,9 @@ impl NativeApp {
             tx,
             rx,
             sessions: Vec::new(),
+            projects: Vec::new(),
+            expanded_projects: HashSet::new(),
+            expanded_sessions: HashSet::new(),
             selected: None,
             turns: Vec::new(),
             events: Vec::new(),
@@ -221,10 +231,21 @@ impl NativeApp {
             SessionDto {
                 id: "demo-2".to_owned(),
                 title: "PDF 文本层回归".to_owned(),
+                project_id: Some("proj-novel".to_owned()),
                 model_id: Some("gpt-5.2".to_owned()),
                 status: "completed".to_owned(),
                 content: "多栏与竖排语料".to_owned(),
                 updated_at: Some("2026-12-07T18:20:00Z".to_owned()),
+                ..Default::default()
+            },
+            SessionDto {
+                id: "demo-4".to_owned(),
+                title: "浏览器回归".to_owned(),
+                project_id: Some("proj-demo".to_owned()),
+                model_id: Some("deepseek/deepseek-flash".to_owned()),
+                status: "idle".to_owned(),
+                content: "UI 回归记录".to_owned(),
+                updated_at: Some("2026-12-05T10:00:00Z".to_owned()),
                 ..Default::default()
             },
             SessionDto {
@@ -237,6 +258,23 @@ impl NativeApp {
                 ..Default::default()
             },
         ];
+        app.projects = vec![
+            ProjectDto {
+                id: "proj-demo".to_owned(),
+                name: "danmo-work".to_owned(),
+                directory: "/Users/nil.luo/Workspace/coding/danmo-work".to_owned(),
+                created_at: None,
+            },
+            ProjectDto {
+                id: "proj-novel".to_owned(),
+                name: "Danmo Novel".to_owned(),
+                directory: "/Users/nil.luo/Workspace/coding/danmo-novel".to_owned(),
+                created_at: None,
+            },
+        ];
+        app.expanded_projects.insert("proj-demo".to_owned());
+        app.expanded_projects.insert("proj-novel".to_owned());
+        app.expanded_projects.insert("__none__".to_owned());
         app.selected = Some("demo-1".to_owned());
         app.turns = vec![TurnDto {
             id: "turn-1".to_owned(),
@@ -338,7 +376,10 @@ impl NativeApp {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let message = match api.sessions() {
-                Ok(sessions) => Loaded::Sessions(sessions),
+                Ok(sessions) => Loaded::Sessions {
+                    sessions,
+                    projects: api.projects().unwrap_or_default(),
+                },
                 Err(error) => Loaded::Error(error),
             };
             let _ = tx.send(message);
@@ -351,6 +392,15 @@ impl NativeApp {
             return;
         }
         self.selected = Some(id.clone());
+        if let Some(project) = self
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.project_id.clone())
+        {
+            self.expanded_projects.insert(project.clone());
+            self.expanded_sessions.insert(project);
+        }
         self.turns.clear();
         self.events.clear();
         self.pending.clear();
@@ -704,8 +754,15 @@ impl NativeApp {
     fn drain(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                Loaded::Sessions(sessions) => {
+                Loaded::Sessions { sessions, projects } => {
                     self.loading_sessions = false;
+                    self.projects = projects;
+                    if self.expanded_projects.is_empty() {
+                        for project in &self.projects {
+                            self.expanded_projects.insert(project.id.clone());
+                        }
+                        self.expanded_projects.insert("__none__".to_owned());
+                    }
                     let selected_exists = self
                         .selected
                         .as_deref()
@@ -1008,33 +1065,142 @@ impl NativeApp {
                                 self.refresh_sessions();
                             }
                         } else {
+                            let groups = session_groups(&self.sessions, &self.projects);
                             let mut clicked_session = None;
-                            for session in &self.sessions {
-                                let selected =
-                                    self.selected.as_deref() == Some(session.id.as_str());
-                                let time = short_time(session.updated_at.as_deref());
-                                if ListRow::new(Self::session_title(session))
-                                    .trailing(time.as_str())
-                                    .selected(selected)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    clicked_session = Some(session.id.clone());
-                                }
-                                let preview = session.content.lines().next().unwrap_or("").trim();
-                                let meta = if preview.is_empty() {
-                                    session.model_id.clone().unwrap_or_default()
-                                } else {
-                                    truncate(preview, 34)
-                                };
-                                if !meta.is_empty() {
-                                    ui.label(
-                                        RichText::new(meta)
-                                            .size(11.0)
-                                            .color(palette.label_quaternary),
+                            let mut toggle_project = None;
+                            let mut toggle_more = None;
+                            for group in &groups {
+                                let expanded = self.expanded_projects.contains(&group.id);
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::Vec2::new(ui.available_width(), 26.0),
+                                    egui::Sense::click(),
+                                );
+                                if response.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(theme.radius.button),
+                                        palette.surface_inset_hover,
                                     );
                                 }
-                                ui.add_space(6.0);
+                                Icon::Folder.paint(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        egui::Pos2::new(rect.left() + 12.0, rect.center().y),
+                                        egui::Vec2::splat(13.0),
+                                    ),
+                                    palette.label_tertiary,
+                                );
+                                let name = ui.painter().layout_no_wrap(
+                                    group.name.clone(),
+                                    theme.font_id(TextRole::Nav),
+                                    palette.label_secondary,
+                                );
+                                ui.painter().galley(
+                                    egui::Pos2::new(
+                                        rect.left() + 24.0,
+                                        rect.center().y - name.size().y / 2.0,
+                                    ),
+                                    name,
+                                    palette.label_secondary,
+                                );
+                                let count = ui.painter().layout_no_wrap(
+                                    group.sessions.len().to_string(),
+                                    theme.font_id(TextRole::Caption),
+                                    palette.label_quaternary,
+                                );
+                                let icon = if expanded {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                };
+                                icon.paint(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        egui::Pos2::new(rect.right() - 8.0, rect.center().y),
+                                        egui::Vec2::splat(12.0),
+                                    ),
+                                    palette.label_quaternary,
+                                );
+                                ui.painter().galley(
+                                    egui::Pos2::new(
+                                        rect.right() - 20.0 - count.size().x,
+                                        rect.center().y - count.size().y / 2.0,
+                                    ),
+                                    count,
+                                    palette.label_quaternary,
+                                );
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        true,
+                                        expanded,
+                                        group.name.clone(),
+                                    )
+                                });
+                                if response.clicked() {
+                                    toggle_project = Some(group.id.clone());
+                                }
+                                if expanded {
+                                    ui.indent(("native-project", group.id.as_str()), |ui| {
+                                        let show_all = self.expanded_sessions.contains(&group.id);
+                                        let limit = if show_all {
+                                            group.sessions.len()
+                                        } else {
+                                            group.sessions.len().min(4)
+                                        };
+                                        for session in &group.sessions[..limit] {
+                                            let selected = self.selected.as_deref()
+                                                == Some(session.id.as_str());
+                                            let time = short_time(session.updated_at.as_deref());
+                                            if ListRow::new(Self::session_title(session))
+                                                .trailing(time.as_str())
+                                                .selected(selected)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                clicked_session = Some(session.id.clone());
+                                            }
+                                        }
+                                        if group.sessions.len() > 4 {
+                                            let label = if show_all {
+                                                "收起".to_owned()
+                                            } else {
+                                                format!("显示更多（{}）", group.sessions.len() - 4)
+                                            };
+                                            if Button::new(label.as_str())
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                toggle_more = Some(group.id.clone());
+                                            }
+                                        }
+                                        if group.sessions.is_empty() {
+                                            ui.label(
+                                                RichText::new("暂无会话")
+                                                    .size(11.0)
+                                                    .color(palette.label_quaternary),
+                                            );
+                                        }
+                                    });
+                                }
+                                ui.add_space(3.0);
+                            }
+                            drop(groups);
+                            if let Some(id) = toggle_project {
+                                if self.expanded_projects.contains(&id) {
+                                    self.expanded_projects.remove(&id);
+                                } else {
+                                    self.expanded_projects.insert(id);
+                                }
+                            }
+                            if let Some(id) = toggle_more {
+                                if self.expanded_sessions.contains(&id) {
+                                    self.expanded_sessions.remove(&id);
+                                } else {
+                                    self.expanded_sessions.insert(id);
+                                }
                             }
                             if let Some(id) = clicked_session {
                                 self.select_session(id);
@@ -2406,6 +2572,67 @@ fn short_time(timestamp: Option<&str>) -> String {
         }
     }
     timestamp.chars().take(10).collect()
+}
+
+struct SessionGroup<'a> {
+    id: String,
+    name: String,
+    sessions: Vec<&'a SessionDto>,
+}
+
+fn session_groups<'a>(
+    sessions: &'a [SessionDto],
+    projects: &[ProjectDto],
+) -> Vec<SessionGroup<'a>> {
+    let mut by_project: HashMap<&str, Vec<&'a SessionDto>> = HashMap::new();
+    for session in sessions {
+        by_project
+            .entry(session.project_id.as_deref().unwrap_or("__none__"))
+            .or_default()
+            .push(session);
+    }
+    for list in by_project.values_mut() {
+        list.sort_by(|a, b| {
+            b.created_at
+                .as_deref()
+                .unwrap_or("")
+                .cmp(a.created_at.as_deref().unwrap_or(""))
+        });
+    }
+
+    let mut ordered: Vec<&ProjectDto> = projects.iter().collect();
+    ordered.sort_by_key(|project| project.name.to_lowercase());
+
+    let mut groups = Vec::new();
+    for project in ordered {
+        let list = by_project.remove(project.id.as_str()).unwrap_or_default();
+        groups.push(SessionGroup {
+            id: project.id.clone(),
+            name: if project.name.is_empty() {
+                project.id.clone()
+            } else {
+                project.name.clone()
+            },
+            sessions: list,
+        });
+    }
+    if let Some(list) = by_project.remove("__none__") {
+        groups.push(SessionGroup {
+            id: "__none__".to_owned(),
+            name: "未分组".to_owned(),
+            sessions: list,
+        });
+    }
+    let mut leftover: Vec<_> = by_project.into_iter().collect();
+    leftover.sort_by_key(|(id, _)| id.to_lowercase());
+    for (id, list) in leftover {
+        groups.push(SessionGroup {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            sessions: list,
+        });
+    }
+    groups
 }
 
 fn human_size(size: i64) -> String {

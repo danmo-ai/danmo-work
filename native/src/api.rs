@@ -32,6 +32,19 @@ pub struct SessionDto {
     pub updated_at: Option<String>,
 }
 
+/// Project summary from `GET /projects`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDto {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub directory: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
 /// Turn metadata from `GET /sessions/:id/turns`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +171,10 @@ impl Api {
 
     pub fn sessions(&self) -> Result<Vec<SessionDto>, String> {
         self.get("/sessions")
+    }
+
+    pub fn projects(&self) -> Result<Vec<ProjectDto>, String> {
+        self.get("/projects")
     }
 
     pub fn turns(&self, session_id: &str) -> Result<Vec<TurnDto>, String> {
