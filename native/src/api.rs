@@ -32,6 +32,19 @@ pub struct SessionDto {
     pub updated_at: Option<String>,
 }
 
+/// Cross-session activity from `GET /sessions/activity`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityDto {
+    pub session_id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub running_turn_id: Option<String>,
+    #[serde(default)]
+    pub pending_approval_count: i64,
+}
+
 /// Project summary from `GET /projects`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +184,10 @@ impl Api {
 
     pub fn sessions(&self) -> Result<Vec<SessionDto>, String> {
         self.get("/sessions")
+    }
+
+    pub fn activity(&self) -> Result<Vec<ActivityDto>, String> {
+        self.get("/sessions/activity")
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectDto>, String> {

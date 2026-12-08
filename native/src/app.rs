@@ -17,8 +17,8 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, Api, EventDto, FileContentDto, FileNodeDto, PendingDto, ProjectDto, SessionDto,
-    TurnDto,
+    payload_text, ActivityDto, Api, EventDto, FileContentDto, FileNodeDto, PendingDto, ProjectDto,
+    SessionDto, TurnDto,
 };
 use crate::plan::{self, PlanDoc};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
@@ -42,6 +42,7 @@ enum Loaded {
     Sessions {
         sessions: Vec<SessionDto>,
         projects: Vec<ProjectDto>,
+        activity: Vec<ActivityDto>,
     },
     Session {
         id: String,
@@ -101,6 +102,8 @@ pub struct NativeApp {
     rx: Receiver<Loaded>,
     sessions: Vec<SessionDto>,
     projects: Vec<ProjectDto>,
+    activity: HashMap<String, ActivityDto>,
+    sidebar_filter: String,
     expanded_projects: HashSet<String>,
     expanded_sessions: HashSet<String>,
     selected: Option<String>,
@@ -174,6 +177,8 @@ impl NativeApp {
             rx,
             sessions: Vec::new(),
             projects: Vec::new(),
+            activity: HashMap::new(),
+            sidebar_filter: String::new(),
             expanded_projects: HashSet::new(),
             expanded_sessions: HashSet::new(),
             selected: None,
@@ -272,6 +277,15 @@ impl NativeApp {
                 created_at: None,
             },
         ];
+        app.activity.insert(
+            "demo-1".to_owned(),
+            ActivityDto {
+                session_id: "demo-1".to_owned(),
+                state: "running".to_owned(),
+                running_turn_id: Some("turn-1".to_owned()),
+                pending_approval_count: 1,
+            },
+        );
         app.expanded_projects.insert("proj-demo".to_owned());
         app.expanded_projects.insert("proj-novel".to_owned());
         app.expanded_projects.insert("__none__".to_owned());
@@ -379,6 +393,7 @@ impl NativeApp {
                 Ok(sessions) => Loaded::Sessions {
                     sessions,
                     projects: api.projects().unwrap_or_default(),
+                    activity: api.activity().unwrap_or_default(),
                 },
                 Err(error) => Loaded::Error(error),
             };
@@ -762,9 +777,17 @@ impl NativeApp {
     fn drain(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                Loaded::Sessions { sessions, projects } => {
+                Loaded::Sessions {
+                    sessions,
+                    projects,
+                    activity,
+                } => {
                     self.loading_sessions = false;
                     self.projects = projects;
+                    self.activity = activity
+                        .into_iter()
+                        .map(|item| (item.session_id.clone(), item))
+                        .collect();
                     if self.expanded_projects.is_empty() {
                         for project in &self.projects {
                             self.expanded_projects.insert(project.id.clone());
@@ -1054,7 +1077,13 @@ impl NativeApp {
                         Badge::new(label).tone(tone).bordered(false).show(ui);
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
+                TextInput::new(&mut self.sidebar_filter)
+                    .hint("搜索会话或项目")
+                    .icon(Icon::Search)
+                    .accessible_name("搜索会话或项目")
+                    .show(ui);
+                ui.add_space(6.0);
 
                 ScrollArea::vertical()
                     .id_salt("native-session-list")
@@ -1073,7 +1102,21 @@ impl NativeApp {
                                 self.refresh_sessions();
                             }
                         } else {
-                            let groups = session_groups(&self.sessions, &self.projects);
+                            let filter = self.sidebar_filter.trim().to_lowercase();
+                            let mut groups = session_groups(&self.sessions, &self.projects);
+                            if !filter.is_empty() {
+                                groups.retain_mut(|group| {
+                                    if group.name.to_lowercase().contains(&filter) {
+                                        return true;
+                                    }
+                                    group.sessions.retain(|session| {
+                                        let title = Self::session_title(session).to_lowercase();
+                                        title.contains(&filter)
+                                            || session.content.to_lowercase().contains(&filter)
+                                    });
+                                    !group.sessions.is_empty()
+                                });
+                            }
                             let mut clicked_session = None;
                             let mut toggle_project = None;
                             let mut toggle_more = None;
@@ -1160,12 +1203,17 @@ impl NativeApp {
                                             let selected = self.selected.as_deref()
                                                 == Some(session.id.as_str());
                                             let time = short_time(session.updated_at.as_deref());
-                                            if ListRow::new(Self::session_title(session))
-                                                .trailing(time.as_str())
-                                                .selected(selected)
-                                                .show(ui)
-                                                .clicked()
-                                            {
+                                            let (tone, label) =
+                                                session_state(session, &self.activity);
+                                            let mut row =
+                                                ListRow::new(Self::session_title(session))
+                                                    .dot(tone)
+                                                    .trailing(time.as_str())
+                                                    .selected(selected);
+                                            if !label.is_empty() {
+                                                row = row.badge(label, tone);
+                                            }
+                                            if row.show(ui).clicked() {
                                                 clicked_session = Some(session.id.clone());
                                             }
                                         }
@@ -2434,6 +2482,27 @@ fn demo_events() -> Vec<EventDto> {
             ..Default::default()
         },
     ]
+}
+
+fn session_state(
+    session: &SessionDto,
+    activity: &HashMap<String, ActivityDto>,
+) -> (Tone, &'static str) {
+    if let Some(state) = activity.get(&session.id) {
+        match state.state.as_str() {
+            "running" => return (Tone::Accent, "运行中"),
+            "awaiting_approval" => return (Tone::Warning, "等待审批"),
+            "awaiting_ask" => return (Tone::Warning, "等待回答"),
+            _ => {}
+        }
+    }
+    match session.status.as_str() {
+        "running" => (Tone::Accent, "运行中"),
+        "failed" | "error" => (Tone::Danger, "失败"),
+        "cancelled" | "canceled" => (Tone::Warning, "已取消"),
+        "completed" => (Tone::Success, ""),
+        _ => (Tone::Neutral, ""),
+    }
 }
 
 fn todo_label(status: &str) -> &str {

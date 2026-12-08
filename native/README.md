@@ -7,7 +7,7 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 
 ## Status
 
-- Session list grouped by project: `GET /sessions` + `GET /projects`, collapsible groups, 4-session preview with show-more
+- Session list grouped by project: `GET /sessions` + `GET /projects` + `/sessions/activity`, collapsible groups, search, status dots/badges, 4-session preview with show-more
 - Turns: `GET /api/v1/sessions/:id/turns`
 - Live events: SSE `GET /api/v1/sessions/:id/events?since_seq=…` (backfill + live)
 - Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI

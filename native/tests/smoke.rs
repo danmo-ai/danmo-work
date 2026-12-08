@@ -178,3 +178,29 @@ fn left_sidebar_groups_by_project() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("浏览器回归").next().is_some());
 }
+
+#[test]
+fn sidebar_search_filters_sessions() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("浏览器回归").next().is_some());
+
+    harness
+        .get_all_by_role(egui::Role::TextInput)
+        .next()
+        .expect("search input")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_all_by_role(egui::Role::TextInput)
+        .next()
+        .expect("search input")
+        .type_text("PDF");
+    harness.run_steps(3);
+
+    assert!(harness
+        .query_all_by_label("PDF 文本层回归")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("浏览器回归").next().is_none());
+}
