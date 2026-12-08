@@ -41,7 +41,7 @@ fn preview_compose() {
     for _ in 0..6 {
         harness.step();
     }
-    harness.get_by_label("新建会话").click();
+    harness.get_by_label("新会话").click();
     for _ in 0..3 {
         harness.step();
     }

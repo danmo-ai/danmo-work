@@ -26,7 +26,7 @@ fn demo_renders_session_and_events() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    for label in ["Danmo Work", "重构方案讨论", "read_file", "发送"] {
+    for label in ["新会话", "重构方案讨论", "read_file", "发送"] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "missing label: {label}"
@@ -47,7 +47,15 @@ fn selecting_a_session_updates_state() {
 fn inspector_toggles() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("隐藏检查器").click();
+    assert!(!app.borrow().as_ref().unwrap().inspector_open());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "检查器")
+        .click();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "检查器")
+        .click();
     harness.run_steps(3);
     assert!(!app.borrow().as_ref().unwrap().inspector_open());
 }
@@ -117,6 +125,8 @@ fn pending_queue_clear_works() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
     assert!(app.borrow().as_ref().unwrap().pending_count() > 0);
+    harness.get_by_label("检查器").click();
+    harness.run_steps(3);
     harness.get_by_label("清空").click();
     harness.run_steps(3);
     assert_eq!(app.borrow().as_ref().unwrap().pending_count(), 0);
@@ -127,7 +137,11 @@ fn plan_panel_renders_plan_and_todos() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("计划").click();
+    harness
+        .query_all_by_label_contains("计划")
+        .next()
+        .expect("plan toolbar button")
+        .click();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("Native 迁移计划")
@@ -210,7 +224,11 @@ fn changes_tab_lists_and_shows_diff() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("变更").click();
+    harness
+        .query_all_by_label_contains("变更")
+        .next()
+        .expect("changes toolbar button")
+        .click();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("main").next().is_some());
     assert!(harness.query_all_by_label("README.md").next().is_some());
@@ -263,7 +281,7 @@ fn new_session_from_sidebar_creates_session() {
     harness.run_steps(4);
     let before = app.borrow().as_ref().unwrap().session_count();
 
-    harness.get_by_label("新建会话").click();
+    harness.get_by_label("新会话").click();
     harness.run_steps(3);
     assert!(app.borrow().as_ref().unwrap().compose_open());
     assert!(harness
@@ -521,7 +539,9 @@ fn session_header_cancels_running_turn() {
 #[test]
 fn inspector_shows_usage_and_file_changes() {
     let (mut harness, _app) = harness();
-    harness.run_steps(5);
+    harness.run_steps(4);
+    harness.get_by_label("检查器").click();
+    harness.run_steps(4);
     assert!(harness.query_all_by_label("用量").next().is_some());
     assert!(harness.query_all_by_label("总 Tokens").next().is_some());
     assert!(harness.query_all_by_label("文件变更").next().is_some());

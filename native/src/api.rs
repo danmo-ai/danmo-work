@@ -705,11 +705,19 @@ impl Api {
         session_id: &str,
         text: &str,
         attachments: &[AttachmentPayload],
+        agent_id: &str,
+        model_id: &str,
     ) -> Result<(), String> {
         let url = format!("{}/sessions/{session_id}/turns", self.base);
         let mut body = serde_json::json!({ "userInput": text });
         if !attachments.is_empty() {
             body["attachments"] = serde_json::to_value(attachments).unwrap_or_default();
+        }
+        if !agent_id.is_empty() {
+            body["agentId"] = serde_json::Value::String(agent_id.to_owned());
+        }
+        if !model_id.is_empty() {
+            body["modelId"] = serde_json::Value::String(model_id.to_owned());
         }
         match self.agent.post(&url).send_json(body) {
             Ok(_) => Ok(()),

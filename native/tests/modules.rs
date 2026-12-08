@@ -31,16 +31,14 @@ fn open(module: Module) -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>
 }
 
 #[test]
-fn module_selector_is_present() {
+fn module_menu_is_present_in_rail_footer() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
     assert!(
-        harness
-            .query_all_by_role(egui::Role::ComboBox)
-            .next()
-            .is_some(),
-        "module select should be a combo box"
+        harness.query_all_by_label("模块").next().is_some(),
+        "rail footer should expose the module menu"
     );
+    assert!(harness.query_all_by_label("设置").next().is_some());
 }
 
 #[test]
