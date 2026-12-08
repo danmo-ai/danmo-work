@@ -3,6 +3,8 @@
 //! The UI crate stays transport-agnostic; this module only maps the public
 //! `/api/v1` DTOs into small view models.
 
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -70,6 +72,7 @@ pub struct EventDto {
 pub struct Api {
     base: String,
     agent: ureq::Agent,
+    stream_agent: ureq::Agent,
 }
 
 impl Api {
@@ -85,9 +88,14 @@ impl Api {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(4))
             .build();
+        let stream_agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(4))
+            .timeout_read(Duration::from_secs(3600))
+            .build();
         Self {
             base: base.into().trim_end_matches('/').to_owned(),
             agent,
+            stream_agent,
         }
     }
 
@@ -107,6 +115,64 @@ impl Api {
     /// list when the history retention window no longer holds this session.
     pub fn events(&self, session_id: &str) -> Result<Vec<EventDto>, String> {
         self.get(&format!("/sessions/{session_id}/events/poll?since=0"))
+    }
+
+    /// Start a turn with the existing `/turns` endpoint. The engine is
+    /// untouched; this is the same request the Web UI sends.
+    pub fn send_message(&self, session_id: &str, text: &str) -> Result<(), String> {
+        let url = format!("{}/sessions/{session_id}/turns", self.base);
+        let body = serde_json::json!({ "userInput": text });
+        match self.agent.post(&url).send_json(body) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => {
+                let detail = response.into_string().unwrap_or_else(|_| String::new());
+                Err(format!("HTTP {code} {detail}"))
+            }
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    /// Subscribe to the session SSE stream. Blocks; call from a worker thread
+    /// and flip `cancel` to stop.
+    pub fn stream_events(
+        &self,
+        session_id: &str,
+        since: i64,
+        cancel: &AtomicBool,
+        mut on_event: impl FnMut(EventDto),
+    ) -> Result<(), String> {
+        let url = format!(
+            "{}/sessions/{session_id}/events?since_seq={since}",
+            self.base
+        );
+        let response = self
+            .stream_agent
+            .get(&url)
+            .set("Accept", "text/event-stream")
+            .call()
+            .map_err(|error| format!("SSE 连接失败：{error}"))?;
+        let reader = BufReader::new(response.into_reader());
+        let mut data = String::new();
+        for line in reader.lines() {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let line = line.map_err(|error| format!("SSE 读取失败：{error}"))?;
+            if line.is_empty() {
+                if !data.is_empty() {
+                    if let Ok(event) = serde_json::from_str::<EventDto>(&data) {
+                        on_event(event);
+                    }
+                    data.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                data.push_str(rest.trim_start());
+            }
+        }
+        Ok(())
     }
 
     fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {

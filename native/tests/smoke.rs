@@ -26,7 +26,7 @@ fn demo_renders_session_and_events() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    for label in ["Danmo Work", "重构方案讨论", "read_file", "只读模式"] {
+    for label in ["Danmo Work", "重构方案讨论", "read_file", "发送"] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "missing label: {label}"
@@ -50,4 +50,25 @@ fn inspector_toggles() {
     harness.get_by_label("隐藏检查器").click();
     harness.run_steps(3);
     assert!(!app.borrow().as_ref().unwrap().inspector_open());
+}
+
+#[test]
+fn composer_sends_in_demo() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    let before = app.borrow().as_ref().unwrap().event_count();
+
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("继续");
+    harness.run_steps(2);
+    harness.get_by_label("发送").click();
+    harness.run_steps(3);
+
+    let app = app.borrow();
+    let app = app.as_ref().unwrap();
+    assert_eq!(app.draft(), "");
+    assert_eq!(app.event_count(), before + 1);
 }

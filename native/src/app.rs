@@ -3,7 +3,9 @@
 //! Read-only first slice: it consumes the existing `/api/v1` endpoints, keeps
 //! the UI responsive with worker threads, and never mutates product state.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use danmo_ui::egui::{self, Align, Context, Layout, Margin, RichText, ScrollArea};
@@ -12,19 +14,15 @@ use danmo_ui::prelude::*;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{payload_text, Api, EventDto, SessionDto, TurnDto};
-use crate::widgets::{MessageBubble, MessageRole, ToolCard, ToolStatus};
+use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
 
 enum Loaded {
     Sessions(Vec<SessionDto>),
-    Session {
-        id: String,
-        turns: Vec<TurnDto>,
-        events: Vec<EventDto>,
-    },
-    Events {
-        id: String,
-        events: Vec<EventDto>,
-    },
+    Session { id: String, turns: Vec<TurnDto> },
+    Event { id: String, event: EventDto },
+    StreamEnded { id: String },
+    Sent,
+    SendFailed { text: String, error: String },
     Error(String),
 }
 
@@ -37,6 +35,7 @@ pub struct NativeApp {
     selected: Option<String>,
     turns: Vec<TurnDto>,
     events: Vec<EventDto>,
+    draft: String,
     loading_sessions: bool,
     loading_session: bool,
     error: Option<String>,
@@ -47,7 +46,11 @@ pub struct NativeApp {
     toasts: ToastHost,
     network: bool,
     auto_poll: bool,
-    last_poll: Instant,
+    stream_alive: bool,
+    last_stream_retry: Instant,
+    cancel: Option<Arc<AtomicBool>>,
+    last_seq: i64,
+    sending: bool,
 }
 
 impl NativeApp {
@@ -71,6 +74,7 @@ impl NativeApp {
             selected: None,
             turns: Vec::new(),
             events: Vec::new(),
+            draft: String::new(),
             loading_sessions: false,
             loading_session: false,
             error: None,
@@ -81,7 +85,11 @@ impl NativeApp {
             toasts: ToastHost::new(),
             network: false,
             auto_poll: false,
-            last_poll: Instant::now(),
+            stream_alive: false,
+            last_stream_retry: Instant::now(),
+            cancel: None,
+            last_seq: 0,
+            sending: false,
         };
         app.build_commands();
         app
@@ -154,6 +162,14 @@ impl NativeApp {
         self.inspector_open
     }
 
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
     fn current(&self) -> Option<&SessionDto> {
         let id = self.selected.as_deref()?;
         self.sessions.iter().find(|session| session.id == id)
@@ -198,7 +214,8 @@ impl NativeApp {
         self.turns.clear();
         self.events.clear();
         self.error = None;
-        self.last_poll = Instant::now();
+        self.last_seq = 0;
+        self.stop_stream();
         if !self.network {
             return;
         }
@@ -207,30 +224,83 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match (api.turns(&id), api.events(&id)) {
-                (Ok(turns), Ok(events)) => Loaded::Session { id, turns, events },
-                (Err(error), _) | (_, Err(error)) => Loaded::Error(error),
+            let message = match api.turns(&id) {
+                Ok(turns) => Loaded::Session { id, turns },
+                Err(error) => Loaded::Error(error),
             };
             let _ = tx.send(message);
             ctx.request_repaint();
         });
+        self.start_stream();
     }
 
-    fn poll_events(&mut self) {
+    fn stop_stream(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.stream_alive = false;
+    }
+
+    fn start_stream(&mut self) {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        if !self.network || self.loading_session {
+        if !self.network {
             return;
         }
-        self.last_poll = Instant::now();
+        self.stop_stream();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        self.stream_alive = true;
+        self.last_stream_retry = Instant::now();
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let since = self.last_seq;
+        std::thread::spawn(move || {
+            let result = api.stream_events(&id, since, &cancel, |event| {
+                let _ = tx.send(Loaded::Event {
+                    id: id.clone(),
+                    event,
+                });
+                ctx.request_repaint();
+            });
+            let _ = result;
+            let _ = tx.send(Loaded::StreamEnded { id });
+            ctx.request_repaint();
+        });
+    }
+
+    fn send(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let text = self.draft.trim().to_owned();
+        if text.is_empty() || self.sending {
+            return;
+        }
+        self.draft.clear();
+        if !self.network {
+            self.events.push(EventDto {
+                seq: self.last_seq + 1,
+                kind: "user.message".to_owned(),
+                session_id: id,
+                payload: serde_json::json!({ "content": text }),
+                created_at: None,
+                ..Default::default()
+            });
+            self.last_seq += 1;
+            self.toasts.success(&self.ctx, "已发送（演示数据）");
+            return;
+        }
+        self.sending = true;
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.events(&id) {
-                Ok(events) => Loaded::Events { id, events },
-                Err(error) => Loaded::Error(error),
+            let message = match api.send_message(&id, &text) {
+                Ok(()) => Loaded::Sent,
+                Err(error) => Loaded::SendFailed { text, error },
             };
             let _ = tx.send(message);
             ctx.request_repaint();
@@ -257,17 +327,39 @@ impl NativeApp {
                         }
                     }
                 }
-                Loaded::Session { id, turns, events } => {
+                Loaded::Session { id, turns } => {
                     if self.selected.as_deref() == Some(id.as_str()) {
                         self.turns = turns;
-                        self.events = events;
                         self.loading_session = false;
                     }
                 }
-                Loaded::Events { id, events } => {
-                    if self.selected.as_deref() == Some(id.as_str()) {
-                        self.events = events;
+                Loaded::Event { id, event } => {
+                    if self.selected.as_deref() == Some(id.as_str()) && event.seq > self.last_seq {
+                        self.last_seq = event.seq;
+                        self.events.push(event);
+                        if self.events.len() > 2000 {
+                            let drop = self.events.len() - 2000;
+                            self.events.drain(0..drop);
+                        }
                     }
+                }
+                Loaded::StreamEnded { id } => {
+                    if self.selected.as_deref() == Some(id.as_str()) {
+                        self.stream_alive = false;
+                        self.last_stream_retry = Instant::now();
+                    }
+                }
+                Loaded::Sent => {
+                    self.sending = false;
+                    self.toasts.success(&self.ctx, "已发送，等待实时事件");
+                }
+                Loaded::SendFailed { text, error } => {
+                    self.sending = false;
+                    if self.draft.is_empty() {
+                        self.draft = text;
+                    }
+                    self.error = Some(error.clone());
+                    self.toasts.danger(&self.ctx, error);
                 }
                 Loaded::Error(error) => {
                     self.loading_sessions = false;
@@ -305,9 +397,10 @@ impl NativeApp {
         self.drain();
         if self.auto_poll
             && self.selected.is_some()
-            && self.last_poll.elapsed() > Duration::from_secs(3)
+            && !self.stream_alive
+            && self.last_stream_retry.elapsed() > Duration::from_secs(2)
         {
-            self.poll_events();
+            self.start_stream();
         }
         if self.auto_poll {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -382,10 +475,14 @@ impl NativeApp {
                         {
                             open_palette = true;
                         }
-                        Badge::new("原生 UI")
-                            .tone(Tone::Accent)
-                            .bordered(false)
-                            .show(ui);
+                        let (label, tone) = if !self.network {
+                            ("演示数据", Tone::Neutral)
+                        } else if self.stream_alive {
+                            ("SSE 已连接", Tone::Success)
+                        } else {
+                            ("未连接", Tone::Warning)
+                        };
+                        Badge::new(label).tone(tone).bordered(false).show(ui);
                     })
                     .show(ui);
 
@@ -422,10 +519,14 @@ impl NativeApp {
                         .bordered(false)
                         .show(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Badge::new("只读")
-                            .tone(Tone::Neutral)
-                            .bordered(false)
-                            .show(ui);
+                        let (label, tone) = if !self.network {
+                            ("演示", Tone::Neutral)
+                        } else if self.stream_alive {
+                            ("实时", Tone::Success)
+                        } else {
+                            ("离线", Tone::Warning)
+                        };
+                        Badge::new(label).tone(tone).bordered(false).show(ui);
                     });
                 });
                 ui.add_space(8.0);
@@ -531,35 +632,44 @@ impl NativeApp {
                                 inspector_callout(
                                     ui,
                                     Tone::Accent,
-                                    "只读切片",
-                                    "当前只读取 /sessions、/turns 与缓冲事件；发送与 SSE 在下一步接入。",
+                                    "Native 切片",
+                                    "列表与事件走 /sessions、/turns、/events；发送复用现有 /turns，引擎未改动。",
                                 );
                             });
                         });
                 });
         }
 
-        egui::Panel::bottom("native-readonly")
+        let mut submitted = false;
+        egui::Panel::bottom("native-composer")
             .frame(egui::Frame::new().fill(palette.bg_page))
             .show(root, |ui| {
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.add_space(18.0);
-                    Badge::new("只读模式").tone(Tone::Accent).show(ui);
-                    ui.label(
-                        RichText::new("Native 预览只读取现有 API；发送与实时 SSE 尚未接入。")
-                            .size(12.0)
-                            .color(palette.label_tertiary),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Button::primary("发送")
-                            .icon(Icon::Send)
-                            .enabled(false)
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 18.0).min(860.0));
+                        let hint = if self.sending {
+                            "发送中…"
+                        } else if self.selected.is_some() {
+                            "通过现有 /turns 接口发送；引擎未改动"
+                        } else {
+                            "先选择一个会话"
+                        };
+                        let result = Composer::new("native-composer-input", &mut self.draft)
+                            .placeholder("给 Danmo 发消息，⌘Enter 发送")
+                            .hint(hint)
+                            .enabled(!self.sending && self.selected.is_some())
                             .show(ui);
+                        submitted = result.submitted;
                     });
+                    ui.add_space(18.0);
                 });
                 ui.add_space(10.0);
             });
+        if submitted {
+            self.send();
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.bg_page))

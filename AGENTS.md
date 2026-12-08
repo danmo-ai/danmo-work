@@ -23,7 +23,7 @@
 | Optional OCI env | `environments/agent-base/` (cli) + `environments/agent-desktop/` (Xvfb+Chromium+noVNC) → CI Release assets; `make build-env-tar` / `make build-env-tar-desktop` |
 | Bundled ripgrep | `scripts/fetch_ripgrep.sh` → `out/rg/<target>/rg` + `~/.danmo-work/bin/rg`; desktop packs stage it into the bundle (`resources/rg/`); `make fetch-ripgrep` locally |
 | First-launch hooks | `scripts/first_launch/{darwin,linux,windows}/` — staged per platform; CodeGraph CLI via **market connector deps scripts** |
-| Native UI | `native/` — Rust + danmo-ui, read-only API preview (`make dev-native`) |
+| Native UI | `native/` — Rust + danmo-ui, sessions/SSE/composer (`make dev-native`) |
 | Dev scripts | `scripts/start_backend.sh`, `scripts/start_web.sh`, `scripts/start_desktop.sh`, `scripts/start_native.sh`, `scripts/stop.sh` |
 | Paths | `scripts/out_paths.sh` |
 
@@ -32,7 +32,7 @@
 ```bash
 make dev-web              # backend :7801 + Vite :5801
 make dev-desktop          # backend + Tauri webview
-make dev-native           # backend + native Rust UI (read-only preview)
+make dev-native           # backend + native Rust UI (SSE + composer)
 make backend              # backend only (for debugger)
 make dev-cli              # CLI
 make dev-tui              # TUI

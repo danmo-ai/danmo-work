@@ -1,0 +1,49 @@
+# danmo-work native UI
+
+Product desktop shell built with Rust + [`danmo-ui`](../../danmo-ui). This is
+**product UI**, not the shared design system: chat/tool workflow primitives live
+in `src/widgets/`, while layout, controls, Markdown and tokens come from
+`danmo-ui`.
+
+## Status
+
+- Session list: `GET /api/v1/sessions`
+- Turns: `GET /api/v1/sessions/:id/turns`
+- Live events: SSE `GET /api/v1/sessions/:id/events?since_seq=…` (backfill + live)
+- Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI
+- Inspector, command palette, theme presets, streaming Markdown rendering
+
+The engine, REST handlers and schema are **untouched**. The native shell only
+consumes the existing public API.
+
+Not migrated yet: pending queue, approvals/ask_user, file stage, plan panel,
+trajectory, settings pages, attachments.
+
+## Run
+
+Needs the sibling `danmo-ui` repository (path dependency
+`../../danmo-ui/crates/danmo-ui`). From the repo root:
+
+```bash
+make dev-native   # starts backend on :7801 if needed, then the native window
+```
+
+Or run the backend separately and start the shell:
+
+```bash
+DQ_BACKEND_URL=http://127.0.0.1:7801/api/v1 \
+  cargo run --manifest-path native/Cargo.toml
+```
+
+`DQ_BACKEND_URL` defaults to `http://127.0.0.1:7801/api/v1`.
+
+## Tests
+
+```bash
+cd native
+cargo test                      # headless UI smoke tests (demo data)
+cargo test -- --ignored         # live read + SSE against a running backend
+```
+
+The Web UI (Vue + Tauri) remains the default entry point; native is an optional
+parallel client.

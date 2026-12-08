@@ -162,7 +162,7 @@ Needs sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI; the o
 
 ```bash
 make dev-web      # backend :7801 + Vite :5801 → http://localhost:5801/app/
-make dev-native   # backend :7801 + native Rust UI (read-only preview)
+make dev-native   # backend :7801 + native Rust UI (SSE + composer)
 ```
 
 ---
@@ -173,7 +173,7 @@ make dev-native   # backend :7801 + native Rust UI (read-only preview)
 
 ```bash
 make dev-web          # backend :7801 + Vite :5801 → http://localhost:5801/app/
-make dev-native       # backend :7801 + native Rust UI (read-only preview)
+make dev-native       # backend :7801 + native Rust UI (SSE + composer)
 make stop             # stop all DQ_DEV processes
 mkdir -p ~/.danmo-work && cp config.example.yaml ~/.danmo-work/config.yaml
 ```

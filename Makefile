@@ -37,7 +37,7 @@ help:
 	@echo "  backend       Start backend only (:7801) — for Go debugger"
 	@echo "  dev-web       Backend + Vite (browser :5801)"
 	@echo "  dev-desktop   Backend + Tauri webview (set SKIP_BACKEND=1 to use external backend)"
-	@echo "  dev-native    Backend + native Rust UI (danmo-ui, read-only preview)"
+	@echo "  dev-native    Backend + native Rust UI (danmo-ui, SSE + composer)"
 	@echo "  dev-cli       Run CLI directly (no server needed)"
 	@echo "  dev-tui       Run TUI directly (no server needed)"
 	@echo "  stop          Stop all dev processes"
@@ -63,7 +63,7 @@ dev-desktop:
 	@chmod +x scripts/*.sh
 	@./scripts/start_desktop.sh
 
-# Native Rust UI (read-only preview, depends on sibling danmo-ui)
+# Native Rust UI (SSE + composer, depends on sibling danmo-ui)
 dev-native:
 	@chmod +x scripts/*.sh
 	@./scripts/start_native.sh
