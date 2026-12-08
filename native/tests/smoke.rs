@@ -135,3 +135,24 @@ fn plan_panel_renders_plan_and_todos() {
         .is_some());
     assert!(harness.query_all_by_label("填入输入框").next().is_some());
 }
+
+#[test]
+fn file_panel_lists_and_previews() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("文件").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("README.md").next().is_some());
+
+    harness.get_by_label("README.md").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("Native 文件预览")
+        .next()
+        .is_some());
+
+    harness.get_by_label("返回文件列表").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("src").next().is_some());
+}

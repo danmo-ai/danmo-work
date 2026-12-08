@@ -38,3 +38,34 @@ fn sse_backfill_delivers_events() {
     .expect("stream events");
     assert!(seen > 0, "expected at least one backfilled event");
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_project_files() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("list sessions");
+    let mut seen = std::collections::HashSet::new();
+    for session in &sessions {
+        let Some(project) = session.project_id.clone() else {
+            continue;
+        };
+        if !seen.insert(project.clone()) {
+            continue;
+        }
+        let files = api.list_files(&project, "").unwrap_or_default();
+        if let Some(file) = files.iter().find(|node| !node.is_dir) {
+            let content = api
+                .read_file(&project, &file.path)
+                .expect("read project file");
+            println!(
+                "project={} files={} sample={} bytes={}",
+                project,
+                files.len(),
+                content.path,
+                content.size
+            );
+            return;
+        }
+    }
+    panic!("no project with files");
+}

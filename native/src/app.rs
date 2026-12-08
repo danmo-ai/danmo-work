@@ -9,15 +9,33 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use danmo_ui::code_view::{CodeView, Language};
 use danmo_ui::egui::{self, Align, Context, Layout, Margin, RichText, ScrollArea, Stroke};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
-use crate::api::{payload_text, Api, EventDto, PendingDto, SessionDto, TurnDto};
+use crate::api::{
+    payload_text, Api, EventDto, FileContentDto, FileNodeDto, PendingDto, SessionDto, TurnDto,
+};
 use crate::plan::{self, PlanDoc};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
+
+enum FilePreview {
+    Markdown(Box<MarkdownView>),
+    Code(Box<CodeView>),
+    Text(String),
+    Binary,
+}
+
+enum FileUiAction {
+    OpenDir(String),
+    OpenFile(String),
+    Up,
+    Refresh,
+    Back,
+}
 
 enum Loaded {
     Sessions(Vec<SessionDto>),
@@ -36,6 +54,19 @@ enum Loaded {
     PendingFailed {
         error: String,
         restore: Option<String>,
+    },
+    Files {
+        project_id: String,
+        path: String,
+        nodes: Vec<FileNodeDto>,
+    },
+    FileContent {
+        project_id: String,
+        path: String,
+        content: FileContentDto,
+    },
+    FilesFailed {
+        error: String,
     },
     StreamEnded {
         id: String,
@@ -70,6 +101,12 @@ pub struct NativeApp {
     events: Vec<EventDto>,
     pending: Vec<PendingDto>,
     pending_busy: HashSet<String>,
+    files: Vec<FileNodeDto>,
+    files_path: String,
+    files_loading: bool,
+    files_error: Option<String>,
+    file_selected: Option<String>,
+    file_preview: Option<FilePreview>,
     draft: String,
     loading_sessions: bool,
     loading_session: bool,
@@ -134,13 +171,19 @@ impl NativeApp {
             events: Vec::new(),
             pending: Vec::new(),
             pending_busy: HashSet::new(),
+            files: Vec::new(),
+            files_path: String::new(),
+            files_loading: false,
+            files_error: None,
+            file_selected: None,
+            file_preview: None,
             draft: String::new(),
             loading_sessions: false,
             loading_session: false,
             error: None,
             preset: ThemePreset::MacDark,
             inspector_open: true,
-            right_tab: 1,
+            right_tab: 2,
             palette: CommandPaletteState::new(),
             commands: CommandRegistry::new(),
             toasts: ToastHost::new(),
@@ -167,6 +210,7 @@ impl NativeApp {
             SessionDto {
                 id: "demo-1".to_owned(),
                 title: "重构方案讨论".to_owned(),
+                project_id: Some("proj-demo".to_owned()),
                 model_id: Some("claude-sonnet-4.6".to_owned()),
                 agent_id: Some("lead".to_owned()),
                 status: "running".to_owned(),
@@ -203,6 +247,7 @@ impl NativeApp {
             nested: false,
         }];
         app.events = demo_events();
+        app.files = demo_files("");
         app.pending = vec![
             PendingDto {
                 id: "demo-pending-1".to_owned(),
@@ -309,6 +354,11 @@ impl NativeApp {
         self.turns.clear();
         self.events.clear();
         self.pending.clear();
+        self.files.clear();
+        self.files_path.clear();
+        self.files_error = None;
+        self.file_selected = None;
+        self.file_preview = None;
         self.error = None;
         self.last_seq = 0;
         self.stop_stream();
@@ -328,6 +378,101 @@ impl NativeApp {
             ctx.request_repaint();
         });
         self.start_stream();
+        if self.current_project().is_some() {
+            self.load_files(String::new());
+        }
+    }
+
+    fn current_project(&self) -> Option<String> {
+        self.current()
+            .and_then(|session| session.project_id.clone())
+    }
+
+    fn load_files(&mut self, path: String) {
+        let Some(project_id) = self.current_project() else {
+            self.files.clear();
+            self.files_path.clear();
+            self.files_error = Some("当前会话没有关联项目".to_owned());
+            return;
+        };
+        self.files_path = path.clone();
+        self.files_error = None;
+        self.file_selected = None;
+        self.file_preview = None;
+        if !self.network {
+            self.files = demo_files(&path);
+            self.files_loading = false;
+            return;
+        }
+        self.files_loading = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.list_files(&project_id, &path) {
+                Ok(nodes) => Loaded::Files {
+                    project_id,
+                    path,
+                    nodes,
+                },
+                Err(error) => Loaded::FilesFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn load_file(&mut self, path: String) {
+        let Some(project_id) = self.current_project() else {
+            return;
+        };
+        self.file_selected = Some(path.clone());
+        self.file_preview = None;
+        if !self.network {
+            if let Some(content) = demo_file_content(&path) {
+                self.file_preview = Some(file_preview(&content));
+            }
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.read_file(&project_id, &path) {
+                Ok(content) => Loaded::FileContent {
+                    project_id,
+                    path,
+                    content,
+                },
+                Err(error) => Loaded::FilesFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn handle_file_action(&mut self, action: FileUiAction) {
+        match action {
+            FileUiAction::OpenDir(path) => self.load_files(path),
+            FileUiAction::OpenFile(path) => self.load_file(path),
+            FileUiAction::Refresh => {
+                let path = self.files_path.clone();
+                self.load_files(path);
+            }
+            FileUiAction::Up => {
+                let mut path = self.files_path.clone();
+                if let Some(index) = path.rfind('/') {
+                    path.truncate(index);
+                } else {
+                    path.clear();
+                }
+                self.load_files(path);
+            }
+            FileUiAction::Back => {
+                self.file_selected = None;
+                self.file_preview = None;
+            }
+        }
     }
 
     fn queue_draft(&mut self) {
@@ -612,6 +757,34 @@ impl NativeApp {
                     self.pending = pending;
                     self.pending_busy.clear();
                 }
+                Loaded::Files {
+                    project_id,
+                    path,
+                    nodes,
+                } => {
+                    if self.current_project().as_deref() == Some(project_id.as_str()) {
+                        self.files = nodes;
+                        self.files_path = path;
+                        self.files_loading = false;
+                        self.files_error = None;
+                    }
+                }
+                Loaded::FileContent {
+                    project_id,
+                    path,
+                    content,
+                } => {
+                    if self.current_project().as_deref() == Some(project_id.as_str())
+                        && self.file_selected.as_deref() == Some(path.as_str())
+                    {
+                        self.file_preview = Some(file_preview(&content));
+                        self.files_loading = false;
+                    }
+                }
+                Loaded::FilesFailed { error } => {
+                    self.files_loading = false;
+                    self.files_error = Some(error);
+                }
                 Loaded::PendingFailed { error, restore } => {
                     self.pending_busy.clear();
                     if let Some(text) = restore {
@@ -872,9 +1045,10 @@ impl NativeApp {
 
         let mut pending_action: Option<PendingUiAction> = None;
         let mut plan_prefill: Option<String> = None;
+        let mut file_action: Option<FileUiAction> = None;
         if self.inspector_open {
             egui::Panel::right("native-inspector")
-                .exact_size(300.0)
+                .exact_size(360.0)
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
@@ -886,12 +1060,15 @@ impl NativeApp {
                     let todo_count = plan_doc.as_ref().map(|doc| doc.todos.len()).unwrap_or(0);
                     let tabs = [
                         TabItem::new("计划").badge(todo_count.to_string()),
+                        TabItem::new("文件"),
                         TabItem::new("检查器"),
                     ];
                     PillTabs::new("native-right-tabs", &mut self.right_tab, &tabs).show(ui);
                     ui.add_space(10.0);
                     if self.right_tab == 0 {
                         plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
+                    } else if self.right_tab == 1 {
+                        file_action = self.file_panel(ui, &theme);
                     } else {
                     let session = self.current().cloned();
                     Inspector::new("会话检查器")
@@ -1003,6 +1180,9 @@ impl NativeApp {
         if let Some(text) = plan_prefill {
             self.draft = text;
             self.toasts.success(&self.ctx, "计划已填入输入框");
+        }
+        if let Some(action) = file_action {
+            self.handle_file_action(action);
         }
         if let Some(action) = pending_action {
             self.mutate_pending(action);
@@ -1382,6 +1562,144 @@ impl NativeApp {
         }
     }
 
+    fn file_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
+        if let Some(selected) = self.file_selected.clone() {
+            let mut back = false;
+            ui.horizontal(|ui| {
+                if IconButton::new(Icon::ChevronLeft, "返回文件列表")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back = true;
+                }
+                ui.label(
+                    RichText::new(selected.as_str())
+                        .size(12.0)
+                        .color(theme.palette.label_secondary),
+                );
+            });
+            if back {
+                return Some(FileUiAction::Back);
+            }
+            ui.add_space(8.0);
+            if self.files_loading {
+                Skeleton::new(ui.available_width(), 14.0).show(ui);
+                return None;
+            }
+            if let Some(error) = &self.files_error {
+                Notice::danger("读取文件失败").body(error.as_str()).show(ui);
+                return None;
+            }
+            ScrollArea::vertical()
+                .id_salt("native-file-preview")
+                .auto_shrink([false, false])
+                .show(ui, |ui| match &mut self.file_preview {
+                    Some(FilePreview::Markdown(markdown)) => markdown.show(ui),
+                    Some(FilePreview::Code(code)) => code.show(ui),
+                    Some(FilePreview::Text(text)) => {
+                        ui.label(
+                            RichText::new(text.as_str())
+                                .size(12.0)
+                                .color(theme.palette.label_secondary),
+                        );
+                    }
+                    Some(FilePreview::Binary) => {
+                        Notice::warning("二进制文件")
+                            .body("当前只预览文本与 Markdown 文件。")
+                            .show(ui);
+                    }
+                    None => {
+                        Skeleton::new(ui.available_width(), 14.0).show(ui);
+                    }
+                });
+            return None;
+        }
+
+        let mut header_action = None;
+        ui.horizontal(|ui| {
+            let path = if self.files_path.is_empty() {
+                "/"
+            } else {
+                self.files_path.as_str()
+            };
+            ui.label(
+                RichText::new(path)
+                    .size(12.0)
+                    .color(theme.palette.label_secondary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if IconButton::new(Icon::Refresh, "刷新文件")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    header_action = Some(FileUiAction::Refresh);
+                }
+                if !self.files_path.is_empty()
+                    && IconButton::new(Icon::ChevronUp, "上一级")
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    header_action = Some(FileUiAction::Up);
+                }
+            });
+        });
+        if header_action.is_some() {
+            return header_action;
+        }
+        ui.add_space(6.0);
+
+        if let Some(error) = &self.files_error {
+            Notice::danger("读取目录失败").body(error.as_str()).show(ui);
+            return None;
+        }
+        if self.files_loading {
+            for _ in 0..6 {
+                Skeleton::text().show(ui);
+                ui.add_space(6.0);
+            }
+            return None;
+        }
+        if self.files.is_empty() {
+            EmptyState::new(Icon::Folder, "目录为空").show(ui);
+            return None;
+        }
+
+        let mut clicked = None;
+        ScrollArea::vertical()
+            .id_salt("native-file-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for node in &self.files {
+                    let icon = if node.is_dir {
+                        Icon::Folder
+                    } else {
+                        Icon::FileText
+                    };
+                    let trailing = if node.is_dir {
+                        String::new()
+                    } else {
+                        human_size(node.size)
+                    };
+                    if ListRow::new(node.name.as_str())
+                        .icon(icon)
+                        .trailing(trailing.as_str())
+                        .show(ui)
+                        .clicked()
+                    {
+                        clicked = Some(if node.is_dir {
+                            FileUiAction::OpenDir(node.path.clone())
+                        } else {
+                            FileUiAction::OpenFile(node.path.clone())
+                        });
+                    }
+                }
+            });
+        clicked
+    }
+
     fn plan_panel(
         &self,
         ui: &mut egui::Ui,
@@ -1759,6 +2077,89 @@ fn payload_form_labels(event: &EventDto) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn file_preview(content: &FileContentDto) -> FilePreview {
+    if content.binary {
+        return FilePreview::Binary;
+    }
+    let lower = content.path.to_ascii_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        FilePreview::Markdown(Box::new(
+            MarkdownView::new(content.content.clone()).selectable(true),
+        ))
+    } else if lower.ends_with(".txt") {
+        FilePreview::Text(content.content.clone())
+    } else {
+        FilePreview::Code(Box::new(CodeView::new(
+            content.content.clone(),
+            Language::from_path(&content.path),
+        )))
+    }
+}
+
+fn demo_files(path: &str) -> Vec<FileNodeDto> {
+    match path {
+        "" => vec![
+            FileNodeDto {
+                name: "src".to_owned(),
+                path: "src".to_owned(),
+                is_dir: true,
+                size: 0,
+            },
+            FileNodeDto {
+                name: "README.md".to_owned(),
+                path: "README.md".to_owned(),
+                is_dir: false,
+                size: 42,
+            },
+            FileNodeDto {
+                name: "notes.txt".to_owned(),
+                path: "notes.txt".to_owned(),
+                is_dir: false,
+                size: 12,
+            },
+        ],
+        "src" => vec![
+            FileNodeDto {
+                name: "main.rs".to_owned(),
+                path: "src/main.rs".to_owned(),
+                is_dir: false,
+                size: 64,
+            },
+            FileNodeDto {
+                name: "lib.rs".to_owned(),
+                path: "src/lib.rs".to_owned(),
+                is_dir: false,
+                size: 20,
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn demo_file_content(path: &str) -> Option<FileContentDto> {
+    let (name, content) = match path {
+        "README.md" => (
+            "README.md",
+            "# Native 文件预览\n\n这是 demo 文件，来自 File Stage 切片。",
+        ),
+        "src/main.rs" => (
+            "main.rs",
+            "fn main() {\n    println!(\"hello from native\");\n}",
+        ),
+        "src/lib.rs" => ("lib.rs", "pub fn add(a: i32, b: i32) -> i32 { a + b }"),
+        "notes.txt" => ("notes.txt", "notes from demo"),
+        _ => return None,
+    };
+    Some(FileContentDto {
+        name: name.to_owned(),
+        path: path.to_owned(),
+        size: content.len() as i64,
+        content_type: "text/plain".to_owned(),
+        content: content.to_owned(),
+        binary: false,
+    })
+}
+
 fn demo_events() -> Vec<EventDto> {
     vec![
         EventDto {
@@ -2005,6 +2406,16 @@ fn short_time(timestamp: Option<&str>) -> String {
         }
     }
     timestamp.chars().take(10).collect()
+}
+
+fn human_size(size: i64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1024 * 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    }
 }
 
 fn truncate(text: &str, max: usize) -> String {

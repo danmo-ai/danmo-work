@@ -92,6 +92,34 @@ struct PendingList {
     pending: Vec<PendingDto>,
 }
 
+/// A project file or directory from `GET /projects/:id/files`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileNodeDto {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size: i64,
+}
+
+/// File contents from `GET /projects/:id/files/content`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileContentDto {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub binary: bool,
+}
+
 /// Blocking client. Requests run on worker threads from the UI.
 #[derive(Clone)]
 pub struct Api {
@@ -214,6 +242,22 @@ impl Api {
         }
     }
 
+    pub fn list_files(&self, project_id: &str, path: &str) -> Result<Vec<FileNodeDto>, String> {
+        let suffix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("?path={}", encode_query(path))
+        };
+        self.get(&format!("/projects/{project_id}/files{suffix}"))
+    }
+
+    pub fn read_file(&self, project_id: &str, path: &str) -> Result<FileContentDto, String> {
+        self.get(&format!(
+            "/projects/{project_id}/files/content?path={}",
+            encode_query(path)
+        ))
+    }
+
     /// Approve or reject a permission request.
     pub fn decide_approval(
         &self,
@@ -300,6 +344,19 @@ impl Api {
             Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
         }
     }
+}
+
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        let ch = *byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~' | '/') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Best-effort text for an event payload.
