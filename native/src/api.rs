@@ -424,6 +424,14 @@ impl Api {
         self.delete_url(&format!("/sessions/{session_id}"))
     }
 
+    pub fn create_project(&self, name: &str, directory: &str) -> Result<ProjectDto, String> {
+        let mut body = serde_json::json!({ "name": name });
+        if !directory.trim().is_empty() {
+            body["directory"] = serde_json::Value::String(directory.trim().to_owned());
+        }
+        self.post_json_typed("/projects", body)
+    }
+
     pub fn rename_project(&self, project_id: &str, name: &str) -> Result<(), String> {
         self.patch_json(
             &format!("/projects/{project_id}"),

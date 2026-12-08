@@ -10,6 +10,7 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - Session list grouped by project: `GET /sessions` + `GET /projects` + `/sessions/activity`, collapsible groups, search, status dots/badges, 4-session preview with show-more
 - Context menus: archive/delete sessions, rename/delete projects (delete asks for confirmation)
 - New session: draft composer with agent/model pickers, creates via `POST /sessions` (first message starts turn 1)
+- New project dialog: name + optional directory, creates via `POST /projects`
 - Turns: `GET /api/v1/sessions/:id/turns`
 - Live events: SSE `GET /api/v1/sessions/:id/events?since_seq=…` (backfill + live)
 - Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI
@@ -26,7 +27,7 @@ The engine, REST handlers and schema are **untouched**. The native shell only
 consumes the existing public API.
 
 Not migrated yet: file writes, settings pages, attachments,
-rich `ask_user` form widgets, project creation.
+rich `ask_user` form widgets.
 
 ## Run
 

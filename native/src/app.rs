@@ -110,6 +110,12 @@ enum Loaded {
     Created {
         session: SessionDto,
     },
+    ProjectCreated {
+        project: ProjectDto,
+    },
+    ProjectFailed {
+        error: String,
+    },
     CreateFailed {
         text: String,
         error: String,
@@ -173,6 +179,10 @@ pub struct NativeApp {
     changes_error: Option<String>,
     diff: Option<GitDiffDto>,
     diff_target: Option<(String, bool)>,
+    project_open: bool,
+    project_name: String,
+    project_directory: String,
+    project_busy: bool,
     rename_target: Option<String>,
     rename_name: String,
     rename_open: bool,
@@ -269,6 +279,10 @@ impl NativeApp {
             changes_error: None,
             diff: None,
             diff_target: None,
+            project_open: false,
+            project_name: String::new(),
+            project_directory: String::new(),
+            project_busy: false,
             rename_target: None,
             rename_name: String::new(),
             rename_open: false,
@@ -1151,6 +1165,18 @@ impl NativeApp {
                     self.start_stream();
                     self.refresh_sessions();
                 }
+                Loaded::ProjectCreated { project } => {
+                    self.project_busy = false;
+                    self.project_open = false;
+                    self.expanded_projects.insert(project.id.clone());
+                    self.toasts
+                        .success(&self.ctx, format!("已创建项目「{}」", project.name));
+                    self.refresh_sessions();
+                }
+                Loaded::ProjectFailed { error } => {
+                    self.project_busy = false;
+                    self.toasts.danger(&self.ctx, error);
+                }
                 Loaded::CreateFailed { text, error } => {
                     self.sending = false;
                     self.compose_busy = false;
@@ -1449,7 +1475,92 @@ impl NativeApp {
         });
     }
 
+    fn create_project(&mut self) {
+        let name = self.project_name.trim().to_owned();
+        if name.is_empty() || self.project_busy {
+            return;
+        }
+        let directory = self.project_directory.trim().to_owned();
+        self.project_busy = true;
+        if !self.network {
+            let id = format!("proj-demo-{}", self.projects.len() + 1);
+            let project = ProjectDto {
+                id,
+                name,
+                directory: if directory.is_empty() {
+                    "/tmp/demo-project".to_owned()
+                } else {
+                    directory
+                },
+                created_at: None,
+            };
+            self.projects.push(project.clone());
+            self.project_busy = false;
+            self.project_open = false;
+            self.expanded_projects.insert(project.id.clone());
+            self.toasts.success(&self.ctx, "已创建项目（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.create_project(&name, &directory) {
+                Ok(project) => Loaded::ProjectCreated { project },
+                Err(error) => Loaded::ProjectFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
     fn show_sidebar_dialogs(&mut self, ctx: &Context) {
+        if self.project_open {
+            let mut open = self.project_open;
+            let mut create = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-new-project", "新建项目")
+                .width(420.0)
+                .show(ctx, &mut open, |ui| {
+                    TextInput::new(&mut self.project_name)
+                        .label("项目名称")
+                        .hint("例如 danmo-work")
+                        .show(ui);
+                    ui.add_space(8.0);
+                    TextInput::new(&mut self.project_directory)
+                        .label("项目目录")
+                        .hint("留空则使用应用数据目录")
+                        .show(ui);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("目录必须可读写；留空时由后端创建默认目录。")
+                            .size(11.0)
+                            .color(ctx.danmo_theme().palette.label_tertiary),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        let response = Button::primary("创建")
+                            .enabled(!self.project_name.trim().is_empty() && !self.project_busy)
+                            .show(ui);
+                        if response.clicked() {
+                            create = true;
+                        }
+                        if self.project_busy {
+                            Spinner::new().show(ui);
+                        }
+                    });
+                });
+            if create {
+                self.create_project();
+            } else if cancel || !open {
+                self.project_open = false;
+                self.project_busy = false;
+            }
+        }
+
         if self.rename_open {
             let mut open = self.rename_open;
             let mut save = false;
@@ -1633,6 +1744,7 @@ impl NativeApp {
             });
 
         let mut new_session_request: Option<Option<String>> = None;
+        let mut new_project_request = false;
         egui::Panel::left("native-sessions")
             .exact_size(260.0)
             .resizable(false)
@@ -1643,6 +1755,7 @@ impl NativeApp {
             )
             .show(root, |ui| {
                 let mut new_session_click = false;
+                let mut new_project_click = false;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("会话")
@@ -1668,10 +1781,20 @@ impl NativeApp {
                         {
                             new_session_click = true;
                         }
+                        if IconButton::new(Icon::Folder, "新建项目")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            new_project_click = true;
+                        }
                     });
                 });
                 if new_session_click {
                     new_session_request = Some(None);
+                }
+                if new_project_click {
+                    new_project_request = true;
                 }
                 ui.add_space(6.0);
                 TextInput::new(&mut self.sidebar_filter)
@@ -2189,6 +2312,11 @@ impl NativeApp {
             self.perform_action(action);
         }
 
+        if new_project_request {
+            self.project_name.clear();
+            self.project_directory.clear();
+            self.project_open = true;
+        }
         self.show_sidebar_dialogs(&ctx);
         self.toasts.show(&ctx);
     }

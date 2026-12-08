@@ -330,3 +330,26 @@ fn trajectory_tab_lists_events_and_folds_tools() {
     assert!(harness.query_all_by_label("审批").next().is_none());
     assert!(harness.query_all_by_label("还没有轨迹").next().is_none());
 }
+
+#[test]
+fn new_project_dialog_creates_project() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("新建项目").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("项目名称").next().is_some());
+
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "项目名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "项目名称")
+        .type_text("Native 项目");
+    harness.run_steps(2);
+    harness.get_by_label("创建").click();
+    harness.run_steps(4);
+
+    assert!(harness.query_all_by_label("Native 项目").next().is_some());
+}
