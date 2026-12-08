@@ -12,6 +12,7 @@ use danmo_ui::prelude::*;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{payload_text, Api, EventDto, SessionDto, TurnDto};
+use crate::widgets::{MessageBubble, MessageRole, ToolCard, ToolStatus};
 
 enum Loaded {
     Sessions(Vec<SessionDto>),

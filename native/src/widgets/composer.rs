@@ -1,0 +1,148 @@
+//! Composer input: multiline text, submit affordance and shortcut.
+
+use egui::{
+    Align, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Response, Stroke, TextEdit, Ui,
+};
+
+use danmo_ui::core::{Icon, TextRole};
+use danmo_ui::widgets::{rich_text, Button, ControlSize, IconButton, ThemeExt};
+
+/// Outcome of one composer frame.
+pub struct ComposerResult {
+    pub response: Response,
+    pub submitted: bool,
+    pub changed: bool,
+}
+
+/// Multiline composer with a send button and `Cmd/Ctrl + Enter` submit.
+pub struct Composer<'a> {
+    id_salt: &'a str,
+    text: &'a mut String,
+    placeholder: &'a str,
+    submit_label: &'a str,
+    hint: Option<&'a str>,
+    enabled: bool,
+    rows: usize,
+}
+
+impl<'a> Composer<'a> {
+    pub fn new(id_salt: &'a str, text: &'a mut String) -> Self {
+        Self {
+            id_salt,
+            text,
+            placeholder: "输入消息，⌘Enter 发送",
+            submit_label: "发送",
+            hint: None,
+            enabled: true,
+            rows: 2,
+        }
+    }
+
+    pub fn placeholder(mut self, placeholder: &'a str) -> Self {
+        self.placeholder = placeholder;
+        self
+    }
+
+    pub fn submit_label(mut self, label: &'a str) -> Self {
+        self.submit_label = label;
+        self
+    }
+
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn rows(mut self, rows: usize) -> Self {
+        self.rows = rows.max(1);
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> ComposerResult {
+        let theme = ui.danmo_theme();
+        let palette = theme.palette;
+        let mut submitted = false;
+        let frame = Frame::new()
+            .fill(palette.bg_base)
+            .stroke(Stroke::new(1.0, palette.border_subtle))
+            .corner_radius(CornerRadius::same(theme.radius.card))
+            .inner_margin(Margin::symmetric(12, 10));
+        let inner = frame.show(ui, |ui| {
+            let edit = ui.add(
+                TextEdit::multiline(self.text)
+                    .id_salt(self.id_salt)
+                    .desired_rows(self.rows)
+                    .desired_width(f32::INFINITY)
+                    .frame(Frame::NONE)
+                    .hint_text(self.placeholder)
+                    .text_color(if self.enabled {
+                        palette.label_primary
+                    } else {
+                        palette.label_disabled
+                    }),
+            );
+            let changed = edit.changed();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                IconButton::new(Icon::Plus, "添加附件")
+                    .size(ControlSize::Small)
+                    .enabled(self.enabled)
+                    .show(ui);
+                if let Some(hint) = self.hint {
+                    ui.label(rich_text(
+                        &theme,
+                        TextRole::Caption,
+                        palette.label_quaternary,
+                        hint,
+                    ));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_send = self.enabled && !self.text.trim().is_empty();
+                    if Button::primary(self.submit_label)
+                        .icon(Icon::Send)
+                        .size(ControlSize::Small)
+                        .enabled(can_send)
+                        .show(ui)
+                        .clicked()
+                    {
+                        submitted = true;
+                    }
+                    ui.label(rich_text(
+                        &theme,
+                        TextRole::Caption,
+                        palette.label_quaternary,
+                        "⌘Enter",
+                    ));
+                });
+            });
+            (edit, changed)
+        });
+        let (edit, changed) = inner.inner;
+        if edit.has_focus() {
+            ui.painter().rect_stroke(
+                inner.response.rect,
+                CornerRadius::same(theme.radius.card),
+                Stroke::new(1.5, palette.focus_ring),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        if self.enabled && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter)) {
+            submitted = true;
+        }
+        if submitted {
+            ui.ctx().request_repaint();
+        }
+
+        ComposerResult {
+            response: inner.response,
+            submitted,
+            changed,
+        }
+    }
+}
