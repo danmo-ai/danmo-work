@@ -17,9 +17,11 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, ActivityDto, AgentDto, Api, EventDto, FileContentDto, FileNodeDto, GitChangesDto,
-    GitDiffDto, LLMConfigDto, ModelDto, PendingDto, ProjectDto, SessionDto, TurnDto,
+    payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileContentDto,
+    FileNodeDto, GitChangesDto, GitDiffDto, LLMConfigDto, ModelDto, PendingDto, ProjectDto,
+    SessionDto, TurnDto,
 };
+use crate::attach::Attachment;
 use crate::plan::{self, PlanDoc};
 use crate::trajectory::{self, RowKind, RowState};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
@@ -173,6 +175,10 @@ pub struct NativeApp {
     settings_loading: bool,
     settings_error: Option<String>,
     llm_configs: Vec<LLMConfigDto>,
+    attachments: Vec<Attachment>,
+    attach_open: bool,
+    attach_path: String,
+    attach_error: Option<String>,
     expanded_projects: HashSet<String>,
     expanded_sessions: HashSet<String>,
     selected: Option<String>,
@@ -279,6 +285,10 @@ impl NativeApp {
             settings_loading: false,
             settings_error: None,
             llm_configs: Vec::new(),
+            attachments: Vec::new(),
+            attach_open: false,
+            attach_path: String::new(),
+            attach_error: None,
             expanded_projects: HashSet::new(),
             expanded_sessions: HashSet::new(),
             selected: None,
@@ -490,6 +500,10 @@ impl NativeApp {
         self.compose_project
             .as_deref()
             .map(|id| self.project_label(id))
+    }
+
+    pub fn attachment_count(&self) -> usize {
+        self.attachments.len()
     }
 
     pub fn session_count(&self) -> usize {
@@ -1039,7 +1053,9 @@ impl NativeApp {
         let agent_id = self.compose_agent.clone();
         let model_id = self.compose_model.clone();
         let project_id = self.compose_project.clone();
+        let attachments = self.attachment_payloads();
         self.draft.clear();
+        self.attachments.clear();
         self.sending = true;
         self.compose_busy = true;
         if !self.network {
@@ -1071,11 +1087,16 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message =
-                match api.create_session(&text, project_id.as_deref(), &agent_id, &model_id) {
-                    Ok(session) => Loaded::Created { session },
-                    Err(error) => Loaded::CreateFailed { text, error },
-                };
+            let message = match api.create_session(
+                &text,
+                project_id.as_deref(),
+                &agent_id,
+                &model_id,
+                &attachments,
+            ) {
+                Ok(session) => Loaded::Created { session },
+                Err(error) => Loaded::CreateFailed { text, error },
+            };
             let _ = tx.send(message);
             ctx.request_repaint();
         });
@@ -1094,7 +1115,9 @@ impl NativeApp {
             return;
         };
         self.draft.clear();
+        let attachments = self.attachment_payloads();
         if !self.network {
+            self.attachments.clear();
             self.events.push(EventDto {
                 seq: self.last_seq + 1,
                 kind: "user.message".to_owned(),
@@ -1112,7 +1135,7 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.send_message(&id, &text) {
+            let message = match api.send_message(&id, &text, &attachments) {
                 Ok(()) => Loaded::Sent,
                 Err(error) => Loaded::SendFailed { text, error },
             };
@@ -1335,6 +1358,7 @@ impl NativeApp {
                 }
                 Loaded::Sent => {
                     self.sending = false;
+                    self.attachments.clear();
                     self.toasts.success(&self.ctx, "已发送，等待实时事件");
                 }
                 Loaded::SendFailed { text, error } => {
@@ -1502,6 +1526,39 @@ impl NativeApp {
         });
     }
 
+    fn attachment_payloads(&self) -> Vec<AttachmentPayload> {
+        self.attachments
+            .iter()
+            .map(|attachment| AttachmentPayload {
+                kind: "image".to_owned(),
+                name: attachment.name.clone(),
+                mime_type: attachment.mime.clone(),
+                data: attachment.data.clone(),
+            })
+            .collect()
+    }
+
+    fn add_attachment(&mut self, path: &str) {
+        match Attachment::from_path(path) {
+            Ok(attachment) => {
+                let duplicate = self.attachments.iter().any(|existing| {
+                    existing.name == attachment.name && existing.data == attachment.data
+                });
+                if duplicate {
+                    self.attach_error = Some(format!("「{}」已经添加", attachment.name));
+                    return;
+                }
+                self.toasts
+                    .success(&self.ctx, format!("已添加 {}", attachment.name));
+                self.attachments.push(attachment);
+                self.attach_error = None;
+                self.attach_open = false;
+                self.attach_path.clear();
+            }
+            Err(error) => self.attach_error = Some(error),
+        }
+    }
+
     fn load_settings(&mut self) {
         if self.settings_loading {
             return;
@@ -1566,6 +1623,50 @@ impl NativeApp {
     }
 
     fn show_sidebar_dialogs(&mut self, ctx: &Context) {
+        if self.attach_open {
+            let mut open = self.attach_open;
+            let mut add = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-add-attachment", "添加图片附件")
+                .width(460.0)
+                .show(ctx, &mut open, |ui| {
+                    TextInput::new(&mut self.attach_path)
+                        .label("图片路径")
+                        .hint("/Users/me/Pictures/screenshot.png")
+                        .show(ui);
+                    if let Some(error) = &self.attach_error {
+                        ui.add_space(6.0);
+                        Notice::danger("无法添加附件").body(error.as_str()).show(ui);
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("支持 png / jpg / webp / gif；也可以直接把图片拖进窗口。")
+                            .size(11.0)
+                            .color(ctx.danmo_theme().palette.label_tertiary),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary("添加")
+                            .enabled(!self.attach_path.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            add = true;
+                        }
+                    });
+                });
+            if cancel || !open {
+                self.attach_open = false;
+                self.attach_error = None;
+            } else if add {
+                let path = self.attach_path.clone();
+                self.add_attachment(&path);
+            }
+        }
+
         if self.project_open {
             let mut open = self.project_open;
             let mut create = false;
@@ -1686,6 +1787,19 @@ impl NativeApp {
     pub fn show_ui(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
         self.drain();
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        for path in dropped {
+            if let Some(path) = path.to_str() {
+                self.add_attachment(path);
+            }
+        }
         if self.auto_poll
             && self.selected.is_some()
             && !self.stream_alive
@@ -2354,6 +2468,48 @@ impl NativeApp {
                 .frame(egui::Frame::new().fill(palette.bg_page))
                 .show(root, |ui| {
                     ui.add_space(8.0);
+                    let mut remove_attachment = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(18.0);
+                        if Button::new("添加图片")
+                            .icon(Icon::Plus)
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.attach_open = true;
+                            self.attach_error = None;
+                        }
+                        for (index, attachment) in self.attachments.iter().enumerate() {
+                            egui::Frame::new()
+                                .fill(palette.surface_inset)
+                                .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                                .inner_margin(Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(truncate(attachment.name.as_str(), 28))
+                                                .size(12.0)
+                                                .color(palette.label_secondary),
+                                        );
+                                        Badge::new(attachment.size_label())
+                                            .bordered(false)
+                                            .show(ui);
+                                        if IconButton::new(Icon::Close, "移除附件")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            remove_attachment = Some(index);
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                    if let Some(index) = remove_attachment {
+                        self.attachments.remove(index);
+                    }
+                    ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         ui.add_space(18.0);
                         ui.vertical(|ui| {

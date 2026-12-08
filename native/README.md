@@ -13,6 +13,7 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - New project dialog: name + optional directory, creates via `POST /projects`
 - Collapsible left rail (48px strip: new session, expand, search)
 - Settings page (read-only): LLM providers/models from `/llm/configs` (keys never leave the backend), agent catalog, theme + runtime info
+- Image attachments: add by path or drag-and-drop into the window, inline base64 sent with `/sessions` and `/turns`
 - Turns: `GET /api/v1/sessions/:id/turns`
 - Live events: SSE `GET /api/v1/sessions/:id/events?since_seq=…` (backfill + live)
 - Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI
@@ -28,7 +29,7 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 The engine, REST handlers and schema are **untouched**. The native shell only
 consumes the existing public API.
 
-Not migrated yet: file writes, settings writes / provider OAuth, attachments,
+Not migrated yet: file writes, settings writes / provider OAuth,
 rich `ask_user` form widgets.
 
 ## Run

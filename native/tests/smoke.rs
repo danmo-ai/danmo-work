@@ -402,3 +402,41 @@ fn settings_page_lists_models_and_agents() {
         .next()
         .is_some());
 }
+
+#[test]
+fn add_image_attachment_then_send() {
+    let dir = std::env::temp_dir().join("danmo-native-smoke-attach");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shot.png");
+    std::fs::write(&path, b"foo").unwrap();
+
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("添加图片").click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "图片路径")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "图片路径")
+        .type_text(path.to_str().unwrap());
+    harness.run_steps(2);
+    harness.get_by_label("添加").click();
+    harness.run_steps(3);
+
+    assert_eq!(app.borrow().as_ref().unwrap().attachment_count(), 1);
+    assert!(harness.query_all_by_label("shot.png").next().is_some());
+
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("看看这张图");
+    harness.run_steps(2);
+    harness.get_by_label("发送").click();
+    harness.run_steps(3);
+
+    assert_eq!(app.borrow().as_ref().unwrap().attachment_count(), 0);
+}

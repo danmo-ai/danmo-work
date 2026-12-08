@@ -47,6 +47,17 @@ pub struct AgentDto {
     pub mode: String,
 }
 
+/// Inline image attachment accepted by `POST /sessions` and `POST /turns`.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentPayload {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub mime_type: String,
+    pub data: String,
+}
+
 /// LLM provider config from `GET /llm/configs`. API keys are deliberately
 /// not deserialized: the native shell never shows secrets.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -322,8 +333,12 @@ impl Api {
         project_id: Option<&str>,
         agent_id: &str,
         model_id: &str,
+        attachments: &[AttachmentPayload],
     ) -> Result<SessionDto, String> {
         let mut body = serde_json::json!({ "content": content });
+        if !attachments.is_empty() {
+            body["attachments"] = serde_json::to_value(attachments).unwrap_or_default();
+        }
         if let Some(project_id) = project_id {
             body["projectId"] = serde_json::Value::String(project_id.to_owned());
         }
@@ -423,9 +438,17 @@ impl Api {
 
     /// Start a turn with the existing `/turns` endpoint. The engine is
     /// untouched; this is the same request the Web UI sends.
-    pub fn send_message(&self, session_id: &str, text: &str) -> Result<(), String> {
+    pub fn send_message(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: &[AttachmentPayload],
+    ) -> Result<(), String> {
         let url = format!("{}/sessions/{session_id}/turns", self.base);
-        let body = serde_json::json!({ "userInput": text });
+        let mut body = serde_json::json!({ "userInput": text });
+        if !attachments.is_empty() {
+            body["attachments"] = serde_json::to_value(attachments).unwrap_or_default();
+        }
         match self.agent.post(&url).send_json(body) {
             Ok(_) => Ok(()),
             Err(ureq::Error::Status(code, response)) => {
@@ -642,4 +665,24 @@ pub fn payload_text(value: &serde_json::Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_attachment_payload_for_camel_case_api() {
+        let payload = AttachmentPayload {
+            kind: "image".to_owned(),
+            name: "shot.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            data: "Zm9v".to_owned(),
+        };
+        let value = serde_json::to_value([payload]).unwrap();
+        assert_eq!(value[0]["type"], "image");
+        assert_eq!(value[0]["name"], "shot.png");
+        assert_eq!(value[0]["mimeType"], "image/png");
+        assert_eq!(value[0]["data"], "Zm9v");
+    }
 }

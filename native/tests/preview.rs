@@ -156,3 +156,46 @@ fn preview_settings() {
     image.save(&path).expect("save preview");
     println!("wrote {}", path.display());
 }
+
+#[test]
+#[ignore = "renders a PNG for manual visual review"]
+fn preview_attachment() {
+    let dir = std::env::temp_dir().join("danmo-native-preview-attach");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("screenshot.png");
+    std::fs::write(&path, vec![0u8; 2048]).unwrap();
+
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    harness.get_by_label("添加图片").click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "图片路径")
+        .focus();
+    harness.step();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "图片路径")
+        .type_text(path.to_str().unwrap());
+    harness.step();
+    harness.get_by_label("添加").click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    let image = harness.render().expect("render attachment");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-attachment.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}
