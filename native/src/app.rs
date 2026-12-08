@@ -17,8 +17,8 @@ use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, ActivityDto, Api, EventDto, FileContentDto, FileNodeDto, GitChangesDto,
-    GitDiffDto, PendingDto, ProjectDto, SessionDto, TurnDto,
+    payload_text, ActivityDto, AgentDto, Api, EventDto, FileContentDto, FileNodeDto, GitChangesDto,
+    GitDiffDto, ModelDto, PendingDto, ProjectDto, SessionDto, TurnDto,
 };
 use crate::plan::{self, PlanDoc};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
@@ -54,6 +54,8 @@ enum Loaded {
         sessions: Vec<SessionDto>,
         projects: Vec<ProjectDto>,
         activity: Vec<ActivityDto>,
+        agents: Vec<AgentDto>,
+        models: Vec<ModelDto>,
     },
     Session {
         id: String,
@@ -104,6 +106,13 @@ enum Loaded {
     ChangesFailed {
         error: String,
     },
+    Created {
+        session: SessionDto,
+    },
+    CreateFailed {
+        text: String,
+        error: String,
+    },
     StreamEnded {
         id: String,
     },
@@ -134,6 +143,13 @@ pub struct NativeApp {
     sessions: Vec<SessionDto>,
     projects: Vec<ProjectDto>,
     activity: HashMap<String, ActivityDto>,
+    agents: Vec<AgentDto>,
+    models: Vec<ModelDto>,
+    compose_open: bool,
+    compose_project: Option<String>,
+    compose_agent: String,
+    compose_model: String,
+    compose_busy: bool,
     sidebar_filter: String,
     expanded_projects: HashSet<String>,
     expanded_sessions: HashSet<String>,
@@ -220,6 +236,13 @@ impl NativeApp {
             sessions: Vec::new(),
             projects: Vec::new(),
             activity: HashMap::new(),
+            agents: Vec::new(),
+            models: Vec::new(),
+            compose_open: false,
+            compose_project: None,
+            compose_agent: String::new(),
+            compose_model: String::new(),
+            compose_busy: false,
             sidebar_filter: String::new(),
             expanded_projects: HashSet::new(),
             expanded_sessions: HashSet::new(),
@@ -330,6 +353,30 @@ impl NativeApp {
                 created_at: None,
             },
         ];
+        app.agents = vec![
+            AgentDto {
+                id: "team".to_owned(),
+                name: "Team Lead".to_owned(),
+                description: "编排与实现".to_owned(),
+                mode: "primary".to_owned(),
+            },
+            AgentDto {
+                id: "reviewer".to_owned(),
+                name: "Reviewer".to_owned(),
+                description: "代码审查".to_owned(),
+                mode: "subagent".to_owned(),
+            },
+        ];
+        app.models = vec![
+            ModelDto {
+                id: "claude-sonnet-4.6".to_owned(),
+                name: "claude-sonnet-4.6".to_owned(),
+            },
+            ModelDto {
+                id: "deepseek/deepseek-flash".to_owned(),
+                name: "deepseek-flash".to_owned(),
+            },
+        ];
         app.activity.insert(
             "demo-1".to_owned(),
             ActivityDto {
@@ -392,6 +439,24 @@ impl NativeApp {
         self.selected.as_deref()
     }
 
+    pub fn compose_open(&self) -> bool {
+        self.compose_open
+    }
+
+    pub fn compose_agent(&self) -> &str {
+        &self.compose_agent
+    }
+
+    pub fn compose_project_label(&self) -> Option<String> {
+        self.compose_project
+            .as_deref()
+            .map(|id| self.project_label(id))
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
     pub fn inspector_open(&self) -> bool {
         self.inspector_open
     }
@@ -448,6 +513,8 @@ impl NativeApp {
                     sessions,
                     projects: api.projects().unwrap_or_default(),
                     activity: api.activity().unwrap_or_default(),
+                    agents: api.agents().unwrap_or_default(),
+                    models: api.models().unwrap_or_default(),
                 },
                 Err(error) => Loaded::Error(error),
             };
@@ -457,6 +524,11 @@ impl NativeApp {
     }
 
     fn select_session(&mut self, id: String) {
+        if self.compose_open {
+            self.compose_open = false;
+            self.compose_project = None;
+            self.compose_busy = false;
+        }
         if self.selected.as_deref() == Some(id.as_str()) {
             return;
         }
@@ -868,14 +940,120 @@ impl NativeApp {
         });
     }
 
-    fn send(&mut self) {
-        let Some(id) = self.selected.clone() else {
+    fn ensure_compose_defaults(&mut self) {
+        if self.compose_agent.is_empty() {
+            let recent = self
+                .sessions
+                .first()
+                .and_then(|session| session.agent_id.clone())
+                .filter(|id| self.agents.iter().any(|agent| &agent.id == id));
+            self.compose_agent = recent
+                .or_else(|| {
+                    self.agents
+                        .iter()
+                        .find(|agent| agent.mode != "subagent")
+                        .map(|agent| agent.id.clone())
+                })
+                .or_else(|| self.agents.first().map(|agent| agent.id.clone()))
+                .unwrap_or_default();
+        }
+        if self.compose_model.is_empty() {
+            let recent = self
+                .sessions
+                .first()
+                .and_then(|session| session.model_id.clone())
+                .filter(|model| self.models.iter().any(|item| &item.id == model));
+            self.compose_model = recent
+                .or_else(|| self.models.first().map(|model| model.id.clone()))
+                .unwrap_or_default();
+        }
+    }
+
+    fn new_session(&mut self, project_id: Option<String>) {
+        self.ensure_compose_defaults();
+        self.compose_open = true;
+        self.compose_project = project_id.clone();
+        self.compose_busy = false;
+        self.sending = false;
+        self.error = None;
+        self.draft.clear();
+        if let Some(project_id) = project_id {
+            self.expanded_projects.insert(project_id);
+        }
+    }
+
+    fn cancel_compose(&mut self) {
+        self.compose_open = false;
+        self.compose_project = None;
+        self.compose_busy = false;
+        if self.selected.is_none() {
+            if let Some(first) = self.sessions.first().map(|session| session.id.clone()) {
+                self.select_session(first);
+            }
+        }
+    }
+
+    fn create_session(&mut self, text: String) {
+        if self.sending {
             return;
-        };
+        }
+        let agent_id = self.compose_agent.clone();
+        let model_id = self.compose_model.clone();
+        let project_id = self.compose_project.clone();
+        self.draft.clear();
+        self.sending = true;
+        self.compose_busy = true;
+        if !self.network {
+            self.sending = false;
+            self.compose_busy = false;
+            self.compose_open = false;
+            let id = format!("demo-session-{}", self.sessions.len() + 1);
+            let title: String = text.chars().take(24).collect();
+            self.sessions.insert(
+                0,
+                SessionDto {
+                    id: id.clone(),
+                    title,
+                    project_id: project_id.clone(),
+                    agent_id: Some(agent_id),
+                    model_id: Some(model_id),
+                    content: text,
+                    status: "running".to_owned(),
+                    created_at: Some("2026-12-08T12:30:00Z".to_owned()),
+                    updated_at: Some("2026-12-08T12:30:00Z".to_owned()),
+                },
+            );
+            self.compose_project = None;
+            self.toasts.success(&self.ctx, "会话已创建（演示数据）");
+            self.select_session(id);
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message =
+                match api.create_session(&text, project_id.as_deref(), &agent_id, &model_id) {
+                    Ok(session) => Loaded::Created { session },
+                    Err(error) => Loaded::CreateFailed { text, error },
+                };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn send(&mut self) {
         let text = self.draft.trim().to_owned();
         if text.is_empty() || self.sending {
             return;
         }
+        if self.compose_open {
+            self.create_session(text);
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
         self.draft.clear();
         if !self.network {
             self.events.push(EventDto {
@@ -911,6 +1089,8 @@ impl NativeApp {
                     sessions,
                     projects,
                     activity,
+                    agents,
+                    models,
                 } => {
                     self.loading_sessions = false;
                     self.projects = projects;
@@ -918,6 +1098,13 @@ impl NativeApp {
                         .into_iter()
                         .map(|item| (item.session_id.clone(), item))
                         .collect();
+                    if !agents.is_empty() {
+                        self.agents = agents;
+                    }
+                    if !models.is_empty() {
+                        self.models = models;
+                    }
+                    self.ensure_compose_defaults();
                     if self.expanded_projects.is_empty() {
                         for project in &self.projects {
                             self.expanded_projects.insert(project.id.clone());
@@ -929,7 +1116,7 @@ impl NativeApp {
                         .as_deref()
                         .is_some_and(|id| sessions.iter().any(|session| session.id == id));
                     self.sessions = sessions;
-                    if !selected_exists {
+                    if !selected_exists && !self.compose_open {
                         self.selected = None;
                         if let Some(first) = self.sessions.first() {
                             self.select_session(first.id.clone());
@@ -938,6 +1125,30 @@ impl NativeApp {
                             self.events.clear();
                         }
                     }
+                }
+                Loaded::Created { session } => {
+                    self.sending = false;
+                    self.compose_busy = false;
+                    self.compose_open = false;
+                    self.compose_project = None;
+                    let id = session.id.clone();
+                    if !self
+                        .sessions
+                        .iter()
+                        .any(|existing| existing.id == session.id)
+                    {
+                        self.sessions.insert(0, session);
+                    }
+                    self.toasts.success(&self.ctx, "会话已创建");
+                    self.select_session(id);
+                    self.start_stream();
+                    self.refresh_sessions();
+                }
+                Loaded::CreateFailed { text, error } => {
+                    self.sending = false;
+                    self.compose_busy = false;
+                    self.draft = text;
+                    self.toasts.danger(&self.ctx, error);
                 }
                 Loaded::Session { id, turns, pending } => {
                     if self.selected.as_deref() == Some(id.as_str()) {
@@ -1338,10 +1549,13 @@ impl NativeApp {
                 let mut next_preset = None;
                 let preset = self.preset;
                 let inspector_open = self.inspector_open;
-                let title = self
-                    .current()
-                    .map(Self::session_title)
-                    .unwrap_or("Native 预览");
+                let title = if self.compose_open {
+                    "新会话"
+                } else {
+                    self.current()
+                        .map(Self::session_title)
+                        .unwrap_or("Native 预览")
+                };
                 AppBar::new("Danmo Work")
                     .subtitle(title)
                     .border(false)
@@ -1411,6 +1625,7 @@ impl NativeApp {
                 }
             });
 
+        let mut new_session_request: Option<Option<String>> = None;
         egui::Panel::left("native-sessions")
             .exact_size(260.0)
             .resizable(false)
@@ -1420,6 +1635,7 @@ impl NativeApp {
                     .inner_margin(Margin::symmetric(10, 12)),
             )
             .show(root, |ui| {
+                let mut new_session_click = false;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("会话")
@@ -1438,8 +1654,18 @@ impl NativeApp {
                             ("离线", Tone::Warning)
                         };
                         Badge::new(label).tone(tone).bordered(false).show(ui);
+                        if IconButton::new(Icon::Plus, "新建会话")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            new_session_click = true;
+                        }
                     });
                 });
+                if new_session_click {
+                    new_session_request = Some(None);
+                }
                 ui.add_space(6.0);
                 TextInput::new(&mut self.sidebar_filter)
                     .hint("搜索会话或项目")
@@ -1561,6 +1787,15 @@ impl NativeApp {
                                 let project_id = group.id.clone();
                                 let project_name = group.name.clone();
                                 response.context_menu(|ui| {
+                                    if menu_item(ui, "新建会话", Some(Icon::Plus), None, true)
+                                        .clicked()
+                                    {
+                                        new_session_request = Some(if group.id == "__none__" {
+                                            None
+                                        } else {
+                                            Some(group.id.clone())
+                                        });
+                                    }
                                     if menu_item(ui, "重命名项目", None, None, true).clicked()
                                     {
                                         rename_request =
@@ -1664,6 +1899,9 @@ impl NativeApp {
                                 } else {
                                     self.expanded_sessions.insert(id);
                                 }
+                            }
+                            if let Some(project) = new_session_request.take() {
+                                self.new_session(project);
                             }
                             if let Some((id, name)) = rename_request {
                                 self.rename_target = Some(id);
@@ -1869,17 +2107,23 @@ impl NativeApp {
                         ui.set_max_width((ui.available_width() - 18.0).min(860.0));
                         let hint = if self.sending {
                             "发送中…"
+                        } else if self.compose_open {
+                            "发送后创建会话并启动第一轮"
                         } else if self.selected.is_some() {
                             "通过现有 /turns 接口发送；引擎未改动"
                         } else {
-                            "先选择一个会话"
+                            "先选择一个会话或新建会话"
                         };
-                        let result = Composer::new("native-composer-input", &mut self.draft)
+                        let mut composer = Composer::new("native-composer-input", &mut self.draft)
                             .placeholder("给 Danmo 发消息，⌘Enter 发送")
                             .hint(hint)
-                            .queue_label("加入队列")
-                            .enabled(!self.sending && self.selected.is_some())
-                            .show(ui);
+                            .enabled(
+                                !self.sending && (self.selected.is_some() || self.compose_open),
+                            );
+                        if !self.compose_open {
+                            composer = composer.queue_label("加入队列");
+                        }
+                        let result = composer.show(ui);
                         submitted = result.submitted;
                         queued = result.queued;
                     });
@@ -1894,6 +2138,7 @@ impl NativeApp {
         }
 
         let mut actions = Vec::new();
+        let mut cancel_compose = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.bg_page))
             .show(root, |ui| {
@@ -1906,23 +2151,123 @@ impl NativeApp {
                             ui.add_space(22.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width((ui.available_width() - 22.0).min(860.0));
-                                self.session_header(ui, &theme);
+                                if self.compose_open {
+                                    if self.compose_header(ui, &theme) {
+                                        cancel_compose = true;
+                                    }
+                                } else {
+                                    self.session_header(ui, &theme);
+                                }
                                 if let Some(error) = &self.error {
                                     Notice::danger("后端请求失败").body(error).show(ui);
                                     ui.add_space(10.0);
                                 }
-                                self.timeline(ui, &theme, &mut actions);
+                                if self.compose_open {
+                                    self.compose_welcome(ui, &theme);
+                                } else {
+                                    self.timeline(ui, &theme, &mut actions);
+                                }
                                 ui.add_space(32.0);
                             });
                         });
                     });
             });
+        if cancel_compose {
+            self.cancel_compose();
+        }
         for action in actions {
             self.perform_action(action);
         }
 
         self.show_sidebar_dialogs(&ctx);
         self.toasts.show(&ctx);
+    }
+
+    /// Returns `true` when the user cancels the draft.
+    fn compose_header(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("新会话")
+                    .size(22.0)
+                    .strong()
+                    .color(theme.palette.label_primary),
+            );
+            if let Some(project) = self.compose_project_label() {
+                Badge::new(project).bordered(false).show(ui);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if IconButton::new(Icon::Close, "取消新会话")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    cancel = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let mut ordered: Vec<&AgentDto> = self.agents.iter().collect();
+            ordered.sort_by_key(|agent| agent.mode == "subagent");
+            let agents: Vec<(String, &str)> = ordered
+                .into_iter()
+                .map(|agent| {
+                    let label = if agent.name.is_empty() {
+                        agent.id.as_str()
+                    } else {
+                        agent.name.as_str()
+                    };
+                    (agent.id.clone(), label)
+                })
+                .collect();
+            if !agents.is_empty() {
+                Select::new("native-compose-agent", &mut self.compose_agent, &agents)
+                    .width(180.0)
+                    .show(ui);
+            }
+            let models: Vec<(String, &str)> = self
+                .models
+                .iter()
+                .map(|model| (model.id.clone(), model.id.as_str()))
+                .collect();
+            if !models.is_empty() {
+                Select::new("native-compose-model", &mut self.compose_model, &models)
+                    .width(240.0)
+                    .show(ui);
+            }
+        });
+        ui.add_space(12.0);
+        cancel
+    }
+
+    fn compose_welcome(&self, ui: &mut egui::Ui, theme: &Theme) {
+        let project = self.compose_project_label();
+        let description = match project {
+            Some(project) => format!("第一条消息会在「{project}」下创建会话。"),
+            None => "第一条消息会创建会话，不归属任何项目。".to_owned(),
+        };
+        EmptyState::new(Icon::Sparkles, "开始一个新会话")
+            .description(description.as_str())
+            .show(ui);
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(format!(
+                "Agent：{} · 模型：{}",
+                if self.compose_agent.is_empty() {
+                    "默认"
+                } else {
+                    self.compose_agent.as_str()
+                },
+                if self.compose_model.is_empty() {
+                    "默认"
+                } else {
+                    self.compose_model.as_str()
+                }
+            ))
+            .size(12.0)
+            .color(theme.palette.label_tertiary),
+        );
     }
 
     fn session_header(&self, ui: &mut egui::Ui, theme: &Theme) {

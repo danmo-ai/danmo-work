@@ -32,6 +32,31 @@ pub struct SessionDto {
     pub updated_at: Option<String>,
 }
 
+/// Agent summary from `GET /agents`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// `primary` agents can own a session; `subagent` experts cannot.
+    #[serde(default)]
+    pub mode: String,
+}
+
+/// Model summary from `GET /llm/models`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// Git status for a project from `GET /projects/:id/git-changes`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +272,54 @@ impl Api {
 
     pub fn projects(&self) -> Result<Vec<ProjectDto>, String> {
         self.get("/projects")
+    }
+
+    pub fn agents(&self) -> Result<Vec<AgentDto>, String> {
+        self.get("/agents")
+    }
+
+    pub fn models(&self) -> Result<Vec<ModelDto>, String> {
+        self.get("/llm/models")
+    }
+
+    /// Create a session with its first message. The backend starts the first
+    /// turn in the background, exactly like the Web UI does.
+    pub fn create_session(
+        &self,
+        content: &str,
+        project_id: Option<&str>,
+        agent_id: &str,
+        model_id: &str,
+    ) -> Result<SessionDto, String> {
+        let mut body = serde_json::json!({ "content": content });
+        if let Some(project_id) = project_id {
+            body["projectId"] = serde_json::Value::String(project_id.to_owned());
+        }
+        if !agent_id.is_empty() {
+            body["agentId"] = serde_json::Value::String(agent_id.to_owned());
+        }
+        if !model_id.is_empty() {
+            body["modelId"] = serde_json::Value::String(model_id.to_owned());
+        }
+        self.post_json_typed("/sessions", body)
+    }
+
+    fn post_json_typed<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<T, String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.post(&url).send_json(body) {
+            Ok(response) => response
+                .into_json::<T>()
+                .map_err(|error| format!("解析响应失败：{error}")),
+            Err(ureq::Error::Status(code, response)) => {
+                let detail = response.into_string().unwrap_or_default();
+                Err(format!("HTTP {code} {detail}"))
+            }
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
     }
 
     pub fn turns(&self, session_id: &str) -> Result<Vec<TurnDto>, String> {

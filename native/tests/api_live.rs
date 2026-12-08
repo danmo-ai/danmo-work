@@ -106,3 +106,20 @@ fn reads_git_changes_and_diff() {
     }
     panic!("no project with git changes");
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_agents_and_models() {
+    let api = Api::from_env();
+    let agents = api.agents().expect("list agents");
+    let models = api.models().expect("list models");
+    assert!(!agents.is_empty(), "agents should not be empty");
+    assert!(!models.is_empty(), "models should not be empty");
+    println!(
+        "agents={} first={} models={} first={}",
+        agents.len(),
+        agents[0].id,
+        models.len(),
+        models[0].id
+    );
+}

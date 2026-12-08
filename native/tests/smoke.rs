@@ -256,3 +256,53 @@ fn project_context_menu_deletes_after_confirm() {
 
     assert!(harness.query_all_by_label("Danmo Novel").next().is_none());
 }
+
+#[test]
+fn new_session_from_sidebar_creates_session() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    let before = app.borrow().as_ref().unwrap().session_count();
+
+    harness.get_by_label("新建会话").click();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().compose_open());
+    assert!(harness
+        .query_all_by_label("开始一个新会话")
+        .next()
+        .is_some());
+
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("整理发布清单");
+    harness.run_steps(2);
+    harness.get_by_label("发送").click();
+    harness.run_steps(4);
+
+    let app = app.borrow();
+    let app = app.as_ref().unwrap();
+    assert!(!app.compose_open());
+    assert_eq!(app.session_count(), before + 1);
+}
+
+#[test]
+fn new_session_defaults_to_primary_agent_and_project_scope() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("Danmo Novel").click_secondary();
+    harness.run_steps(3);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "新建会话")
+        .last()
+        .expect("project new session item")
+        .click();
+    harness.run_steps(3);
+
+    let app = app.borrow();
+    let app = app.as_ref().unwrap();
+    assert!(app.compose_open());
+    assert_eq!(app.compose_agent(), "team");
+    assert_eq!(app.compose_project_label().as_deref(), Some("Danmo Novel"));
+}
