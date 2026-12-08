@@ -1125,21 +1125,113 @@ impl NativeApp {
             return;
         }
 
-        let mut latest_tool: HashMap<String, usize> = HashMap::new();
-        for (index, event) in self.events.iter().enumerate() {
+        let mut latest_tool: HashMap<String, i64> = HashMap::new();
+        for event in &self.events {
             if event.kind.starts_with("tool.") {
-                latest_tool.insert(tool_key(event), index);
+                latest_tool.insert(tool_key(event), event.seq);
             }
         }
-        for (index, event) in self.events.iter().enumerate() {
+
+        let mut groups: Vec<(String, Vec<&EventDto>)> = Vec::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        for event in &self.events {
             if is_noise(&event.kind) {
                 continue;
             }
-            if event.kind.starts_with("tool.") && latest_tool.get(&tool_key(event)) != Some(&index)
-            {
-                continue;
+            let key = event
+                .turn_id
+                .clone()
+                .filter(|turn| !turn.is_empty())
+                .unwrap_or_else(|| "turn".to_owned());
+            let index = *positions.entry(key.clone()).or_insert_with(|| {
+                groups.push((key, Vec::new()));
+                groups.len() - 1
+            });
+            groups[index].1.push(event);
+        }
+
+        let last = groups.len().saturating_sub(1);
+        for (index, (key, events)) in groups.iter().enumerate() {
+            self.render_turn_group(ui, theme, key, events, index == last, &latest_tool, actions);
+            ui.add_space(16.0);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_group(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        key: &str,
+        events: &[&EventDto],
+        is_last: bool,
+        latest_tool: &HashMap<String, i64>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let process: Vec<_> = events
+            .iter()
+            .copied()
+            .filter(|event| is_process_kind(&event.kind) && event.kind != "report")
+            .collect();
+        let mut process_drawn = false;
+        for event in events {
+            if is_process_kind(&event.kind) && event.kind != "report" {
+                if process_drawn {
+                    continue;
+                }
+                process_drawn = true;
+                let tool_ids: HashSet<String> = process
+                    .iter()
+                    .filter(|event| event.kind.starts_with("tool."))
+                    .map(|event| tool_key(event))
+                    .collect();
+                let thinking = process
+                    .iter()
+                    .filter(|event| event.kind == "agent.thinking")
+                    .count();
+                let mut title = String::from("执行过程");
+                if !tool_ids.is_empty() {
+                    title.push_str(&format!(" · {} 个工具", tool_ids.len()));
+                }
+                if thinking > 0 {
+                    title.push_str(&format!(" · {thinking} 条思考"));
+                }
+                let has_pending_action = events.iter().any(|event| {
+                    if event.kind == "permission.ask" {
+                        let id = payload_str(event, "approvalId");
+                        !id.is_empty() && !self.decided_approvals.contains(&id)
+                    } else if event.kind == "ask_user.pending" {
+                        let mut id = payload_str(event, "askId");
+                        if id.is_empty() {
+                            id = payload_str(event, "callId");
+                        }
+                        !id.is_empty() && !self.answered_asks.contains(&id)
+                    } else {
+                        false
+                    }
+                });
+                let running = process.iter().any(|event| {
+                    event.kind == "tool.running"
+                        && latest_tool.get(&tool_key(event)) == Some(&event.seq)
+                });
+                let open = is_last && (has_pending_action || running);
+                let id = format!("native-turn-process-{key}");
+                Collapse::new(id.as_str(), title.as_str())
+                    .open(open)
+                    .show(ui, |ui| {
+                        for event in &process {
+                            if event.kind.starts_with("tool.")
+                                && latest_tool.get(&tool_key(event)) != Some(&event.seq)
+                            {
+                                continue;
+                            }
+                            self.render_event(ui, theme, event, actions);
+                        }
+                    });
+                ui.add_space(10.0);
+            } else {
+                self.render_event(ui, theme, event, actions);
             }
-            self.render_event(ui, theme, event, actions);
         }
     }
 
@@ -1628,6 +1720,14 @@ fn demo_events() -> Vec<EventDto> {
             ..Default::default()
         },
     ]
+}
+
+fn is_process_kind(kind: &str) -> bool {
+    kind.starts_with("tool.")
+        || matches!(
+            kind,
+            "agent.thinking" | "context.compacted" | "capability.activated"
+        )
 }
 
 fn is_noise(kind: &str) -> bool {
