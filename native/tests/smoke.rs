@@ -90,3 +90,34 @@ fn approval_and_ask_actions_work() {
     harness.run_steps(3);
     assert!(app.borrow().as_ref().unwrap().ask_answered("demo-ask-1"));
 }
+
+#[test]
+fn composer_queues_in_demo() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    let before = app.borrow().as_ref().unwrap().pending_count();
+
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("队列消息");
+    harness.run_steps(2);
+    harness.get_by_label("加入队列").click();
+    harness.run_steps(3);
+
+    let app = app.borrow();
+    let app = app.as_ref().unwrap();
+    assert_eq!(app.pending_count(), before + 1);
+    assert_eq!(app.draft(), "");
+}
+
+#[test]
+fn pending_queue_clear_works() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    assert!(app.borrow().as_ref().unwrap().pending_count() > 0);
+    harness.get_by_label("清空").click();
+    harness.run_steps(3);
+    assert_eq!(app.borrow().as_ref().unwrap().pending_count(), 0);
+}

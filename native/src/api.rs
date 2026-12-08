@@ -67,6 +67,31 @@ pub struct EventDto {
     pub created_at: Option<String>,
 }
 
+/// Queued user message from `GET /sessions/:id/pending`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDto {
+    pub id: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PendingList {
+    #[serde(default)]
+    pending: Vec<PendingDto>,
+}
+
 /// Blocking client. Requests run on worker threads from the UI.
 #[derive(Clone)]
 pub struct Api {
@@ -115,6 +140,63 @@ impl Api {
     /// list when the history retention window no longer holds this session.
     pub fn events(&self, session_id: &str) -> Result<Vec<EventDto>, String> {
         self.get(&format!("/sessions/{session_id}/events/poll?since=0"))
+    }
+
+    pub fn pending(&self, session_id: &str) -> Result<Vec<PendingDto>, String> {
+        self.get(&format!("/sessions/{session_id}/pending"))
+    }
+
+    pub fn enqueue_pending(&self, session_id: &str, content: &str) -> Result<(), String> {
+        self.post_json(
+            &format!("/sessions/{session_id}/pending"),
+            serde_json::json!({ "content": content }),
+        )
+    }
+
+    pub fn delete_pending(&self, session_id: &str, id: &str) -> Result<(), String> {
+        let url = format!("{}/sessions/{session_id}/pending/{id}", self.base);
+        match self.agent.delete(&url).call() {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    pub fn clear_pending(&self, session_id: &str) -> Result<(), String> {
+        self.post_json(
+            &format!("/sessions/{session_id}/pending/clear"),
+            serde_json::json!({}),
+        )
+    }
+
+    pub fn steer_pending(&self, session_id: &str, id: &str) -> Result<Vec<PendingDto>, String> {
+        let url = format!("{}/sessions/{session_id}/pending/{id}/steer", self.base);
+        match self.agent.post(&url).send_json(serde_json::json!({})) {
+            Ok(response) => response
+                .into_json::<PendingList>()
+                .map(|list| list.pending)
+                .map_err(|error| format!("解析响应失败：{error}")),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    fn post_json(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.post(&url).send_json(body) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
     }
 
     /// Start a turn with the existing `/turns` endpoint. The engine is

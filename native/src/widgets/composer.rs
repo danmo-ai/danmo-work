@@ -11,6 +11,7 @@ use danmo_ui::widgets::{rich_text, Button, ControlSize, IconButton, ThemeExt};
 pub struct ComposerResult {
     pub response: Response,
     pub submitted: bool,
+    pub queued: bool,
     pub changed: bool,
 }
 
@@ -20,6 +21,7 @@ pub struct Composer<'a> {
     text: &'a mut String,
     placeholder: &'a str,
     submit_label: &'a str,
+    queue_label: Option<&'a str>,
     hint: Option<&'a str>,
     enabled: bool,
     rows: usize,
@@ -32,6 +34,7 @@ impl<'a> Composer<'a> {
             text,
             placeholder: "输入消息，⌘Enter 发送",
             submit_label: "发送",
+            queue_label: None,
             hint: None,
             enabled: true,
             rows: 2,
@@ -53,6 +56,12 @@ impl<'a> Composer<'a> {
         self
     }
 
+    /// Optional secondary action that queues the text instead of sending it.
+    pub fn queue_label(mut self, label: &'a str) -> Self {
+        self.queue_label = Some(label);
+        self
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -67,6 +76,7 @@ impl<'a> Composer<'a> {
         let theme = ui.danmo_theme();
         let palette = theme.palette;
         let mut submitted = false;
+        let mut queued = false;
         let frame = Frame::new()
             .fill(palette.bg_base)
             .stroke(Stroke::new(1.0, palette.border_subtle))
@@ -112,6 +122,16 @@ impl<'a> Composer<'a> {
                     {
                         submitted = true;
                     }
+                    if let Some(label) = self.queue_label {
+                        if Button::new(label)
+                            .size(ControlSize::Small)
+                            .enabled(can_send)
+                            .show(ui)
+                            .clicked()
+                        {
+                            queued = true;
+                        }
+                    }
                     ui.label(rich_text(
                         &theme,
                         TextRole::Caption,
@@ -142,6 +162,7 @@ impl<'a> Composer<'a> {
         ComposerResult {
             response: inner.response,
             submitted,
+            queued,
             changed,
         }
     }

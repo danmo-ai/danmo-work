@@ -11,11 +11,13 @@ fn reads_sessions_turns_and_events() {
     let session = &sessions[0];
     let turns = api.turns(&session.id).expect("list turns");
     let events = api.events(&session.id).expect("poll events");
+    let pending = api.pending(&session.id).expect("list pending");
     println!(
-        "session={} turns={} events={}",
+        "session={} turns={} events={} pending={}",
         session.id,
         turns.len(),
-        events.len()
+        events.len(),
+        pending.len()
     );
 }
 

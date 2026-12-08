@@ -15,19 +15,46 @@ use danmo_ui::prelude::*;
 use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
-use crate::api::{payload_text, Api, EventDto, SessionDto, TurnDto};
+use crate::api::{payload_text, Api, EventDto, PendingDto, SessionDto, TurnDto};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
 
 enum Loaded {
     Sessions(Vec<SessionDto>),
-    Session { id: String, turns: Vec<TurnDto> },
-    Event { id: String, event: EventDto },
-    StreamEnded { id: String },
-    ApprovalDone { id: String },
-    AskDone { id: String, answer: String },
-    ActionFailed { id: String, error: String },
+    Session {
+        id: String,
+        turns: Vec<TurnDto>,
+        pending: Vec<PendingDto>,
+    },
+    Event {
+        id: String,
+        event: EventDto,
+    },
+    Pending {
+        pending: Vec<PendingDto>,
+    },
+    PendingFailed {
+        error: String,
+        restore: Option<String>,
+    },
+    StreamEnded {
+        id: String,
+    },
+    ApprovalDone {
+        id: String,
+    },
+    AskDone {
+        id: String,
+        answer: String,
+    },
+    ActionFailed {
+        id: String,
+        error: String,
+    },
     Sent,
-    SendFailed { text: String, error: String },
+    SendFailed {
+        text: String,
+        error: String,
+    },
     Error(String),
 }
 
@@ -40,6 +67,8 @@ pub struct NativeApp {
     selected: Option<String>,
     turns: Vec<TurnDto>,
     events: Vec<EventDto>,
+    pending: Vec<PendingDto>,
+    pending_busy: HashSet<String>,
     draft: String,
     loading_sessions: bool,
     loading_session: bool,
@@ -74,6 +103,12 @@ enum UiAction {
     },
 }
 
+enum PendingUiAction {
+    Delete { id: String },
+    Steer { id: String },
+    Clear,
+}
+
 impl NativeApp {
     pub fn new(ctx: &Context) -> Self {
         let mut app = Self::new_headless(ctx);
@@ -95,6 +130,8 @@ impl NativeApp {
             selected: None,
             turns: Vec::new(),
             events: Vec::new(),
+            pending: Vec::new(),
+            pending_busy: HashSet::new(),
             draft: String::new(),
             loading_sessions: false,
             loading_session: false,
@@ -163,6 +200,24 @@ impl NativeApp {
             nested: false,
         }];
         app.events = demo_events();
+        app.pending = vec![
+            PendingDto {
+                id: "demo-pending-1".to_owned(),
+                session_id: "demo-1".to_owned(),
+                content: "先把 native 的队列接上".to_owned(),
+                position: 0,
+                status: "queued".to_owned(),
+                ..Default::default()
+            },
+            PendingDto {
+                id: "demo-pending-2".to_owned(),
+                session_id: "demo-1".to_owned(),
+                content: "再补文件 Stage".to_owned(),
+                position: 1,
+                status: "queued".to_owned(),
+                ..Default::default()
+            },
+        ];
         app
     }
 
@@ -189,6 +244,10 @@ impl NativeApp {
 
     pub fn event_count(&self) -> usize {
         self.events.len()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
     }
 
     pub fn draft(&self) -> &str {
@@ -246,6 +305,7 @@ impl NativeApp {
         self.selected = Some(id.clone());
         self.turns.clear();
         self.events.clear();
+        self.pending.clear();
         self.error = None;
         self.last_seq = 0;
         self.stop_stream();
@@ -257,14 +317,113 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.turns(&id) {
-                Ok(turns) => Loaded::Session { id, turns },
-                Err(error) => Loaded::Error(error),
+            let message = match (api.turns(&id), api.pending(&id)) {
+                (Ok(turns), Ok(pending)) => Loaded::Session { id, turns, pending },
+                (Err(error), _) | (_, Err(error)) => Loaded::Error(error),
             };
             let _ = tx.send(message);
             ctx.request_repaint();
         });
         self.start_stream();
+    }
+
+    fn queue_draft(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let text = self.draft.trim().to_owned();
+        if text.is_empty() || self.pending_busy.contains("enqueue") {
+            return;
+        }
+        self.draft.clear();
+        if !self.network {
+            self.pending.push(PendingDto {
+                id: format!("demo-pending-{}", self.pending.len() + 1),
+                session_id: id,
+                content: text,
+                position: self.pending.len() as i64,
+                status: "queued".to_owned(),
+                ..Default::default()
+            });
+            self.toasts.success(&self.ctx, "已加入队列（演示数据）");
+            return;
+        }
+        self.pending_busy.insert("enqueue".to_owned());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api
+                .enqueue_pending(&id, &text)
+                .and_then(|()| api.pending(&id))
+            {
+                Ok(pending) => Loaded::Pending { pending },
+                Err(error) => Loaded::PendingFailed {
+                    error,
+                    restore: Some(text),
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn mutate_pending(&mut self, action: PendingUiAction) {
+        let Some(session_id) = self.selected.clone() else {
+            return;
+        };
+        match &action {
+            PendingUiAction::Delete { id } | PendingUiAction::Steer { id } => {
+                if self.pending_busy.contains(id) {
+                    return;
+                }
+                self.pending_busy.insert(id.clone());
+            }
+            PendingUiAction::Clear => {
+                if self.pending_busy.contains("clear") {
+                    return;
+                }
+                self.pending_busy.insert("clear".to_owned());
+            }
+        }
+        if !self.network {
+            match action {
+                PendingUiAction::Delete { id } => {
+                    self.pending.retain(|item| item.id != id);
+                }
+                PendingUiAction::Steer { id } => {
+                    if let Some(item) = self.pending.iter_mut().find(|item| item.id == id) {
+                        item.status = "steering".to_owned();
+                    }
+                }
+                PendingUiAction::Clear => self.pending.clear(),
+            }
+            self.pending_busy.clear();
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = match action {
+                PendingUiAction::Delete { id } => api
+                    .delete_pending(&session_id, &id)
+                    .and_then(|()| api.pending(&session_id)),
+                PendingUiAction::Steer { id } => api.steer_pending(&session_id, &id),
+                PendingUiAction::Clear => api
+                    .clear_pending(&session_id)
+                    .and_then(|()| api.pending(&session_id)),
+            };
+            let message = match result {
+                Ok(pending) => Loaded::Pending { pending },
+                Err(error) => Loaded::PendingFailed {
+                    error,
+                    restore: None,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
     }
 
     fn perform_action(&mut self, action: UiAction) {
@@ -414,9 +573,10 @@ impl NativeApp {
                         }
                     }
                 }
-                Loaded::Session { id, turns } => {
+                Loaded::Session { id, turns, pending } => {
                     if self.selected.as_deref() == Some(id.as_str()) {
                         self.turns = turns;
+                        self.pending = pending;
                         self.loading_session = false;
                     }
                 }
@@ -444,6 +604,19 @@ impl NativeApp {
                         self.stream_alive = false;
                         self.last_stream_retry = Instant::now();
                     }
+                }
+                Loaded::Pending { pending } => {
+                    self.pending = pending;
+                    self.pending_busy.clear();
+                }
+                Loaded::PendingFailed { error, restore } => {
+                    self.pending_busy.clear();
+                    if let Some(text) = restore {
+                        if self.draft.is_empty() {
+                            self.draft = text;
+                        }
+                    }
+                    self.toasts.danger(&self.ctx, error);
                 }
                 Loaded::ApprovalDone { id } => {
                     self.busy_actions.remove(&id);
@@ -694,6 +867,7 @@ impl NativeApp {
                     });
             });
 
+        let mut pending_action: Option<PendingUiAction> = None;
         if self.inspector_open {
             egui::Panel::right("native-inspector")
                 .exact_size(300.0)
@@ -747,11 +921,75 @@ impl NativeApp {
                                     "列表与事件走 /sessions、/turns、/events；发送复用现有 /turns，引擎未改动。",
                                 );
                             });
+                            inspector_section(ui, "pending", "待发送队列", |ui| {
+                                ui.horizontal(|ui| {
+                                    Badge::new(self.pending.len().to_string()).show(ui);
+                                    if !self.pending.is_empty()
+                                        && Button::danger("清空")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                    {
+                                        pending_action = Some(PendingUiAction::Clear);
+                                    }
+                                });
+                                if self.pending.is_empty() {
+                                    inspector_empty(ui, "队列为空；Composer 可「加入队列」。");
+                                }
+                                for item in &self.pending {
+                                    let busy = self.pending_busy.contains(&item.id);
+                                    egui::Frame::new()
+                                        .fill(theme.palette.surface_inset)
+                                        .corner_radius(egui::CornerRadius::same(
+                                            theme.radius.button,
+                                        ))
+                                        .inner_margin(Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(item.content.as_str())
+                                                    .size(12.0)
+                                                    .color(theme.palette.label_secondary),
+                                            );
+                                            ui.horizontal_wrapped(|ui| {
+                                                Badge::new(item.status.as_str()).show(ui);
+                                                if item.status == "queued"
+                                                    && Button::new("插队")
+                                                        .size(ControlSize::Small)
+                                                        .enabled(!busy)
+                                                        .show(ui)
+                                                        .clicked()
+                                                {
+                                                    pending_action = Some(PendingUiAction::Steer {
+                                                        id: item.id.clone(),
+                                                    });
+                                                }
+                                                if Button::new("删除")
+                                                    .size(ControlSize::Small)
+                                                    .enabled(!busy)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    pending_action = Some(PendingUiAction::Delete {
+                                                        id: item.id.clone(),
+                                                    });
+                                                }
+                                                if busy {
+                                                    Spinner::new().show(ui);
+                                                }
+                                            });
+                                        });
+                                }
+                            });
                         });
                 });
         }
+        if let Some(action) = pending_action {
+            self.mutate_pending(action);
+        }
 
         let mut submitted = false;
+        let mut queued = false;
         egui::Panel::bottom("native-composer")
             .frame(egui::Frame::new().fill(palette.bg_page))
             .show(root, |ui| {
@@ -770,9 +1008,11 @@ impl NativeApp {
                         let result = Composer::new("native-composer-input", &mut self.draft)
                             .placeholder("给 Danmo 发消息，⌘Enter 发送")
                             .hint(hint)
+                            .queue_label("加入队列")
                             .enabled(!self.sending && self.selected.is_some())
                             .show(ui);
                         submitted = result.submitted;
+                        queued = result.queued;
                     });
                     ui.add_space(18.0);
                 });
@@ -780,6 +1020,8 @@ impl NativeApp {
             });
         if submitted {
             self.send();
+        } else if queued {
+            self.queue_draft();
         }
 
         let mut actions = Vec::new();

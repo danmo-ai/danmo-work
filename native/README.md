@@ -13,13 +13,14 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI
 - Approvals: `permission.ask` events render approve-once / approve-session / reject actions (`POST /approvals/:id/decide`)
 - Ask user: `ask_user.pending` renders options, free text and form hints (`POST /asks/:id/resolve`)
+- Pending queue: list / enqueue / steer / delete / clear (`/sessions/:id/pending`); Composer has a queue action
 - Inspector, command palette, theme presets, streaming Markdown rendering
 
 The engine, REST handlers and schema are **untouched**. The native shell only
 consumes the existing public API.
 
-Not migrated yet: pending queue, file stage, plan panel, trajectory, settings
-pages, attachments, rich `ask_user` form widgets.
+Not migrated yet: file stage, plan panel, trajectory, settings pages,
+attachments, rich `ask_user` form widgets.
 
 ## Run
 
