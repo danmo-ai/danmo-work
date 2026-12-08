@@ -353,3 +353,24 @@ fn new_project_dialog_creates_project() {
 
     assert!(harness.query_all_by_label("Native 项目").next().is_some());
 }
+
+#[test]
+fn sidebar_collapses_to_rail() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("收起侧栏").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("搜索会话或项目")
+        .next()
+        .is_none());
+    assert!(harness.query_all_by_label("展开侧栏").next().is_some());
+
+    harness.get_by_label("展开侧栏").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("搜索会话或项目")
+        .next()
+        .is_some());
+}

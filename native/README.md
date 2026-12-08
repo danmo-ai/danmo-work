@@ -11,6 +11,7 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - Context menus: archive/delete sessions, rename/delete projects (delete asks for confirmation)
 - New session: draft composer with agent/model pickers, creates via `POST /sessions` (first message starts turn 1)
 - New project dialog: name + optional directory, creates via `POST /projects`
+- Collapsible left rail (48px strip: new session, expand, search)
 - Turns: `GET /api/v1/sessions/:id/turns`
 - Live events: SSE `GET /api/v1/sessions/:id/events?since_seq=…` (backfill + live)
 - Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI

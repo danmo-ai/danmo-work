@@ -161,6 +161,7 @@ pub struct NativeApp {
     traj_fold_tools: bool,
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
+    rail_collapsed: bool,
     expanded_projects: HashSet<String>,
     expanded_sessions: HashSet<String>,
     selected: Option<String>,
@@ -261,6 +262,7 @@ impl NativeApp {
             traj_fold_tools: false,
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
+            rail_collapsed: false,
             expanded_projects: HashSet::new(),
             expanded_sessions: HashSet::new(),
             selected: None,
@@ -1745,17 +1747,52 @@ impl NativeApp {
 
         let mut new_session_request: Option<Option<String>> = None;
         let mut new_project_request = false;
+        let rail_width = if self.rail_collapsed { 48.0 } else { 260.0 };
         egui::Panel::left("native-sessions")
-            .exact_size(260.0)
+            .exact_size(rail_width)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(palette.bg_base)
-                    .inner_margin(Margin::symmetric(10, 12)),
+                    .inner_margin(Margin::symmetric(
+                        if self.rail_collapsed { 6 } else { 10 },
+                        12,
+                    )),
             )
             .show(root, |ui| {
+                if self.rail_collapsed {
+                    let mut expand = false;
+                    let mut new_session = false;
+                    ui.vertical_centered(|ui| {
+                        if IconButton::new(Icon::Plus, "新建会话").show(ui).clicked() {
+                            new_session = true;
+                        }
+                        ui.add_space(4.0);
+                        if IconButton::new(Icon::Sidebar, "展开侧栏")
+                            .show(ui)
+                            .clicked()
+                        {
+                            expand = true;
+                        }
+                        ui.add_space(4.0);
+                        if IconButton::new(Icon::Search, "展开并搜索")
+                            .show(ui)
+                            .clicked()
+                        {
+                            expand = true;
+                        }
+                    });
+                    if expand {
+                        self.rail_collapsed = false;
+                    }
+                    if new_session {
+                        self.new_session(None);
+                    }
+                    return;
+                }
                 let mut new_session_click = false;
                 let mut new_project_click = false;
+                let mut collapse_rail = false;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("会话")
@@ -1788,6 +1825,13 @@ impl NativeApp {
                         {
                             new_project_click = true;
                         }
+                        if IconButton::new(Icon::Sidebar, "收起侧栏")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            collapse_rail = true;
+                        }
                     });
                 });
                 if new_session_click {
@@ -1795,6 +1839,9 @@ impl NativeApp {
                 }
                 if new_project_click {
                     new_project_request = true;
+                }
+                if collapse_rail {
+                    self.rail_collapsed = true;
                 }
                 ui.add_space(6.0);
                 TextInput::new(&mut self.sidebar_filter)
