@@ -30,6 +30,11 @@ enum FilePreview {
     Binary,
 }
 
+enum DeleteTarget {
+    Project { id: String, name: String },
+    Session { id: String, title: String },
+}
+
 enum ChangesUiAction {
     Refresh,
     Open { path: String, staged: bool },
@@ -77,6 +82,13 @@ enum Loaded {
         content: FileContentDto,
     },
     FilesFailed {
+        error: String,
+    },
+    SidebarChanged {
+        message: String,
+    },
+    SidebarFailed {
+        id: String,
         error: String,
     },
     Changes {
@@ -141,6 +153,12 @@ pub struct NativeApp {
     changes_error: Option<String>,
     diff: Option<GitDiffDto>,
     diff_target: Option<(String, bool)>,
+    rename_target: Option<String>,
+    rename_name: String,
+    rename_open: bool,
+    delete_target: Option<DeleteTarget>,
+    delete_open: bool,
+    sidebar_busy: HashSet<String>,
     draft: String,
     loading_sessions: bool,
     loading_session: bool,
@@ -221,6 +239,12 @@ impl NativeApp {
             changes_error: None,
             diff: None,
             diff_target: None,
+            rename_target: None,
+            rename_name: String::new(),
+            rename_open: false,
+            delete_target: None,
+            delete_open: false,
+            sidebar_busy: HashSet::new(),
             draft: String::new(),
             loading_sessions: false,
             loading_session: false,
@@ -979,6 +1003,15 @@ impl NativeApp {
                     self.files_loading = false;
                     self.files_error = Some(error);
                 }
+                Loaded::SidebarChanged { message } => {
+                    self.sidebar_busy.clear();
+                    self.toasts.success(&self.ctx, message);
+                    self.refresh_sessions();
+                }
+                Loaded::SidebarFailed { id, error } => {
+                    self.sidebar_busy.remove(&id);
+                    self.toasts.danger(&self.ctx, error);
+                }
                 Loaded::Changes {
                     project_id,
                     changes,
@@ -1069,6 +1102,204 @@ impl NativeApp {
             "theme.tokyo" => self.set_preset(ThemePreset::TokyoNight),
             "theme.minimal" => self.set_preset(ThemePreset::MinimalLight),
             _ => {}
+        }
+    }
+
+    fn archive_session(&mut self, id: String) {
+        if self.sidebar_busy.contains(&id) {
+            return;
+        }
+        if !self.network {
+            self.sessions.retain(|session| session.id != id);
+            if self.selected.as_deref() == Some(id.as_str()) {
+                self.selected = None;
+                if let Some(first) = self.sessions.first().map(|session| session.id.clone()) {
+                    self.select_session(first);
+                }
+            }
+            self.toasts.success(&self.ctx, "会话已归档（演示数据）");
+            return;
+        }
+        self.sidebar_busy.insert(id.clone());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.archive_session(&id) {
+                Ok(()) => Loaded::SidebarChanged {
+                    message: "会话已归档".to_owned(),
+                },
+                Err(error) => Loaded::SidebarFailed { id, error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn delete_session(&mut self, id: String) {
+        if self.sidebar_busy.contains(&id) {
+            return;
+        }
+        if !self.network {
+            self.sessions.retain(|session| session.id != id);
+            if self.selected.as_deref() == Some(id.as_str()) {
+                self.selected = None;
+                if let Some(first) = self.sessions.first().map(|session| session.id.clone()) {
+                    self.select_session(first);
+                }
+            }
+            self.toasts.success(&self.ctx, "会话已删除（演示数据）");
+            return;
+        }
+        self.sidebar_busy.insert(id.clone());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.delete_session(&id) {
+                Ok(()) => Loaded::SidebarChanged {
+                    message: "会话已删除".to_owned(),
+                },
+                Err(error) => Loaded::SidebarFailed { id, error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn rename_project(&mut self, id: String, name: String) {
+        if self.sidebar_busy.contains(&id) {
+            return;
+        }
+        if !self.network {
+            if let Some(project) = self.projects.iter_mut().find(|project| project.id == id) {
+                project.name = name;
+            }
+            self.toasts.success(&self.ctx, "项目已重命名（演示数据）");
+            return;
+        }
+        self.sidebar_busy.insert(id.clone());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.rename_project(&id, &name) {
+                Ok(()) => Loaded::SidebarChanged {
+                    message: "项目已重命名".to_owned(),
+                },
+                Err(error) => Loaded::SidebarFailed { id, error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn delete_project(&mut self, id: String) {
+        if self.sidebar_busy.contains(&id) {
+            return;
+        }
+        if !self.network {
+            self.projects.retain(|project| project.id != id);
+            self.sessions
+                .retain(|session| session.project_id.as_deref() != Some(id.as_str()));
+            if self
+                .selected
+                .as_deref()
+                .is_some_and(|selected| !self.sessions.iter().any(|session| session.id == selected))
+            {
+                self.selected = None;
+                if let Some(first) = self.sessions.first().map(|session| session.id.clone()) {
+                    self.select_session(first);
+                }
+            }
+            self.toasts.success(&self.ctx, "项目已删除（演示数据）");
+            return;
+        }
+        self.sidebar_busy.insert(id.clone());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.delete_project(&id) {
+                Ok(()) => Loaded::SidebarChanged {
+                    message: "项目已删除".to_owned(),
+                },
+                Err(error) => Loaded::SidebarFailed { id, error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_sidebar_dialogs(&mut self, ctx: &Context) {
+        if self.rename_open {
+            let mut open = self.rename_open;
+            let mut save = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-rename-project", "重命名项目")
+                .width(360.0)
+                .show(ctx, &mut open, |ui| {
+                    TextInput::new(&mut self.rename_name)
+                        .label("项目名称")
+                        .show(ui);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary("保存")
+                            .enabled(!self.rename_name.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
+                });
+            if save {
+                let name = self.rename_name.trim().to_owned();
+                if let Some(id) = self.rename_target.take() {
+                    self.rename_project(id, name);
+                }
+                self.rename_open = false;
+            } else if cancel || !open {
+                self.rename_open = false;
+                self.rename_target = None;
+            }
+        }
+
+        if self.delete_open {
+            let (title, message) = match &self.delete_target {
+                Some(DeleteTarget::Project { name, .. }) => (
+                    "删除项目",
+                    format!("删除项目「{name}」及其会话？此操作不可恢复。"),
+                ),
+                Some(DeleteTarget::Session { title, .. }) => {
+                    ("删除会话", format!("删除会话「{title}」？此操作不可恢复。"))
+                }
+                None => ("删除", String::new()),
+            };
+            let mut open = self.delete_open;
+            let confirmed = danmo_ui::widgets::confirm(
+                ctx,
+                "native-delete-target",
+                &mut open,
+                title,
+                message.as_str(),
+                "删除",
+                true,
+            );
+            if confirmed {
+                match self.delete_target.take() {
+                    Some(DeleteTarget::Project { id, .. }) => self.delete_project(id),
+                    Some(DeleteTarget::Session { id, .. }) => self.delete_session(id),
+                    None => {}
+                }
+            }
+            self.delete_open = open;
+            if !open {
+                self.delete_target = None;
+            }
         }
     }
 
@@ -1252,6 +1483,10 @@ impl NativeApp {
                             let mut clicked_session = None;
                             let mut toggle_project = None;
                             let mut toggle_more = None;
+                            let mut rename_request: Option<(String, String)> = None;
+                            let mut delete_project_request: Option<(String, String)> = None;
+                            let mut archive_request: Option<String> = None;
+                            let mut delete_session_request: Option<(String, String)> = None;
                             for group in &groups {
                                 let expanded = self.expanded_projects.contains(&group.id);
                                 let (rect, response) = ui.allocate_exact_size(
@@ -1323,6 +1558,21 @@ impl NativeApp {
                                 if response.clicked() {
                                     toggle_project = Some(group.id.clone());
                                 }
+                                let project_id = group.id.clone();
+                                let project_name = group.name.clone();
+                                response.context_menu(|ui| {
+                                    if menu_item(ui, "重命名项目", None, None, true).clicked()
+                                    {
+                                        rename_request =
+                                            Some((project_id.clone(), project_name.clone()));
+                                    }
+                                    if menu_item(ui, "删除项目", Some(Icon::Trash), None, true)
+                                        .clicked()
+                                    {
+                                        delete_project_request =
+                                            Some((project_id.clone(), project_name.clone()));
+                                    }
+                                });
                                 if expanded {
                                     ui.indent(("native-project", group.id.as_str()), |ui| {
                                         let show_all = self.expanded_sessions.contains(&group.id);
@@ -1345,9 +1595,34 @@ impl NativeApp {
                                             if !label.is_empty() {
                                                 row = row.badge(label, tone);
                                             }
-                                            if row.show(ui).clicked() {
+                                            let response = row.show(ui);
+                                            if response.clicked() {
                                                 clicked_session = Some(session.id.clone());
                                             }
+                                            let session_id = session.id.clone();
+                                            let session_title =
+                                                Self::session_title(session).to_owned();
+                                            response.context_menu(|ui| {
+                                                if menu_item(ui, "归档会话", None, None, true)
+                                                    .clicked()
+                                                {
+                                                    archive_request = Some(session_id.clone());
+                                                }
+                                                if menu_item(
+                                                    ui,
+                                                    "删除会话",
+                                                    Some(Icon::Trash),
+                                                    None,
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    delete_session_request = Some((
+                                                        session_id.clone(),
+                                                        session_title.clone(),
+                                                    ));
+                                                }
+                                            });
                                         }
                                         if group.sessions.len() > 4 {
                                             let label = if show_all {
@@ -1389,6 +1664,22 @@ impl NativeApp {
                                 } else {
                                     self.expanded_sessions.insert(id);
                                 }
+                            }
+                            if let Some((id, name)) = rename_request {
+                                self.rename_target = Some(id);
+                                self.rename_name = name;
+                                self.rename_open = true;
+                            }
+                            if let Some((id, name)) = delete_project_request {
+                                self.delete_target = Some(DeleteTarget::Project { id, name });
+                                self.delete_open = true;
+                            }
+                            if let Some(id) = archive_request {
+                                self.archive_session(id);
+                            }
+                            if let Some((id, title)) = delete_session_request {
+                                self.delete_target = Some(DeleteTarget::Session { id, title });
+                                self.delete_open = true;
                             }
                             if let Some(id) = clicked_session {
                                 self.select_session(id);
@@ -1630,6 +1921,7 @@ impl NativeApp {
             self.perform_action(action);
         }
 
+        self.show_sidebar_dialogs(&ctx);
         self.toasts.show(&ctx);
     }
 

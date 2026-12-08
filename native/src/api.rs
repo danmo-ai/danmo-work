@@ -340,6 +340,52 @@ impl Api {
         self.get(&format!("/projects/{project_id}/files{suffix}"))
     }
 
+    pub fn archive_session(&self, session_id: &str) -> Result<(), String> {
+        self.patch_json(
+            &format!("/sessions/{session_id}"),
+            serde_json::json!({ "status": "archived" }),
+        )
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/sessions/{session_id}"))
+    }
+
+    pub fn rename_project(&self, project_id: &str, name: &str) -> Result<(), String> {
+        self.patch_json(
+            &format!("/projects/{project_id}"),
+            serde_json::json!({ "name": name }),
+        )
+    }
+
+    pub fn delete_project(&self, project_id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/projects/{project_id}"))
+    }
+
+    fn patch_json(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.patch(&url).send_json(body) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    fn delete_url(&self, path: &str) -> Result<(), String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.delete(&url).call() {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
     pub fn git_changes(&self, project_id: &str) -> Result<GitChangesDto, String> {
         self.get(&format!("/projects/{project_id}/git-changes"))
     }

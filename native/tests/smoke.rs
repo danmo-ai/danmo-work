@@ -222,3 +222,37 @@ fn changes_tab_lists_and_shows_diff() {
         .next()
         .is_some());
 }
+
+#[test]
+fn session_context_menu_archives() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("浏览器回归").click_secondary();
+    harness.run_steps(3);
+    harness.get_by_label("归档会话").click();
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("浏览器回归").next().is_none());
+}
+
+#[test]
+fn project_context_menu_deletes_after_confirm() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("Danmo Novel").click_secondary();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "删除项目")
+        .click();
+    harness.run_steps(3);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "删除")
+        .last()
+        .expect("confirm delete")
+        .click();
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("Danmo Novel").next().is_none());
+}
