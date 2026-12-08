@@ -3,14 +3,16 @@
 //! Read-only first slice: it consumes the existing `/api/v1` endpoints, keeps
 //! the UI responsive with worker threads, and never mutates product state.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use danmo_ui::egui::{self, Align, Context, Layout, Margin, RichText, ScrollArea};
+use danmo_ui::egui::{self, Align, Context, Layout, Margin, RichText, ScrollArea, Stroke};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
+use danmo_ui::widgets::Spinner;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{payload_text, Api, EventDto, SessionDto, TurnDto};
@@ -21,6 +23,9 @@ enum Loaded {
     Session { id: String, turns: Vec<TurnDto> },
     Event { id: String, event: EventDto },
     StreamEnded { id: String },
+    ApprovalDone { id: String },
+    AskDone { id: String, answer: String },
+    ActionFailed { id: String, error: String },
     Sent,
     SendFailed { text: String, error: String },
     Error(String),
@@ -51,6 +56,22 @@ pub struct NativeApp {
     cancel: Option<Arc<AtomicBool>>,
     last_seq: i64,
     sending: bool,
+    decided_approvals: HashSet<String>,
+    answered_asks: HashSet<String>,
+    answers: HashMap<String, String>,
+    busy_actions: HashSet<String>,
+}
+
+enum UiAction {
+    Approval {
+        id: String,
+        approved: bool,
+        scope: String,
+    },
+    Ask {
+        id: String,
+        answer: String,
+    },
 }
 
 impl NativeApp {
@@ -90,6 +111,10 @@ impl NativeApp {
             cancel: None,
             last_seq: 0,
             sending: false,
+            decided_approvals: HashSet::new(),
+            answered_asks: HashSet::new(),
+            answers: HashMap::new(),
+            busy_actions: HashSet::new(),
         };
         app.build_commands();
         app
@@ -170,6 +195,14 @@ impl NativeApp {
         &self.draft
     }
 
+    pub fn approval_decided(&self, id: &str) -> bool {
+        self.decided_approvals.contains(id)
+    }
+
+    pub fn ask_answered(&self, id: &str) -> bool {
+        self.answered_asks.contains(id)
+    }
+
     fn current(&self) -> Option<&SessionDto> {
         let id = self.selected.as_deref()?;
         self.sessions.iter().find(|session| session.id == id)
@@ -232,6 +265,60 @@ impl NativeApp {
             ctx.request_repaint();
         });
         self.start_stream();
+    }
+
+    fn perform_action(&mut self, action: UiAction) {
+        match action {
+            UiAction::Approval {
+                id,
+                approved,
+                scope,
+            } => {
+                if self.busy_actions.contains(&id) {
+                    return;
+                }
+                if !self.network {
+                    self.decided_approvals.insert(id);
+                    self.toasts.success(&self.ctx, "审批已提交（演示数据）");
+                    return;
+                }
+                self.busy_actions.insert(id.clone());
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message = match api.decide_approval(&id, approved, &scope) {
+                        Ok(()) => Loaded::ApprovalDone { id },
+                        Err(error) => Loaded::ActionFailed { id, error },
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            }
+            UiAction::Ask { id, answer } => {
+                if self.busy_actions.contains(&id) {
+                    return;
+                }
+                if !self.network {
+                    self.answered_asks.insert(id.clone());
+                    self.answers.insert(id, answer);
+                    self.toasts.success(&self.ctx, "回答已提交（演示数据）");
+                    return;
+                }
+                self.busy_actions.insert(id.clone());
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message = match api.resolve_ask(&id, &answer) {
+                        Ok(()) => Loaded::AskDone { id, answer },
+                        Err(error) => Loaded::ActionFailed { id, error },
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            }
+        }
     }
 
     fn stop_stream(&mut self) {
@@ -334,6 +421,15 @@ impl NativeApp {
                     }
                 }
                 Loaded::Event { id, event } => {
+                    if event.kind == "permission.decided" {
+                        if let Some(approval_id) = event
+                            .payload
+                            .get("approvalId")
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            self.decided_approvals.insert(approval_id.to_owned());
+                        }
+                    }
                     if self.selected.as_deref() == Some(id.as_str()) && event.seq > self.last_seq {
                         self.last_seq = event.seq;
                         self.events.push(event);
@@ -348,6 +444,21 @@ impl NativeApp {
                         self.stream_alive = false;
                         self.last_stream_retry = Instant::now();
                     }
+                }
+                Loaded::ApprovalDone { id } => {
+                    self.busy_actions.remove(&id);
+                    self.decided_approvals.insert(id);
+                    self.toasts.success(&self.ctx, "审批已提交");
+                }
+                Loaded::AskDone { id, answer } => {
+                    self.busy_actions.remove(&id);
+                    self.answered_asks.insert(id.clone());
+                    self.answers.insert(id, answer);
+                    self.toasts.success(&self.ctx, "回答已提交");
+                }
+                Loaded::ActionFailed { id, error } => {
+                    self.busy_actions.remove(&id);
+                    self.toasts.danger(&self.ctx, error);
                 }
                 Loaded::Sent => {
                     self.sending = false;
@@ -671,6 +782,7 @@ impl NativeApp {
             self.send();
         }
 
+        let mut actions = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.bg_page))
             .show(root, |ui| {
@@ -688,12 +800,15 @@ impl NativeApp {
                                     Notice::danger("后端请求失败").body(error).show(ui);
                                     ui.add_space(10.0);
                                 }
-                                self.timeline(ui, &theme);
+                                self.timeline(ui, &theme, &mut actions);
                                 ui.add_space(32.0);
                             });
                         });
                     });
             });
+        for action in actions {
+            self.perform_action(action);
+        }
 
         self.toasts.show(&ctx);
     }
@@ -728,7 +843,7 @@ impl NativeApp {
         ui.add_space(14.0);
     }
 
-    fn timeline(&self, ui: &mut egui::Ui, theme: &Theme) {
+    fn timeline(&self, ui: &mut egui::Ui, theme: &Theme, actions: &mut Vec<UiAction>) {
         if self.loading_session && self.events.is_empty() {
             for _ in 0..4 {
                 Skeleton::new(ui.available_width() * 0.7, 14.0).show(ui);
@@ -769,11 +884,17 @@ impl NativeApp {
         }
 
         for event in &self.events {
-            self.render_event(ui, theme, event);
+            self.render_event(ui, theme, event, actions);
         }
     }
 
-    fn render_event(&self, ui: &mut egui::Ui, theme: &Theme, event: &EventDto) {
+    fn render_event(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        event: &EventDto,
+        actions: &mut Vec<UiAction>,
+    ) {
         let kind = event.kind.as_str();
         let text = payload_text(&event.payload).unwrap_or_default();
         match kind {
@@ -835,14 +956,12 @@ impl NativeApp {
                     .show(ui);
                 ui.add_space(10.0);
             }
-            "permission.ask" | "ask_user.pending" => {
-                Notice::warning(kind)
-                    .body(if text.is_empty() {
-                        "等待审批"
-                    } else {
-                        text.as_str()
-                    })
-                    .show(ui);
+            "permission.ask" => {
+                self.approval_card(ui, theme, event, actions);
+                ui.add_space(10.0);
+            }
+            "ask_user.pending" => {
+                self.ask_card(ui, theme, event, actions);
                 ui.add_space(10.0);
             }
             "agent.thinking" | "context.compacted" | "report" | "capability.activated" => {
@@ -869,12 +988,291 @@ impl NativeApp {
             }
         }
     }
+
+    fn approval_card(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        event: &EventDto,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let id = payload_str(event, "approvalId");
+        if id.is_empty() {
+            Notice::warning("审批请求缺少 id").show(ui);
+            return;
+        }
+        let tool = payload_str(event, "tool");
+        let description = payload_str(event, "description");
+        let reason = payload_str(event, "reason");
+        let domain = payload_str(event, "domain");
+        let scopes = payload_strings(event, "scopeOptions");
+        if self.decided_approvals.contains(&id) {
+            Notice::success("审批已处理")
+                .body(if description.is_empty() {
+                    tool.as_str()
+                } else {
+                    description.as_str()
+                })
+                .show(ui);
+            return;
+        }
+        let busy = self.busy_actions.contains(&id);
+        egui::Frame::new()
+            .fill(theme.palette.warning_surface)
+            .stroke(Stroke::new(1.0, theme.palette.warning_border))
+            .corner_radius(egui::CornerRadius::same(theme.radius.control))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("需要审批")
+                            .size(13.0)
+                            .strong()
+                            .color(theme.palette.warning),
+                    );
+                    if !tool.is_empty() {
+                        Badge::new(tool.as_str()).tone(Tone::Warning).show(ui);
+                    }
+                    if !domain.is_empty() {
+                        Badge::new(domain.as_str()).show(ui);
+                    }
+                });
+                if !description.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(description.as_str())
+                            .size(12.0)
+                            .color(theme.palette.label_secondary),
+                    );
+                }
+                if !reason.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(reason.as_str())
+                            .size(11.0)
+                            .color(theme.palette.label_tertiary),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let allow_once =
+                        scopes.is_empty() || scopes.iter().any(|scope| scope == "once");
+                    if allow_once
+                        && Button::primary("允许一次")
+                            .icon(Icon::Check)
+                            .size(ControlSize::Small)
+                            .enabled(!busy)
+                            .show(ui)
+                            .clicked()
+                    {
+                        actions.push(UiAction::Approval {
+                            id: id.clone(),
+                            approved: true,
+                            scope: "once".to_owned(),
+                        });
+                    }
+                    if scopes.iter().any(|scope| scope == "session")
+                        && Button::new("本会话允许")
+                            .size(ControlSize::Small)
+                            .enabled(!busy)
+                            .show(ui)
+                            .clicked()
+                    {
+                        actions.push(UiAction::Approval {
+                            id: id.clone(),
+                            approved: true,
+                            scope: "session".to_owned(),
+                        });
+                    }
+                    if Button::danger("拒绝")
+                        .size(ControlSize::Small)
+                        .enabled(!busy)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(UiAction::Approval {
+                            id: id.clone(),
+                            approved: false,
+                            scope: "once".to_owned(),
+                        });
+                    }
+                    if busy {
+                        Spinner::new().show(ui);
+                    }
+                });
+            });
+    }
+
+    fn ask_card(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        event: &EventDto,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let mut id = payload_str(event, "askId");
+        if id.is_empty() {
+            id = payload_str(event, "callId");
+        }
+        if id.is_empty() {
+            id = format!("ask-{}", event.seq);
+        }
+        let question = {
+            let value = payload_str(event, "question");
+            if value.is_empty() {
+                payload_text(&event.payload).unwrap_or_else(|| "需要确认".to_owned())
+            } else {
+                value
+            }
+        };
+        let options = payload_strings(event, "options");
+        let default_option = payload_str(event, "defaultOption");
+        let labels = payload_form_labels(event);
+        if self.answered_asks.contains(&id) {
+            let answer = self.answers.get(&id).cloned().unwrap_or_default();
+            Notice::success("已回答")
+                .body(if answer.is_empty() {
+                    question.as_str()
+                } else {
+                    answer.as_str()
+                })
+                .show(ui);
+            return;
+        }
+        let busy = self.busy_actions.contains(&id);
+        let draft_id = ui.make_persistent_id(("native-ask", id.as_str()));
+        egui::Frame::new()
+            .fill(theme.palette.accent_surface)
+            .stroke(Stroke::new(1.0, theme.palette.accent_border))
+            .corner_radius(egui::CornerRadius::same(theme.radius.control))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(question.as_str())
+                        .size(13.0)
+                        .color(theme.palette.label_primary),
+                );
+                if !labels.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "表单：{}；按 `字段: 值` 逐行回答",
+                            labels.join(" / ")
+                        ))
+                        .size(11.0)
+                        .color(theme.palette.label_tertiary),
+                    );
+                }
+                if !options.is_empty() {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for option in &options {
+                            let button = if *option == default_option {
+                                Button::primary(option.as_str())
+                            } else {
+                                Button::new(option.as_str())
+                            };
+                            if button
+                                .size(ControlSize::Small)
+                                .enabled(!busy)
+                                .show(ui)
+                                .clicked()
+                            {
+                                actions.push(UiAction::Ask {
+                                    id: id.clone(),
+                                    answer: option.clone(),
+                                });
+                            }
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                let mut draft = ui
+                    .data(|data| data.get_temp::<String>(draft_id))
+                    .unwrap_or_default();
+                ui.horizontal(|ui| {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut draft)
+                            .id(draft_id)
+                            .desired_width(300.0)
+                            .hint_text("输入回答")
+                            .text_color(theme.palette.label_primary),
+                    );
+                    if !busy
+                        && Button::primary("发送回答")
+                            .size(ControlSize::Small)
+                            .enabled(!draft.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                    {
+                        actions.push(UiAction::Ask {
+                            id: id.clone(),
+                            answer: draft.trim().to_owned(),
+                        });
+                    }
+                    if edit.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        && !draft.trim().is_empty()
+                    {
+                        actions.push(UiAction::Ask {
+                            id: id.clone(),
+                            answer: draft.trim().to_owned(),
+                        });
+                    }
+                    if busy {
+                        Spinner::new().show(ui);
+                    }
+                });
+                ui.data_mut(|data| data.insert_temp(draft_id, draft));
+            });
+    }
 }
 
 impl eframe::App for NativeApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show_ui(root);
     }
+}
+
+fn payload_str(event: &EventDto, key: &str) -> String {
+    event
+        .payload
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn payload_strings(event: &EventDto, key: &str) -> Vec<String> {
+    event
+        .payload
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn payload_form_labels(event: &EventDto) -> Vec<String> {
+    event
+        .payload
+        .get("formFields")
+        .and_then(serde_json::Value::as_array)
+        .map(|fields| {
+            fields
+                .iter()
+                .filter_map(|field| field.get("label").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn demo_events() -> Vec<EventDto> {
@@ -924,6 +1322,31 @@ fn demo_events() -> Vec<EventDto> {
                 "text": "需要我现在开始第一步吗？"
             }),
             created_at: Some("2026-12-08T12:04:30Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 6,
+            kind: "permission.ask".to_owned(),
+            payload: serde_json::json!({
+                "approvalId": "demo-approval-1",
+                "tool": "shell",
+                "description": "执行 cargo test --workspace",
+                "reason": "会运行本地命令并写入 target/",
+                "scopeOptions": ["once", "session"]
+            }),
+            created_at: Some("2026-12-08T12:04:40Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 7,
+            kind: "ask_user.pending".to_owned(),
+            payload: serde_json::json!({
+                "askId": "demo-ask-1",
+                "question": "要现在开始第一步吗？",
+                "options": ["开始", "稍后"],
+                "defaultOption": "开始"
+            }),
+            created_at: Some("2026-12-08T12:04:50Z".to_owned()),
             ..Default::default()
         },
     ]

@@ -72,3 +72,21 @@ fn composer_sends_in_demo() {
     assert_eq!(app.draft(), "");
     assert_eq!(app.event_count(), before + 1);
 }
+
+#[test]
+fn approval_and_ask_actions_work() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("允许一次").click();
+    harness.run_steps(3);
+    assert!(app
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .approval_decided("demo-approval-1"));
+
+    harness.get_by_label("开始").click();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().ask_answered("demo-ask-1"));
+}

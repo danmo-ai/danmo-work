@@ -132,6 +132,39 @@ impl Api {
         }
     }
 
+    /// Approve or reject a permission request.
+    pub fn decide_approval(
+        &self,
+        approval_id: &str,
+        approved: bool,
+        scope: &str,
+    ) -> Result<(), String> {
+        let url = format!("{}/approvals/{approval_id}/decide", self.base);
+        let body = serde_json::json!({ "approved": approved, "scope": scope });
+        match self.agent.post(&url).send_json(body) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    /// Resolve an `ask_user` request with a free-text answer.
+    pub fn resolve_ask(&self, ask_id: &str, answer: &str) -> Result<(), String> {
+        let url = format!("{}/asks/{ask_id}/resolve", self.base);
+        let body = serde_json::json!({ "answer": answer });
+        match self.agent.post(&url).send_json(body) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
     /// Subscribe to the session SSE stream. Blocks; call from a worker thread
     /// and flip `cancel` to stop.
     pub fn stream_events(
