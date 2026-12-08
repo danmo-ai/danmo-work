@@ -158,10 +158,11 @@ Open the app, add an LLM API key in the UI (or `~/.danmo-work/config.yaml`), and
 
 ### From source
 
-Needs sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui). Then:
+Needs sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI; the optional native preview also needs sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui). Then:
 
 ```bash
-make dev-web   # backend :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-web      # backend :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-native   # backend :7801 + native Rust UI (read-only preview)
 ```
 
 ---
@@ -172,6 +173,7 @@ make dev-web   # backend :7801 + Vite :5801 → http://localhost:5801/app/
 
 ```bash
 make dev-web          # backend :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-native       # backend :7801 + native Rust UI (read-only preview)
 make stop             # stop all DQ_DEV processes
 mkdir -p ~/.danmo-work && cp config.example.yaml ~/.danmo-work/config.yaml
 ```

@@ -1,0 +1,26 @@
+//! Manual visual preview of the native shell.
+
+use danmo_work_native::NativeApp;
+use egui_kittest::Harness;
+
+#[test]
+#[ignore = "renders a PNG for manual visual review"]
+fn preview_native() {
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    let image = harness.render().expect("render native shell");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/run/preview-native.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}

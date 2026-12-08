@@ -1,0 +1,25 @@
+//! danmo-work native desktop shell.
+//!
+//! This crate is product UI: it composes shared components from `danmo-ui` and
+//! consumes the existing `/api/v1` control plane. It never changes the engine.
+
+pub mod api;
+pub mod app;
+
+pub use app::NativeApp;
+
+/// Run the native desktop shell.
+pub fn run() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 860.0])
+            .with_min_inner_size([980.0, 640.0])
+            .with_title("Danmo Work · Native"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Danmo Work · Native",
+        options,
+        Box::new(|cc| Ok(Box::new(NativeApp::new(&cc.egui_ctx)))),
+    )
+}

@@ -10,7 +10,7 @@ LDFLAGS := -w -s -X 'danmo-work/server/api/v1.Version=$(RELEASE_VERSION)'
 
 export DQ_APP_NAME := $(APP_NAME)
 
-.PHONY: help backend dev-web dev-desktop dev-cli dev-tui stop \
+.PHONY: help backend dev-web dev-desktop dev-native dev-cli dev-tui stop \
 	frontend-install frontend-dev frontend-build frontend-typecheck test-frontend \
 	check-layers test test-integration \
 	build-go build-server build-cli build-tui build-sidecar build build-all clean \
@@ -37,6 +37,7 @@ help:
 	@echo "  backend       Start backend only (:7801) — for Go debugger"
 	@echo "  dev-web       Backend + Vite (browser :5801)"
 	@echo "  dev-desktop   Backend + Tauri webview (set SKIP_BACKEND=1 to use external backend)"
+	@echo "  dev-native    Backend + native Rust UI (danmo-ui, read-only preview)"
 	@echo "  dev-cli       Run CLI directly (no server needed)"
 	@echo "  dev-tui       Run TUI directly (no server needed)"
 	@echo "  stop          Stop all dev processes"
@@ -61,6 +62,11 @@ dev-web:
 dev-desktop:
 	@chmod +x scripts/*.sh
 	@./scripts/start_desktop.sh
+
+# Native Rust UI (read-only preview, depends on sibling danmo-ui)
+dev-native:
+	@chmod +x scripts/*.sh
+	@./scripts/start_native.sh
 
 # CLI (no server needed)
 dev-cli:
