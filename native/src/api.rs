@@ -47,6 +47,34 @@ pub struct AgentDto {
     pub mode: String,
 }
 
+/// LLM provider config from `GET /llm/configs`. API keys are deliberately
+/// not deserialized: the native shell never shows secrets.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMConfigDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub default_protocol_dialect: String,
+    #[serde(default)]
+    pub models: Vec<LLMConfigModelDto>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMConfigModelDto {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 /// Model summary from `GET /llm/models`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,6 +304,10 @@ impl Api {
 
     pub fn agents(&self) -> Result<Vec<AgentDto>, String> {
         self.get("/agents")
+    }
+
+    pub fn llm_configs(&self) -> Result<Vec<LLMConfigDto>, String> {
+        self.get("/llm/configs")
     }
 
     pub fn models(&self) -> Result<Vec<ModelDto>, String> {

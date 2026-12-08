@@ -148,3 +148,21 @@ fn builds_trajectory_from_live_events() {
     );
     assert!(!groups.is_empty());
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_llm_configs_without_keys() {
+    let api = Api::from_env();
+    let configs = api.llm_configs().expect("llm configs");
+    assert!(!configs.is_empty(), "configs should not be empty");
+    for config in &configs {
+        assert!(!config.id.is_empty());
+        assert!(!config.name.is_empty());
+    }
+    println!(
+        "configs={} first={} models={}",
+        configs.len(),
+        configs[0].name,
+        configs[0].models.len()
+    );
+}

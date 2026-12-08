@@ -374,3 +374,31 @@ fn sidebar_collapses_to_rail() {
         .next()
         .is_some());
 }
+
+#[test]
+fn settings_page_lists_models_and_agents() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("模型服务").next().is_some());
+    assert!(harness.query_all_by_label("Anthropic").next().is_some());
+    assert!(harness.query_all_by_label("DeepSeek").next().is_some());
+
+    harness.get_by_label("Agents").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Team Lead").next().is_some());
+    assert!(harness.query_all_by_label("Reviewer").next().is_some());
+
+    harness.get_by_label("通用").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("版本").next().is_some());
+
+    harness.get_by_label("返回会话").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("搜索会话或项目")
+        .next()
+        .is_some());
+}

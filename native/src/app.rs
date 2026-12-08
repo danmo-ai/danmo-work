@@ -18,7 +18,7 @@ use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, EventDto, FileContentDto, FileNodeDto, GitChangesDto,
-    GitDiffDto, ModelDto, PendingDto, ProjectDto, SessionDto, TurnDto,
+    GitDiffDto, LLMConfigDto, ModelDto, PendingDto, ProjectDto, SessionDto, TurnDto,
 };
 use crate::plan::{self, PlanDoc};
 use crate::trajectory::{self, RowKind, RowState};
@@ -116,6 +116,12 @@ enum Loaded {
     ProjectFailed {
         error: String,
     },
+    Settings {
+        configs: Vec<LLMConfigDto>,
+    },
+    SettingsFailed {
+        error: String,
+    },
     CreateFailed {
         text: String,
         error: String,
@@ -162,6 +168,11 @@ pub struct NativeApp {
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
     rail_collapsed: bool,
+    settings_open: bool,
+    settings_tab: usize,
+    settings_loading: bool,
+    settings_error: Option<String>,
+    llm_configs: Vec<LLMConfigDto>,
     expanded_projects: HashSet<String>,
     expanded_sessions: HashSet<String>,
     selected: Option<String>,
@@ -263,6 +274,11 @@ impl NativeApp {
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
             rail_collapsed: false,
+            settings_open: false,
+            settings_tab: 0,
+            settings_loading: false,
+            settings_error: None,
+            llm_configs: Vec::new(),
             expanded_projects: HashSet::new(),
             expanded_sessions: HashSet::new(),
             selected: None,
@@ -1175,6 +1191,15 @@ impl NativeApp {
                         .success(&self.ctx, format!("已创建项目「{}」", project.name));
                     self.refresh_sessions();
                 }
+                Loaded::Settings { configs } => {
+                    self.settings_loading = false;
+                    self.llm_configs = configs;
+                    self.settings_error = None;
+                }
+                Loaded::SettingsFailed { error } => {
+                    self.settings_loading = false;
+                    self.settings_error = Some(error);
+                }
                 Loaded::ProjectFailed { error } => {
                     self.project_busy = false;
                     self.toasts.danger(&self.ctx, error);
@@ -1477,6 +1502,30 @@ impl NativeApp {
         });
     }
 
+    fn load_settings(&mut self) {
+        if self.settings_loading {
+            return;
+        }
+        self.settings_error = None;
+        if !self.network {
+            self.llm_configs = demo_llm_configs();
+            self.settings_loading = false;
+            return;
+        }
+        self.settings_loading = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.llm_configs() {
+                Ok(configs) => Loaded::Settings { configs },
+                Err(error) => Loaded::SettingsFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
     fn create_project(&mut self) {
         let name = self.project_name.trim().to_owned();
         if name.is_empty() || self.project_busy {
@@ -1665,11 +1714,14 @@ impl NativeApp {
             .show(root, |ui| {
                 let mut refresh = false;
                 let mut toggle_inspector = false;
+                let mut toggle_settings = false;
                 let mut open_palette = false;
                 let mut next_preset = None;
                 let preset = self.preset;
                 let inspector_open = self.inspector_open;
-                let title = if self.compose_open {
+                let title = if self.settings_open {
+                    "设置"
+                } else if self.compose_open {
                     "新会话"
                 } else {
                     self.current()
@@ -1705,6 +1757,13 @@ impl NativeApp {
                         } else {
                             "打开检查器"
                         };
+                        if IconButton::new(Icon::Sliders, "设置")
+                            .selected(self.settings_open)
+                            .show(ui)
+                            .clicked()
+                        {
+                            toggle_settings = true;
+                        }
                         if IconButton::new(Icon::PanelRight, inspector_label)
                             .selected(inspector_open)
                             .show(ui)
@@ -1737,6 +1796,12 @@ impl NativeApp {
                 if toggle_inspector {
                     self.inspector_open = !self.inspector_open;
                 }
+                if toggle_settings {
+                    self.settings_open = !self.settings_open;
+                    if self.settings_open && self.llm_configs.is_empty() {
+                        self.load_settings();
+                    }
+                }
                 if open_palette {
                     self.palette.open();
                 }
@@ -1748,367 +1813,373 @@ impl NativeApp {
         let mut new_session_request: Option<Option<String>> = None;
         let mut new_project_request = false;
         let rail_width = if self.rail_collapsed { 48.0 } else { 260.0 };
-        egui::Panel::left("native-sessions")
-            .exact_size(rail_width)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.bg_base)
-                    .inner_margin(Margin::symmetric(
-                        if self.rail_collapsed { 6 } else { 10 },
-                        12,
-                    )),
-            )
-            .show(root, |ui| {
-                if self.rail_collapsed {
-                    let mut expand = false;
-                    let mut new_session = false;
-                    ui.vertical_centered(|ui| {
-                        if IconButton::new(Icon::Plus, "新建会话").show(ui).clicked() {
-                            new_session = true;
-                        }
-                        ui.add_space(4.0);
-                        if IconButton::new(Icon::Sidebar, "展开侧栏")
-                            .show(ui)
-                            .clicked()
-                        {
-                            expand = true;
-                        }
-                        ui.add_space(4.0);
-                        if IconButton::new(Icon::Search, "展开并搜索")
-                            .show(ui)
-                            .clicked()
-                        {
-                            expand = true;
-                        }
-                    });
-                    if expand {
-                        self.rail_collapsed = false;
-                    }
-                    if new_session {
-                        self.new_session(None);
-                    }
-                    return;
-                }
-                let mut new_session_click = false;
-                let mut new_project_click = false;
-                let mut collapse_rail = false;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("会话")
-                            .size(12.0)
-                            .color(palette.label_tertiary),
-                    );
-                    Badge::new(self.sessions.len().to_string())
-                        .bordered(false)
-                        .show(ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (label, tone) = if !self.network {
-                            ("演示", Tone::Neutral)
-                        } else if self.stream_alive {
-                            ("实时", Tone::Success)
-                        } else {
-                            ("离线", Tone::Warning)
-                        };
-                        Badge::new(label).tone(tone).bordered(false).show(ui);
-                        if IconButton::new(Icon::Plus, "新建会话")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            new_session_click = true;
-                        }
-                        if IconButton::new(Icon::Folder, "新建项目")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            new_project_click = true;
-                        }
-                        if IconButton::new(Icon::Sidebar, "收起侧栏")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            collapse_rail = true;
-                        }
-                    });
-                });
-                if new_session_click {
-                    new_session_request = Some(None);
-                }
-                if new_project_click {
-                    new_project_request = true;
-                }
-                if collapse_rail {
-                    self.rail_collapsed = true;
-                }
-                ui.add_space(6.0);
-                TextInput::new(&mut self.sidebar_filter)
-                    .hint("搜索会话或项目")
-                    .icon(Icon::Search)
-                    .accessible_name("搜索会话或项目")
-                    .show(ui);
-                ui.add_space(6.0);
-
-                ScrollArea::vertical()
-                    .id_salt("native-session-list")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if self.loading_sessions && self.sessions.is_empty() {
-                            for _ in 0..5 {
-                                Skeleton::text().show(ui);
-                                ui.add_space(8.0);
-                            }
-                        } else if self.sessions.is_empty() {
-                            Notice::warning("还没有会话")
-                                .body("启动后端后点击刷新，或先在 Web UI 创建会话。")
-                                .show(ui);
-                            if Button::primary("刷新").show(ui).clicked() {
-                                self.refresh_sessions();
-                            }
-                        } else {
-                            let filter = self.sidebar_filter.trim().to_lowercase();
-                            let mut groups = session_groups(&self.sessions, &self.projects);
-                            if !filter.is_empty() {
-                                groups.retain_mut(|group| {
-                                    if group.name.to_lowercase().contains(&filter) {
-                                        return true;
-                                    }
-                                    group.sessions.retain(|session| {
-                                        let title = Self::session_title(session).to_lowercase();
-                                        title.contains(&filter)
-                                            || session.content.to_lowercase().contains(&filter)
-                                    });
-                                    !group.sessions.is_empty()
-                                });
-                            }
-                            let mut clicked_session = None;
-                            let mut toggle_project = None;
-                            let mut toggle_more = None;
-                            let mut rename_request: Option<(String, String)> = None;
-                            let mut delete_project_request: Option<(String, String)> = None;
-                            let mut archive_request: Option<String> = None;
-                            let mut delete_session_request: Option<(String, String)> = None;
-                            for group in &groups {
-                                let expanded = self.expanded_projects.contains(&group.id);
-                                let (rect, response) = ui.allocate_exact_size(
-                                    egui::Vec2::new(ui.available_width(), 26.0),
-                                    egui::Sense::click(),
-                                );
-                                if response.hovered() {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        egui::CornerRadius::same(theme.radius.button),
-                                        palette.surface_inset_hover,
-                                    );
-                                }
-                                Icon::Folder.paint(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(
-                                        egui::Pos2::new(rect.left() + 12.0, rect.center().y),
-                                        egui::Vec2::splat(13.0),
-                                    ),
-                                    palette.label_tertiary,
-                                );
-                                let name = ui.painter().layout_no_wrap(
-                                    group.name.clone(),
-                                    theme.font_id(TextRole::Nav),
-                                    palette.label_secondary,
-                                );
-                                ui.painter().galley(
-                                    egui::Pos2::new(
-                                        rect.left() + 24.0,
-                                        rect.center().y - name.size().y / 2.0,
-                                    ),
-                                    name,
-                                    palette.label_secondary,
-                                );
-                                let count = ui.painter().layout_no_wrap(
-                                    group.sessions.len().to_string(),
-                                    theme.font_id(TextRole::Caption),
-                                    palette.label_quaternary,
-                                );
-                                let icon = if expanded {
-                                    Icon::ChevronDown
-                                } else {
-                                    Icon::ChevronRight
-                                };
-                                icon.paint(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(
-                                        egui::Pos2::new(rect.right() - 8.0, rect.center().y),
-                                        egui::Vec2::splat(12.0),
-                                    ),
-                                    palette.label_quaternary,
-                                );
-                                ui.painter().galley(
-                                    egui::Pos2::new(
-                                        rect.right() - 20.0 - count.size().x,
-                                        rect.center().y - count.size().y / 2.0,
-                                    ),
-                                    count,
-                                    palette.label_quaternary,
-                                );
-                                response.widget_info(|| {
-                                    egui::WidgetInfo::selected(
-                                        egui::Role::Button,
-                                        true,
-                                        expanded,
-                                        group.name.clone(),
-                                    )
-                                });
-                                if response.clicked() {
-                                    toggle_project = Some(group.id.clone());
-                                }
-                                let project_id = group.id.clone();
-                                let project_name = group.name.clone();
-                                response.context_menu(|ui| {
-                                    if menu_item(ui, "新建会话", Some(Icon::Plus), None, true)
-                                        .clicked()
-                                    {
-                                        new_session_request = Some(if group.id == "__none__" {
-                                            None
-                                        } else {
-                                            Some(group.id.clone())
-                                        });
-                                    }
-                                    if menu_item(ui, "重命名项目", None, None, true).clicked()
-                                    {
-                                        rename_request =
-                                            Some((project_id.clone(), project_name.clone()));
-                                    }
-                                    if menu_item(ui, "删除项目", Some(Icon::Trash), None, true)
-                                        .clicked()
-                                    {
-                                        delete_project_request =
-                                            Some((project_id.clone(), project_name.clone()));
-                                    }
-                                });
-                                if expanded {
-                                    ui.indent(("native-project", group.id.as_str()), |ui| {
-                                        let show_all = self.expanded_sessions.contains(&group.id);
-                                        let limit = if show_all {
-                                            group.sessions.len()
-                                        } else {
-                                            group.sessions.len().min(4)
-                                        };
-                                        for session in &group.sessions[..limit] {
-                                            let selected = self.selected.as_deref()
-                                                == Some(session.id.as_str());
-                                            let time = short_time(session.updated_at.as_deref());
-                                            let (tone, label) =
-                                                session_state(session, &self.activity);
-                                            let mut row =
-                                                ListRow::new(Self::session_title(session))
-                                                    .dot(tone)
-                                                    .trailing(time.as_str())
-                                                    .selected(selected);
-                                            if !label.is_empty() {
-                                                row = row.badge(label, tone);
-                                            }
-                                            let response = row.show(ui);
-                                            if response.clicked() {
-                                                clicked_session = Some(session.id.clone());
-                                            }
-                                            let session_id = session.id.clone();
-                                            let session_title =
-                                                Self::session_title(session).to_owned();
-                                            response.context_menu(|ui| {
-                                                if menu_item(ui, "归档会话", None, None, true)
-                                                    .clicked()
-                                                {
-                                                    archive_request = Some(session_id.clone());
-                                                }
-                                                if menu_item(
-                                                    ui,
-                                                    "删除会话",
-                                                    Some(Icon::Trash),
-                                                    None,
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    delete_session_request = Some((
-                                                        session_id.clone(),
-                                                        session_title.clone(),
-                                                    ));
-                                                }
-                                            });
-                                        }
-                                        if group.sessions.len() > 4 {
-                                            let label = if show_all {
-                                                "收起".to_owned()
-                                            } else {
-                                                format!("显示更多（{}）", group.sessions.len() - 4)
-                                            };
-                                            if Button::new(label.as_str())
-                                                .variant(ButtonVariant::Ghost)
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                toggle_more = Some(group.id.clone());
-                                            }
-                                        }
-                                        if group.sessions.is_empty() {
-                                            ui.label(
-                                                RichText::new("暂无会话")
-                                                    .size(11.0)
-                                                    .color(palette.label_quaternary),
-                                            );
-                                        }
-                                    });
-                                }
-                                ui.add_space(3.0);
-                            }
-                            drop(groups);
-                            if let Some(id) = toggle_project {
-                                if self.expanded_projects.contains(&id) {
-                                    self.expanded_projects.remove(&id);
-                                } else {
-                                    self.expanded_projects.insert(id);
-                                }
-                            }
-                            if let Some(id) = toggle_more {
-                                if self.expanded_sessions.contains(&id) {
-                                    self.expanded_sessions.remove(&id);
-                                } else {
-                                    self.expanded_sessions.insert(id);
-                                }
-                            }
-                            if let Some(project) = new_session_request.take() {
-                                self.new_session(project);
-                            }
-                            if let Some((id, name)) = rename_request {
-                                self.rename_target = Some(id);
-                                self.rename_name = name;
-                                self.rename_open = true;
-                            }
-                            if let Some((id, name)) = delete_project_request {
-                                self.delete_target = Some(DeleteTarget::Project { id, name });
-                                self.delete_open = true;
-                            }
-                            if let Some(id) = archive_request {
-                                self.archive_session(id);
-                            }
-                            if let Some((id, title)) = delete_session_request {
-                                self.delete_target = Some(DeleteTarget::Session { id, title });
-                                self.delete_open = true;
-                            }
-                            if let Some(id) = clicked_session {
-                                self.select_session(id);
-                            }
-                        }
-                    });
-            });
-
         let mut pending_action: Option<PendingUiAction> = None;
         let mut plan_prefill: Option<String> = None;
         let mut file_action: Option<FileUiAction> = None;
         let mut changes_action: Option<ChangesUiAction> = None;
-        if self.inspector_open {
-            egui::Panel::right("native-inspector")
+        if !self.settings_open {
+            egui::Panel::left("native-sessions")
+                .exact_size(rail_width)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.bg_base)
+                        .inner_margin(Margin::symmetric(
+                            if self.rail_collapsed { 6 } else { 10 },
+                            12,
+                        )),
+                )
+                .show(root, |ui| {
+                    if self.rail_collapsed {
+                        let mut expand = false;
+                        let mut new_session = false;
+                        ui.vertical_centered(|ui| {
+                            if IconButton::new(Icon::Plus, "新建会话").show(ui).clicked() {
+                                new_session = true;
+                            }
+                            ui.add_space(4.0);
+                            if IconButton::new(Icon::Sidebar, "展开侧栏")
+                                .show(ui)
+                                .clicked()
+                            {
+                                expand = true;
+                            }
+                            ui.add_space(4.0);
+                            if IconButton::new(Icon::Search, "展开并搜索")
+                                .show(ui)
+                                .clicked()
+                            {
+                                expand = true;
+                            }
+                        });
+                        if expand {
+                            self.rail_collapsed = false;
+                        }
+                        if new_session {
+                            self.new_session(None);
+                        }
+                        return;
+                    }
+                    let mut new_session_click = false;
+                    let mut new_project_click = false;
+                    let mut collapse_rail = false;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("会话")
+                                .size(12.0)
+                                .color(palette.label_tertiary),
+                        );
+                        Badge::new(self.sessions.len().to_string())
+                            .bordered(false)
+                            .show(ui);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (label, tone) = if !self.network {
+                                ("演示", Tone::Neutral)
+                            } else if self.stream_alive {
+                                ("实时", Tone::Success)
+                            } else {
+                                ("离线", Tone::Warning)
+                            };
+                            Badge::new(label).tone(tone).bordered(false).show(ui);
+                            if IconButton::new(Icon::Plus, "新建会话")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                new_session_click = true;
+                            }
+                            if IconButton::new(Icon::Folder, "新建项目")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                new_project_click = true;
+                            }
+                            if IconButton::new(Icon::Sidebar, "收起侧栏")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                collapse_rail = true;
+                            }
+                        });
+                    });
+                    if new_session_click {
+                        new_session_request = Some(None);
+                    }
+                    if new_project_click {
+                        new_project_request = true;
+                    }
+                    if collapse_rail {
+                        self.rail_collapsed = true;
+                    }
+                    ui.add_space(6.0);
+                    TextInput::new(&mut self.sidebar_filter)
+                        .hint("搜索会话或项目")
+                        .icon(Icon::Search)
+                        .accessible_name("搜索会话或项目")
+                        .show(ui);
+                    ui.add_space(6.0);
+
+                    ScrollArea::vertical()
+                        .id_salt("native-session-list")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if self.loading_sessions && self.sessions.is_empty() {
+                                for _ in 0..5 {
+                                    Skeleton::text().show(ui);
+                                    ui.add_space(8.0);
+                                }
+                            } else if self.sessions.is_empty() {
+                                Notice::warning("还没有会话")
+                                    .body("启动后端后点击刷新，或先在 Web UI 创建会话。")
+                                    .show(ui);
+                                if Button::primary("刷新").show(ui).clicked() {
+                                    self.refresh_sessions();
+                                }
+                            } else {
+                                let filter = self.sidebar_filter.trim().to_lowercase();
+                                let mut groups = session_groups(&self.sessions, &self.projects);
+                                if !filter.is_empty() {
+                                    groups.retain_mut(|group| {
+                                        if group.name.to_lowercase().contains(&filter) {
+                                            return true;
+                                        }
+                                        group.sessions.retain(|session| {
+                                            let title = Self::session_title(session).to_lowercase();
+                                            title.contains(&filter)
+                                                || session.content.to_lowercase().contains(&filter)
+                                        });
+                                        !group.sessions.is_empty()
+                                    });
+                                }
+                                let mut clicked_session = None;
+                                let mut toggle_project = None;
+                                let mut toggle_more = None;
+                                let mut rename_request: Option<(String, String)> = None;
+                                let mut delete_project_request: Option<(String, String)> = None;
+                                let mut archive_request: Option<String> = None;
+                                let mut delete_session_request: Option<(String, String)> = None;
+                                for group in &groups {
+                                    let expanded = self.expanded_projects.contains(&group.id);
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        egui::Vec2::new(ui.available_width(), 26.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if response.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(theme.radius.button),
+                                            palette.surface_inset_hover,
+                                        );
+                                    }
+                                    Icon::Folder.paint(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(
+                                            egui::Pos2::new(rect.left() + 12.0, rect.center().y),
+                                            egui::Vec2::splat(13.0),
+                                        ),
+                                        palette.label_tertiary,
+                                    );
+                                    let name = ui.painter().layout_no_wrap(
+                                        group.name.clone(),
+                                        theme.font_id(TextRole::Nav),
+                                        palette.label_secondary,
+                                    );
+                                    ui.painter().galley(
+                                        egui::Pos2::new(
+                                            rect.left() + 24.0,
+                                            rect.center().y - name.size().y / 2.0,
+                                        ),
+                                        name,
+                                        palette.label_secondary,
+                                    );
+                                    let count = ui.painter().layout_no_wrap(
+                                        group.sessions.len().to_string(),
+                                        theme.font_id(TextRole::Caption),
+                                        palette.label_quaternary,
+                                    );
+                                    let icon = if expanded {
+                                        Icon::ChevronDown
+                                    } else {
+                                        Icon::ChevronRight
+                                    };
+                                    icon.paint(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(
+                                            egui::Pos2::new(rect.right() - 8.0, rect.center().y),
+                                            egui::Vec2::splat(12.0),
+                                        ),
+                                        palette.label_quaternary,
+                                    );
+                                    ui.painter().galley(
+                                        egui::Pos2::new(
+                                            rect.right() - 20.0 - count.size().x,
+                                            rect.center().y - count.size().y / 2.0,
+                                        ),
+                                        count,
+                                        palette.label_quaternary,
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::Button,
+                                            true,
+                                            expanded,
+                                            group.name.clone(),
+                                        )
+                                    });
+                                    if response.clicked() {
+                                        toggle_project = Some(group.id.clone());
+                                    }
+                                    let project_id = group.id.clone();
+                                    let project_name = group.name.clone();
+                                    response.context_menu(|ui| {
+                                        if menu_item(ui, "新建会话", Some(Icon::Plus), None, true)
+                                            .clicked()
+                                        {
+                                            new_session_request = Some(if group.id == "__none__" {
+                                                None
+                                            } else {
+                                                Some(group.id.clone())
+                                            });
+                                        }
+                                        if menu_item(ui, "重命名项目", None, None, true).clicked()
+                                        {
+                                            rename_request =
+                                                Some((project_id.clone(), project_name.clone()));
+                                        }
+                                        if menu_item(ui, "删除项目", Some(Icon::Trash), None, true)
+                                            .clicked()
+                                        {
+                                            delete_project_request =
+                                                Some((project_id.clone(), project_name.clone()));
+                                        }
+                                    });
+                                    if expanded {
+                                        ui.indent(("native-project", group.id.as_str()), |ui| {
+                                            let show_all =
+                                                self.expanded_sessions.contains(&group.id);
+                                            let limit = if show_all {
+                                                group.sessions.len()
+                                            } else {
+                                                group.sessions.len().min(4)
+                                            };
+                                            for session in &group.sessions[..limit] {
+                                                let selected = self.selected.as_deref()
+                                                    == Some(session.id.as_str());
+                                                let time =
+                                                    short_time(session.updated_at.as_deref());
+                                                let (tone, label) =
+                                                    session_state(session, &self.activity);
+                                                let mut row =
+                                                    ListRow::new(Self::session_title(session))
+                                                        .dot(tone)
+                                                        .trailing(time.as_str())
+                                                        .selected(selected);
+                                                if !label.is_empty() {
+                                                    row = row.badge(label, tone);
+                                                }
+                                                let response = row.show(ui);
+                                                if response.clicked() {
+                                                    clicked_session = Some(session.id.clone());
+                                                }
+                                                let session_id = session.id.clone();
+                                                let session_title =
+                                                    Self::session_title(session).to_owned();
+                                                response.context_menu(|ui| {
+                                                    if menu_item(ui, "归档会话", None, None, true)
+                                                        .clicked()
+                                                    {
+                                                        archive_request = Some(session_id.clone());
+                                                    }
+                                                    if menu_item(
+                                                        ui,
+                                                        "删除会话",
+                                                        Some(Icon::Trash),
+                                                        None,
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        delete_session_request = Some((
+                                                            session_id.clone(),
+                                                            session_title.clone(),
+                                                        ));
+                                                    }
+                                                });
+                                            }
+                                            if group.sessions.len() > 4 {
+                                                let label = if show_all {
+                                                    "收起".to_owned()
+                                                } else {
+                                                    format!(
+                                                        "显示更多（{}）",
+                                                        group.sessions.len() - 4
+                                                    )
+                                                };
+                                                if Button::new(label.as_str())
+                                                    .variant(ButtonVariant::Ghost)
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    toggle_more = Some(group.id.clone());
+                                                }
+                                            }
+                                            if group.sessions.is_empty() {
+                                                ui.label(
+                                                    RichText::new("暂无会话")
+                                                        .size(11.0)
+                                                        .color(palette.label_quaternary),
+                                                );
+                                            }
+                                        });
+                                    }
+                                    ui.add_space(3.0);
+                                }
+                                drop(groups);
+                                if let Some(id) = toggle_project {
+                                    if self.expanded_projects.contains(&id) {
+                                        self.expanded_projects.remove(&id);
+                                    } else {
+                                        self.expanded_projects.insert(id);
+                                    }
+                                }
+                                if let Some(id) = toggle_more {
+                                    if self.expanded_sessions.contains(&id) {
+                                        self.expanded_sessions.remove(&id);
+                                    } else {
+                                        self.expanded_sessions.insert(id);
+                                    }
+                                }
+                                if let Some(project) = new_session_request.take() {
+                                    self.new_session(project);
+                                }
+                                if let Some((id, name)) = rename_request {
+                                    self.rename_target = Some(id);
+                                    self.rename_name = name;
+                                    self.rename_open = true;
+                                }
+                                if let Some((id, name)) = delete_project_request {
+                                    self.delete_target = Some(DeleteTarget::Project { id, name });
+                                    self.delete_open = true;
+                                }
+                                if let Some(id) = archive_request {
+                                    self.archive_session(id);
+                                }
+                                if let Some((id, title)) = delete_session_request {
+                                    self.delete_target = Some(DeleteTarget::Session { id, title });
+                                    self.delete_open = true;
+                                }
+                                if let Some(id) = clicked_session {
+                                    self.select_session(id);
+                                }
+                            }
+                        });
+                });
+
+            if self.inspector_open {
+                egui::Panel::right("native-inspector")
                 .exact_size(360.0)
                 .resizable(false)
                 .frame(
@@ -2260,6 +2331,7 @@ impl NativeApp {
                         });
                     }
                 });
+            }
         }
         if let Some(text) = plan_prefill {
             self.draft = text;
@@ -2277,40 +2349,44 @@ impl NativeApp {
 
         let mut submitted = false;
         let mut queued = false;
-        egui::Panel::bottom("native-composer")
-            .frame(egui::Frame::new().fill(palette.bg_page))
-            .show(root, |ui| {
-                ui.add_space(8.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(18.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 18.0).min(860.0));
-                        let hint = if self.sending {
-                            "发送中…"
-                        } else if self.compose_open {
-                            "发送后创建会话并启动第一轮"
-                        } else if self.selected.is_some() {
-                            "通过现有 /turns 接口发送；引擎未改动"
-                        } else {
-                            "先选择一个会话或新建会话"
-                        };
-                        let mut composer = Composer::new("native-composer-input", &mut self.draft)
-                            .placeholder("给 Danmo 发消息，⌘Enter 发送")
-                            .hint(hint)
-                            .enabled(
-                                !self.sending && (self.selected.is_some() || self.compose_open),
-                            );
-                        if !self.compose_open {
-                            composer = composer.queue_label("加入队列");
-                        }
-                        let result = composer.show(ui);
-                        submitted = result.submitted;
-                        queued = result.queued;
+        if !self.settings_open {
+            egui::Panel::bottom("native-composer")
+                .frame(egui::Frame::new().fill(palette.bg_page))
+                .show(root, |ui| {
+                    ui.add_space(8.0);
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 18.0).min(860.0));
+                            let hint = if self.sending {
+                                "发送中…"
+                            } else if self.compose_open {
+                                "发送后创建会话并启动第一轮"
+                            } else if self.selected.is_some() {
+                                "通过现有 /turns 接口发送；引擎未改动"
+                            } else {
+                                "先选择一个会话或新建会话"
+                            };
+                            let mut composer =
+                                Composer::new("native-composer-input", &mut self.draft)
+                                    .placeholder("给 Danmo 发消息，⌘Enter 发送")
+                                    .hint(hint)
+                                    .enabled(
+                                        !self.sending
+                                            && (self.selected.is_some() || self.compose_open),
+                                    );
+                            if !self.compose_open {
+                                composer = composer.queue_label("加入队列");
+                            }
+                            let result = composer.show(ui);
+                            submitted = result.submitted;
+                            queued = result.queued;
+                        });
+                        ui.add_space(18.0);
                     });
-                    ui.add_space(18.0);
+                    ui.add_space(10.0);
                 });
-                ui.add_space(10.0);
-            });
+        }
         if submitted {
             self.send();
         } else if queued {
@@ -2322,6 +2398,10 @@ impl NativeApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.bg_page))
             .show(root, |ui| {
+                if self.settings_open {
+                    self.settings_view(ui, &theme);
+                    return;
+                }
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
@@ -2760,6 +2840,243 @@ impl NativeApp {
                 }
             }
         }
+    }
+
+    fn settings_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.add_space(18.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(22.0);
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 22.0).min(820.0));
+                let mut back = false;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("设置")
+                            .size(22.0)
+                            .strong()
+                            .color(theme.palette.label_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if Button::new("返回会话")
+                            .icon(Icon::ChevronLeft)
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            back = true;
+                        }
+                        if IconButton::new(Icon::Refresh, "刷新设置")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.llm_configs.clear();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("原生壳复用现有配置接口，只读展示；密钥不会离开后端。")
+                        .size(12.0)
+                        .color(theme.palette.label_tertiary),
+                );
+                ui.add_space(10.0);
+                let tabs = [
+                    TabItem::new("模型服务").badge(self.llm_configs.len().to_string()),
+                    TabItem::new("Agents").badge(self.agents.len().to_string()),
+                    TabItem::new("通用"),
+                ];
+                PillTabs::new("native-settings-tabs", &mut self.settings_tab, &tabs).show(ui);
+                ui.add_space(12.0);
+
+                if self.llm_configs.is_empty() && !self.settings_loading && !self.network {
+                    self.llm_configs = demo_llm_configs();
+                }
+                if self.llm_configs.is_empty() && !self.settings_loading {
+                    self.load_settings();
+                }
+
+                ScrollArea::vertical()
+                    .id_salt("native-settings-scroll")
+                    .auto_shrink([false, false])
+                    .max_height(ui.available_height() - 8.0)
+                    .show(ui, |ui| match self.settings_tab {
+                        0 => self.settings_models(ui, theme),
+                        1 => self.settings_agents(ui, theme),
+                        _ => self.settings_general(ui, theme),
+                    });
+                if back {
+                    self.settings_open = false;
+                }
+            });
+        });
+    }
+
+    fn settings_models(&self, ui: &mut egui::Ui, theme: &Theme) {
+        if self.settings_loading {
+            for _ in 0..4 {
+                Skeleton::new(ui.available_width(), 14.0).show(ui);
+                ui.add_space(10.0);
+            }
+            return;
+        }
+        if let Some(error) = &self.settings_error {
+            Notice::danger("读取模型配置失败")
+                .body(error.as_str())
+                .show(ui);
+            return;
+        }
+        if self.llm_configs.is_empty() {
+            EmptyState::new(Icon::Sliders, "还没有模型服务")
+                .description("在 Web 设置中添加 provider 后，这里会自动出现。")
+                .show(ui);
+            return;
+        }
+        for config in &self.llm_configs {
+            let enabled: Vec<&str> = config
+                .models
+                .iter()
+                .filter(|model| model.enabled)
+                .map(|model| model.name.as_str())
+                .collect();
+            Card::new()
+                .title(config.name.as_str())
+                .subtitle(config.id.as_str())
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if !config.provider.is_empty() {
+                            Badge::new(config.provider.as_str())
+                                .tone(Tone::Accent)
+                                .show(ui);
+                        }
+                        if !config.default_protocol_dialect.is_empty()
+                            && config.default_protocol_dialect != config.provider
+                        {
+                            Badge::new(format!("协议 {}", config.default_protocol_dialect))
+                                .bordered(false)
+                                .show(ui);
+                        }
+                        Badge::new(format!("{} 个可用模型", enabled.len())).show(ui);
+                    });
+                    if !config.base_url.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(config.base_url.as_str())
+                                .size(11.0)
+                                .color(theme.palette.label_quaternary),
+                        );
+                    }
+                    if !enabled.is_empty() {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for name in enabled.iter().take(8) {
+                                Badge::new(*name).bordered(false).show(ui);
+                            }
+                            if enabled.len() > 8 {
+                                Badge::new(format!("+{}", enabled.len() - 8))
+                                    .bordered(false)
+                                    .show(ui);
+                            }
+                        });
+                    }
+                });
+            ui.add_space(10.0);
+        }
+    }
+
+    fn settings_agents(&self, ui: &mut egui::Ui, theme: &Theme) {
+        if self.agents.is_empty() {
+            EmptyState::new(Icon::Sparkles, "还没有 Agent")
+                .description("启动后端后刷新，或在 Web 中创建专家。")
+                .show(ui);
+            return;
+        }
+        let primaries: Vec<&AgentDto> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.mode != "subagent")
+            .collect();
+        let experts: Vec<&AgentDto> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.mode == "subagent")
+            .collect();
+        if !primaries.is_empty() {
+            ui.label(
+                RichText::new("主 Agent")
+                    .size(12.0)
+                    .color(theme.palette.label_tertiary),
+            );
+            ui.add_space(6.0);
+            for agent in &primaries {
+                settings_agent_row(ui, theme, agent);
+            }
+            ui.add_space(10.0);
+        }
+        if !experts.is_empty() {
+            ui.label(
+                RichText::new("专家（子 Agent）")
+                    .size(12.0)
+                    .color(theme.palette.label_tertiary),
+            );
+            ui.add_space(6.0);
+            for agent in &experts {
+                settings_agent_row(ui, theme, agent);
+            }
+        }
+    }
+
+    fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("主题")
+                    .size(12.0)
+                    .color(theme.palette.label_secondary),
+            );
+            let mut preset = self.preset;
+            let options: Vec<(ThemePreset, &str)> = ThemePreset::ALL
+                .iter()
+                .map(|preset| (*preset, preset.label()))
+                .collect();
+            let changed = Select::new("native-settings-theme", &mut preset, &options)
+                .width(160.0)
+                .show(ui)
+                .changed();
+            if changed {
+                self.set_preset(preset);
+            }
+        });
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(theme.palette.surface_inset)
+            .corner_radius(egui::CornerRadius::same(theme.radius.card))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                inspector_kv(ui, "后端", self.api.base());
+                inspector_kv(
+                    ui,
+                    "连接",
+                    if !self.network {
+                        "演示数据"
+                    } else if self.stream_alive {
+                        "SSE 已连接"
+                    } else {
+                        "未连接"
+                    },
+                );
+                inspector_kv(ui, "版本", env!("CARGO_PKG_VERSION"));
+                inspector_kv(ui, "会话", &self.sessions.len().to_string());
+                inspector_kv(ui, "项目", &self.projects.len().to_string());
+                inspector_kv(ui, "模型", &self.models.len().to_string());
+            });
+        ui.add_space(10.0);
+        inspector_callout(
+            ui,
+            Tone::Accent,
+            "只读切片",
+            "设置页目前只展示现有配置；写入与 OAuth 仍走 Web 设置，引擎未改动。",
+        );
     }
 
     fn trajectory_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -3795,6 +4112,79 @@ fn demo_diff(path: &str, staged: bool) -> GitDiffDto {
         patch: patch.to_owned(),
         ..Default::default()
     }
+}
+
+fn settings_agent_row(ui: &mut egui::Ui, theme: &Theme, agent: &AgentDto) {
+    egui::Frame::new()
+        .fill(theme.palette.surface_inset)
+        .corner_radius(egui::CornerRadius::same(theme.radius.button))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if agent.name.is_empty() {
+                        agent.id.as_str()
+                    } else {
+                        agent.name.as_str()
+                    })
+                    .size(13.0)
+                    .color(theme.palette.label_primary),
+                );
+                Badge::new(agent.id.as_str()).bordered(false).show(ui);
+                if !agent.mode.is_empty() {
+                    Badge::new(agent.mode.as_str())
+                        .tone(Tone::Neutral)
+                        .bordered(false)
+                        .show(ui);
+                }
+            });
+            if !agent.description.is_empty() {
+                ui.label(
+                    RichText::new(agent.description.as_str())
+                        .size(11.0)
+                        .color(theme.palette.label_tertiary),
+                );
+            }
+        });
+    ui.add_space(6.0);
+}
+
+fn demo_llm_configs() -> Vec<LLMConfigDto> {
+    vec![
+        LLMConfigDto {
+            id: "llm-demo-anthropic".to_owned(),
+            provider: "anthropic".to_owned(),
+            name: "Anthropic".to_owned(),
+            base_url: "https://api.anthropic.com".to_owned(),
+            default_protocol_dialect: "anthropic".to_owned(),
+            models: vec![
+                crate::api::LLMConfigModelDto {
+                    name: "claude-sonnet-4.6".to_owned(),
+                    enabled: true,
+                },
+                crate::api::LLMConfigModelDto {
+                    name: "claude-haiku-4.5".to_owned(),
+                    enabled: true,
+                },
+                crate::api::LLMConfigModelDto {
+                    name: "claude-opus-4.5".to_owned(),
+                    enabled: false,
+                },
+            ],
+        },
+        LLMConfigDto {
+            id: "llm-demo-deepseek".to_owned(),
+            provider: "openai".to_owned(),
+            name: "DeepSeek".to_owned(),
+            base_url: "https://api.deepseek.com/v1".to_owned(),
+            default_protocol_dialect: "openai".to_owned(),
+            models: vec![crate::api::LLMConfigModelDto {
+                name: "deepseek/deepseek-flash".to_owned(),
+                enabled: true,
+            }],
+        },
+    ]
 }
 
 fn render_traj_row(
