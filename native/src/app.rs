@@ -1125,7 +1125,20 @@ impl NativeApp {
             return;
         }
 
-        for event in &self.events {
+        let mut latest_tool: HashMap<String, usize> = HashMap::new();
+        for (index, event) in self.events.iter().enumerate() {
+            if event.kind.starts_with("tool.") {
+                latest_tool.insert(tool_key(event), index);
+            }
+        }
+        for (index, event) in self.events.iter().enumerate() {
+            if is_noise(&event.kind) {
+                continue;
+            }
+            if event.kind.starts_with("tool.") && latest_tool.get(&tool_key(event)) != Some(&index)
+            {
+                continue;
+            }
             self.render_event(ui, theme, event, actions);
         }
     }
@@ -1170,22 +1183,45 @@ impl NativeApp {
                 let status = tool_status(event);
                 let summary = tool_summary(event);
                 let id = format!("native-tool-{}", event.seq);
-                let detail = if text.is_empty() {
-                    serde_json::to_string_pretty(&event.payload).unwrap_or_default()
+                let output = payload_str(event, "output");
+                let detail = if !output.is_empty() {
+                    output
+                } else if let Some(input) = event.payload.get("input") {
+                    serde_json::to_string_pretty(input).unwrap_or_default()
                 } else {
-                    text.clone()
+                    String::new()
                 };
+                let preview = detail
+                    .lines()
+                    .next()
+                    .map(|line| truncate(line, 90))
+                    .unwrap_or_default();
                 ToolCard::new(&id, name.as_str())
                     .status(status)
                     .summary(summary.as_str())
-                    .preview(truncate(&detail, 80).as_str())
+                    .preview(preview.as_str())
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(detail.as_str())
-                                .size(12.0)
-                                .color(theme.palette.label_secondary),
-                        );
+                        if !detail.is_empty() {
+                            ui.label(
+                                RichText::new(detail.as_str())
+                                    .size(12.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                        }
                     });
+                ui.add_space(10.0);
+            }
+            "report" => {
+                let status = payload_str(event, "status");
+                let steps = event
+                    .payload
+                    .get("stepsUsed")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                let summary = format!("status={status} · steps={steps}");
+                Notice::success("报告已生成")
+                    .body(summary.as_str())
+                    .show(ui);
                 ui.add_space(10.0);
             }
             "error" => {
@@ -1206,7 +1242,7 @@ impl NativeApp {
                 self.ask_card(ui, theme, event, actions);
                 ui.add_space(10.0);
             }
-            "agent.thinking" | "context.compacted" | "report" | "capability.activated" => {
+            "agent.thinking" | "context.compacted" | "capability.activated" => {
                 MessageBubble::new(MessageRole::System).show(ui, |ui| {
                     ui.label(
                         RichText::new(format!("{kind} · {text}"))
@@ -1594,6 +1630,29 @@ fn demo_events() -> Vec<EventDto> {
     ]
 }
 
+fn is_noise(kind: &str) -> bool {
+    matches!(
+        kind,
+        "turn.started"
+            | "turn.ended"
+            | "session.completed"
+            | "step.started"
+            | "step.ended"
+            | "llm.usage"
+            | "permission.decided"
+            | "tool.args.repaired"
+    )
+}
+
+fn tool_key(event: &EventDto) -> String {
+    let call = payload_str(event, "callId");
+    if !call.is_empty() {
+        return call;
+    }
+    let name = payload_str(event, "name");
+    format!("{name}@{}", event.turn_id.clone().unwrap_or_default())
+}
+
 fn tool_name(event: &EventDto) -> String {
     for key in ["tool", "name"] {
         if let Some(name) = event.payload.get(key).and_then(serde_json::Value::as_str) {
@@ -1606,7 +1665,7 @@ fn tool_name(event: &EventDto) -> String {
 }
 
 fn tool_summary(event: &EventDto) -> String {
-    for key in ["summary", "args", "input", "path"] {
+    for key in ["description", "summary", "path"] {
         if let Some(value) = event.payload.get(key) {
             if let Some(text) = value.as_str() {
                 if !text.is_empty() {
