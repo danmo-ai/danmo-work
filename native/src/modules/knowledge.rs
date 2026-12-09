@@ -68,6 +68,8 @@ impl KnowledgeModule {
         let mut select_doc: Option<String> = None;
         let mut new_doc = false;
         let mut new_base = false;
+        let mut edit_base = false;
+        let mut delete_base = false;
         let mut kb_select = kb.clone().unwrap_or_default();
         split_page(
             ui,
@@ -101,6 +103,17 @@ impl KnowledgeModule {
                     {
                         new_base = true;
                     }
+                    MenuButton::new("知识库设置")
+                        .icon(Icon::MoreHorizontal)
+                        .icon_only(true)
+                        .show(ui, |ui| {
+                            if menu_item(ui, "设置", Some(Icon::Sliders), None, true).clicked() {
+                                edit_base = true;
+                            }
+                            if menu_item(ui, "删除", Some(Icon::Trash), None, true).clicked() {
+                                delete_base = true;
+                            }
+                        });
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -173,6 +186,31 @@ impl KnowledgeModule {
         }
         if new_base {
             self.base_editor = Some((None, String::new(), String::new()));
+        }
+        if edit_base {
+            if let Some(base) = bases.iter().find(|b| Some(&b.id) == self.kb.as_ref()) {
+                self.base_editor = Some((
+                    Some(base.id.clone()),
+                    base.name.clone(),
+                    base.description.clone(),
+                ));
+            }
+        }
+        if delete_base {
+            if let Some(kb) = self.kb.clone() {
+                if ctx.network {
+                    let _ = ctx.api.delete_base(&kb);
+                    self.bases.reset();
+                } else if let Some(items) = self.bases.value().cloned() {
+                    let kept: Vec<KnowledgeBase> =
+                        items.into_iter().filter(|b| b.id != kb).collect();
+                    self.bases.set(kept);
+                }
+                self.kb = None;
+                self.docs.reset();
+                self.doc.reset();
+                self.doc_id = None;
+            }
         }
         if new_doc {
             self.doc_id = None;
@@ -426,18 +464,35 @@ impl KnowledgeModule {
         if cancel || !open {
             self.base_editor = None;
         } else if save {
-            let (_id, name, description) = self.base_editor.take().unwrap();
+            let (id, name, description) = self.base_editor.take().unwrap();
             if ctx.network {
-                let _ = ctx.api.create_base(&name, &description);
+                match &id {
+                    Some(id) => {
+                        let _ = ctx.api.update_base(id, &name, &description);
+                    }
+                    None => {
+                        let _ = ctx.api.create_base(&name, &description);
+                    }
+                }
                 self.bases.reset();
             } else if let Some(items) = self.bases.value().cloned() {
                 let mut kept = items;
-                kept.push(KnowledgeBase {
-                    id: format!("kb-demo-{}", kept.len() + 1),
-                    name: name.clone(),
-                    description: description.clone(),
-                    ..Default::default()
-                });
+                match &id {
+                    Some(id) => {
+                        if let Some(base) = kept.iter_mut().find(|b| &b.id == id) {
+                            base.name = name.clone();
+                            base.description = description.clone();
+                        }
+                    }
+                    None => {
+                        kept.push(KnowledgeBase {
+                            id: format!("kb-demo-{}", kept.len() + 1),
+                            name: name.clone(),
+                            description: description.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
                 self.bases.set(kept);
             }
         }

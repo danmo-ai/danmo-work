@@ -357,6 +357,17 @@ fn usage_drill_down_and_back() {
 }
 
 #[test]
+fn knowledge_base_menu_delete() {
+    let (mut harness, _app) = open(Module::Knowledge);
+    assert!(harness.query_all_by_label("Web UI 测试").next().is_some());
+    harness.get_by_label("知识库设置").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("删除").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Web UI 测试").next().is_none());
+}
+
+#[test]
 fn knowledge_search_and_doc_toc() {
     let (mut harness, _app) = open(Module::Knowledge);
     harness
