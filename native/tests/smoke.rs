@@ -705,3 +705,83 @@ fn git_stage_and_commit_in_demo() {
         .next()
         .is_some());
 }
+
+#[test]
+fn table_row_create_and_delete() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("表格").click();
+    harness.run_steps(3);
+    harness.get_by_label("release_checklist").click();
+    harness.run_steps(3);
+
+    harness.get_by_label("新建行").click();
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Key")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Key")
+        .type_text("demo-row");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("demo-row").next().is_some());
+
+    harness
+        .get_all_by_label("删除行")
+        .last()
+        .expect("delete row")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "删除")
+        .last()
+        .expect("confirm")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("demo-row").next().is_none());
+}
+
+#[test]
+fn ai_review_diff_and_actions() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("检查器").click();
+    harness.run_steps(4);
+
+    harness.get_by_label("diff").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("new line")
+        .next()
+        .is_some());
+    harness.get_by_label("关闭抽屉").click();
+    harness.run_steps(2);
+
+    harness.get_by_label("还原").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已还原")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn turn_log_and_snapshot_buttons() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("下载回合日志").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已下载日志")
+        .next()
+        .is_some());
+    harness.get_by_label("创建快照").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已创建快照")
+        .next()
+        .is_some());
+}

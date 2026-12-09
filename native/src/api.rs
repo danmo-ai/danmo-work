@@ -591,6 +591,130 @@ impl Api {
         ))
     }
 
+    // ------------------------------------------------------------- agents
+
+    pub fn save_agent(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+        match id {
+            Some(id) => self.put_action(&format!("/agents/{id}"), body),
+            None => self.post_action_value("/agents", body),
+        }
+    }
+
+    pub fn delete_agent(&self, id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/agents/{id}"))
+    }
+
+    // ------------------------------------------------------------- tables
+
+    pub fn upsert_table_row(
+        &self,
+        scope: &str,
+        scope_id: &str,
+        table: &str,
+        key: &str,
+        data: serde_json::Value,
+    ) -> Result<(), String> {
+        self.put_action(
+            &format!(
+                "/tables/{}/rows/{}?scope={}&scopeId={}",
+                encode_query(table),
+                encode_query(key),
+                encode_query(scope),
+                encode_query(scope_id)
+            ),
+            serde_json::json!({ "data": data }),
+        )
+    }
+
+    pub fn delete_table_row(
+        &self,
+        scope: &str,
+        scope_id: &str,
+        table: &str,
+        key: &str,
+    ) -> Result<(), String> {
+        self.delete_url(&format!(
+            "/tables/{}/rows/{}?scope={}&scopeId={}",
+            encode_query(table),
+            encode_query(key),
+            encode_query(scope),
+            encode_query(scope_id)
+        ))
+    }
+
+    // ---------------------------------------------------------- ai review
+
+    pub fn ai_review_diff(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        path: &str,
+    ) -> Result<GitDiffDto, String> {
+        self.get(&format!(
+            "/sessions/{session_id}/ai-review/diff?turnId={}&path={}",
+            encode_query(turn_id),
+            encode_query(path)
+        ))
+    }
+
+    pub fn ai_review_revert(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        path: &str,
+    ) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/sessions/{session_id}/turns/{turn_id}/ai-review/revert"),
+            serde_json::json!({ "path": path }),
+        )
+    }
+
+    pub fn ai_review_apply(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        path: &str,
+        accept_all: bool,
+        hunk_indexes: &[i64],
+    ) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/sessions/{session_id}/turns/{turn_id}/ai-review/apply-hunks"),
+            serde_json::json!({
+                "path": path,
+                "acceptAll": accept_all,
+                "hunkIndexes": hunk_indexes,
+            }),
+        )
+    }
+
+    pub fn create_snapshots(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        paths: &[String],
+    ) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/sessions/{session_id}/snapshots"),
+            serde_json::json!({ "turnId": turn_id, "paths": paths }),
+        )
+    }
+
+    pub fn turn_log_bytes(&self, session_id: &str, turn_id: &str) -> Result<Vec<u8>, String> {
+        let url = format!("{}/sessions/{session_id}/turns/{turn_id}/log", self.base);
+        match self.agent.get(&url).call() {
+            Ok(response) => {
+                let mut bytes = Vec::new();
+                response
+                    .into_reader()
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| format!("读取日志失败：{error}"))?;
+                Ok(bytes)
+            }
+            Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
     // ---------------------------------------------------------- knowledge
 
     pub fn create_base(&self, name: &str, description: &str) -> Result<(), String> {

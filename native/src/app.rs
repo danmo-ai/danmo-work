@@ -106,6 +106,13 @@ enum Loaded {
     FileReload {
         path: String,
     },
+    TableRows {
+        rows: Vec<TableRowDto>,
+    },
+    AiDiff {
+        path: String,
+        diff: GitDiffDto,
+    },
     SidebarChanged {
         message: String,
     },
@@ -212,6 +219,10 @@ pub struct NativeApp {
     tables: Remote<Vec<TableInfoDto>>,
     table_rows: Remote<Vec<TableRowDto>>,
     table_selected: Option<TableInfoDto>,
+    row_editor: Option<(TableInfoDto, String, String)>,
+    row_delete: Option<(TableInfoDto, String)>,
+    row_error: Option<String>,
+    ai_diff: Option<(String, GitDiffDto)>,
     memory_confirm: Option<String>,
     attachments: Vec<Attachment>,
     attach_open: bool,
@@ -353,6 +364,10 @@ impl NativeApp {
             tables: Remote::new(),
             table_rows: Remote::new(),
             table_selected: None,
+            row_editor: None,
+            row_delete: None,
+            row_error: None,
+            ai_diff: None,
             memory_confirm: None,
             attachments: Vec::new(),
             attach_open: false,
@@ -1522,6 +1537,12 @@ impl NativeApp {
                         self.files_loading = false;
                     }
                 }
+                Loaded::AiDiff { path, diff } => {
+                    self.ai_diff = Some((path, diff));
+                }
+                Loaded::TableRows { rows } => {
+                    self.table_rows.set(rows);
+                }
                 Loaded::FileReload { path } => {
                     self.load_file(path);
                 }
@@ -2672,6 +2693,56 @@ impl NativeApp {
                                     });
                                 }
                             });
+                            inspector_section(ui, "ai-review", "AI 审查", |ui| {
+                                let changes = self.file_changes.value().cloned().unwrap_or_default();
+                                if changes.is_empty() {
+                                    inspector_empty(ui, "本会话还没有文件写入可供审查。");
+                                }
+                                for change in changes.iter().take(8) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(truncate(change.path.as_str(), 26))
+                                                .size(11.0)
+                                                .color(theme.palette.label_secondary),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if Button::new("接受")
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    self.ai_apply(
+                                                        change.turn_id.clone(),
+                                                        change.path.clone(),
+                                                    );
+                                                }
+                                                if Button::new("还原")
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    self.ai_revert(
+                                                        change.turn_id.clone(),
+                                                        change.path.clone(),
+                                                    );
+                                                }
+                                                if Button::new("diff")
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    self.ai_show_diff(
+                                                        change.turn_id.clone(),
+                                                        change.path.clone(),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                            });
                             inspector_section(ui, "pending", "待发送队列", |ui| {
                                 ui.horizontal(|ui| {
                                     Badge::new(self.pending.len().to_string()).show(ui);
@@ -2987,6 +3058,26 @@ impl NativeApp {
             self.project_directory.clear();
             self.project_open = true;
         }
+        if let Some((path, diff)) = self.ai_diff.clone() {
+            let mut open = true;
+            danmo_ui::widgets::Dialog::new("native-ai-diff", "AI 审查 diff")
+                .width(720.0)
+                .show(&ctx, &mut open, |ui| {
+                    ui.label(
+                        RichText::new(path.as_str())
+                            .size(12.0)
+                            .color(theme.palette.label_secondary),
+                    );
+                    ui.add_space(6.0);
+                    ScrollArea::vertical()
+                        .id_salt("native-ai-diff-scroll")
+                        .max_height(420.0)
+                        .show(ui, |ui| render_patch(ui, &theme, &diff));
+                });
+            if !open {
+                self.ai_diff = None;
+            }
+        }
         self.show_sidebar_dialogs(&ctx);
         self.toasts.show(&ctx);
     }
@@ -3076,6 +3167,175 @@ impl NativeApp {
             .size(12.0)
             .color(theme.palette.label_tertiary),
         );
+    }
+
+    fn ai_show_diff(&mut self, turn_id: String, path: String) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        if !self.network {
+            self.ai_diff = Some((
+                path.clone(),
+                GitDiffDto {
+                    path: path.clone(),
+                    patch: "@@ -1,2 +1,2 @@\n-old line\n+new line\n".to_owned(),
+                    ..Default::default()
+                },
+            ));
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            match api.ai_review_diff(&session, &turn_id, &path) {
+                Ok(diff) => {
+                    let _ = tx.send(Loaded::AiDiff { path, diff });
+                }
+                Err(error) => {
+                    let _ = tx.send(Loaded::Toast {
+                        success: false,
+                        message: error,
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn ai_revert(&mut self, turn_id: String, path: String) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        if !self.network {
+            self.toasts.success(&self.ctx, "已还原（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.ai_review_revert(&session, &turn_id, &path) {
+                Ok(()) => Loaded::Toast {
+                    success: true,
+                    message: format!("已还原 {path}"),
+                },
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn ai_apply(&mut self, turn_id: String, path: String) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        if !self.network {
+            self.toasts.success(&self.ctx, "已接受（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.ai_review_apply(&session, &turn_id, &path, true, &[]) {
+                Ok(()) => Loaded::Toast {
+                    success: true,
+                    message: format!("已接受 {path}"),
+                },
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn download_turn_log(&mut self) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
+            self.toasts.danger(&self.ctx, "没有可下载的回合");
+            return;
+        };
+        if !self.network {
+            self.toasts.success(&self.ctx, "已下载日志（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.turn_log_bytes(&session, &turn) {
+                Ok(bytes) => {
+                    let dir = dirs_download();
+                    let path = dir.join(format!("danmo-{turn}.zip"));
+                    match std::fs::write(&path, bytes) {
+                        Ok(()) => Loaded::Toast {
+                            success: true,
+                            message: format!("已保存 {}", path.display()),
+                        },
+                        Err(error) => Loaded::Toast {
+                            success: false,
+                            message: format!("写入失败：{error}"),
+                        },
+                    }
+                }
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn create_snapshots(&mut self) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
+            self.toasts.danger(&self.ctx, "没有可快照的回合");
+            return;
+        };
+        let paths: Vec<String> = self
+            .file_changes
+            .value()
+            .map(|changes| changes.iter().map(|c| c.path.clone()).collect())
+            .unwrap_or_default();
+        if paths.is_empty() {
+            self.toasts.danger(&self.ctx, "本回合没有文件变更");
+            return;
+        }
+        if !self.network {
+            self.toasts.success(&self.ctx, "已创建快照（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.create_snapshots(&session, &turn, &paths) {
+                Ok(()) => Loaded::Toast {
+                    success: true,
+                    message: format!("已快照 {} 个文件", paths.len()),
+                },
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
     }
 
     fn toggle_right_drawer(&mut self, tab: usize) {
@@ -3188,6 +3448,20 @@ impl NativeApp {
             {
                 self.ctx.copy_text(session.id.clone());
                 self.toasts.success(&self.ctx, "已复制会话 ID");
+            }
+            if IconButton::new(Icon::FileText, "下载回合日志")
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                self.download_turn_log();
+            }
+            if IconButton::new(Icon::Check, "创建快照")
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                self.create_snapshots();
             }
         });
         let running_turn = self
@@ -4757,8 +5031,141 @@ impl NativeApp {
         }
     }
 
+    fn delete_table_row(&mut self, table: TableInfoDto, key: String) {
+        if self.network {
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let result =
+                    api.delete_table_row(&table.scope, &table.scope_id, &table.table, &key);
+                let message = match result {
+                    Ok(()) => Loaded::Toast {
+                        success: true,
+                        message: format!("已删除行 {key}"),
+                    },
+                    Err(error) => Loaded::Toast {
+                        success: false,
+                        message: error,
+                    },
+                };
+                let _ = tx.send(message);
+                if let Ok(rows) = api.table_rows(&table.scope, &table.scope_id, &table.table) {
+                    let _ = tx.send(Loaded::TableRows { rows });
+                }
+                ctx.request_repaint();
+            });
+        } else {
+            if let Some(rows) = self.table_rows.value().cloned() {
+                let kept: Vec<TableRowDto> =
+                    rows.into_iter().filter(|row| row.key != key).collect();
+                self.table_rows.set(kept);
+            }
+            self.toasts.success(&self.ctx, "已删除行（演示数据）");
+        }
+    }
+
+    fn table_row_dialog(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let Some((_table, key, json)) = self.row_editor.as_mut() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        danmo_ui::widgets::Dialog::new("native-table-row-editor", "表格行")
+            .width(520.0)
+            .show(&ctx, &mut open, |ui| {
+                TextInput::new(key).label("Key").show(ui);
+                ui.add_space(6.0);
+                TextInput::new(json)
+                    .label("Data (JSON)")
+                    .multiline(10)
+                    .show(ui);
+                if let Some(error) = &self.row_error {
+                    ui.add_space(6.0);
+                    Notice::danger("JSON 无效").body(error.as_str()).show(ui);
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new("取消").show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary("保存")
+                        .enabled(!key.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        let _ = theme;
+        if cancel || !open {
+            self.row_editor = None;
+            self.row_error = None;
+        } else if save {
+            let (table, key, json) = self.row_editor.clone().unwrap();
+            match serde_json::from_str::<serde_json::Value>(&json) {
+                Ok(data) => {
+                    self.row_editor = None;
+                    self.row_error = None;
+                    if self.network {
+                        let api = self.api.clone();
+                        let tx = self.tx.clone();
+                        let ctx = self.ctx.clone();
+                        std::thread::spawn(move || {
+                            let result = api.upsert_table_row(
+                                &table.scope,
+                                &table.scope_id,
+                                &table.table,
+                                &key,
+                                data,
+                            );
+                            let message = match result {
+                                Ok(()) => Loaded::Toast {
+                                    success: true,
+                                    message: format!("已保存行 {key}"),
+                                },
+                                Err(error) => Loaded::Toast {
+                                    success: false,
+                                    message: error,
+                                },
+                            };
+                            let _ = tx.send(message);
+                            if let Ok(rows) =
+                                api.table_rows(&table.scope, &table.scope_id, &table.table)
+                            {
+                                let _ = tx.send(Loaded::TableRows { rows });
+                            }
+                            ctx.request_repaint();
+                        });
+                    } else {
+                        let mut rows = self.table_rows.value().cloned().unwrap_or_default();
+                        if let Some(row) = rows.iter_mut().find(|row| row.key == key) {
+                            row.data = data;
+                        } else {
+                            rows.push(TableRowDto {
+                                scope: table.scope.clone(),
+                                scope_id: table.scope_id.clone(),
+                                table: table.table.clone(),
+                                key: key.clone(),
+                                data,
+                                ..Default::default()
+                            });
+                        }
+                        self.table_rows.set(rows);
+                        self.toasts.success(&self.ctx, "已保存行（演示数据）");
+                    }
+                }
+                Err(error) => self.row_error = Some(error.to_string()),
+            }
+        }
+    }
+
     fn tables_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         self.load_tables();
+        self.table_row_dialog(ui, theme);
         let mut refresh = false;
         let mut back = false;
         ui.horizontal(|ui| {
@@ -4814,6 +5221,17 @@ impl NativeApp {
                 }
                 return;
             };
+            if Button::new("新建行")
+                .icon(Icon::Plus)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                if let Some(table) = self.table_selected.clone() {
+                    self.row_editor = Some((table, String::new(), "{}".to_owned()));
+                }
+            }
+            ui.add_space(6.0);
             if rows.is_empty() {
                 EmptyState::new(Icon::Grid, "这张表还没有行").show(ui);
                 return;
@@ -4829,11 +5247,67 @@ impl NativeApp {
                             .inner_margin(Margin::symmetric(10, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(row.key.as_str())
-                                        .size(12.0)
-                                        .color(theme.palette.label_primary),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(row.key.as_str())
+                                            .size(12.0)
+                                            .color(theme.palette.label_primary),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if IconButton::new(Icon::Trash, "删除行")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            if let Some(table) = self.table_selected.clone() {
+                                                self.row_delete = Some((table, row.key.clone()));
+                                            }
+                                        }
+                                        if IconButton::new(Icon::Code, "编辑行")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            if let Some(table) = self.table_selected.clone() {
+                                                self.row_editor = Some((
+                                                    table,
+                                                    row.key.clone(),
+                                                    serde_json::to_string_pretty(&row.data)
+                                                        .unwrap_or_default(),
+                                                ));
+                                            }
+                                        }
+                                    });
+                                });
+                                if self
+                                    .row_delete
+                                    .as_ref()
+                                    .is_some_and(|(_, key)| key == &row.key)
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("删除该行？")
+                                                .size(11.0)
+                                                .color(theme.palette.label_secondary),
+                                        );
+                                        if Button::new("取消")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.row_delete = None;
+                                        }
+                                        if Button::danger("删除")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            if let Some((table, key)) = self.row_delete.take() {
+                                                self.delete_table_row(table, key);
+                                            }
+                                        }
+                                    });
+                                }
                                 let pretty =
                                     serde_json::to_string_pretty(&row.data).unwrap_or_default();
                                 ui.add(
@@ -6308,6 +6782,13 @@ fn demo_table_rows(table: &str) -> Vec<TableRowDto> {
             updated_at: "2026-12-08T11:40:00Z".to_owned(),
         },
     ]
+}
+
+fn dirs_download() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+    let dir = std::path::Path::new(&home).join("Downloads");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 fn right_tab_label(tab: usize) -> &'static str {

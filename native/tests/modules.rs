@@ -259,3 +259,29 @@ fn mcp_create_and_tool_switch() {
     harness.run_steps(2);
     assert!(harness.get_all_by_role(egui::Role::Switch).next().is_some());
 }
+
+#[test]
+fn workers_create_agent() {
+    let (mut harness, _app) = open(Module::Workers);
+    harness.get_by_label("新建 Agent").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "ID")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "ID")
+        .type_text("demo-agent");
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("Demo Agent");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Demo Agent").next().is_some());
+}
