@@ -335,3 +335,91 @@ pub fn source_tone(source: &str) -> Tone {
         _ => Tone::Neutral,
     }
 }
+
+/// Rounded square avatar with the first character, as the Web module lists.
+pub fn avatar(ui: &mut egui::Ui, theme: &Theme, label: &str) {
+    let initial: String = label.chars().next().unwrap_or('?').to_uppercase().collect();
+    egui::Frame::new()
+        .fill(theme.palette.fill_muted)
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(7, 5))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(initial)
+                    .size(12.0)
+                    .color(theme.palette.label_secondary),
+            );
+        });
+}
+
+/// Master-detail scaffold: fixed left list column + flexible right pane.
+pub fn split_page(
+    ui: &mut egui::Ui,
+    _id: &'static str,
+    left: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
+    let theme = theme(ui.ctx());
+    let height = ui.available_height();
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(280.0, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::Frame::new()
+                    .fill(theme.palette.bg_base)
+                    .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(10, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_height(height - 20.0);
+                        left(ui);
+                    });
+            },
+        );
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            right(ui);
+        });
+    });
+}
+
+/// A labelled form field caption.
+pub fn field_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
+    ui.label(
+        RichText::new(label)
+            .size(12.0)
+            .color(theme.palette.label_secondary),
+    );
+    ui.add_space(4.0);
+}
+
+/// Bottom action bar: hint left, actions right.
+pub fn bottom_bar(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    hint: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+) {
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(hint)
+                .size(11.0)
+                .color(theme.palette.label_quaternary),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+}
+
+/// Truncate to `max` chars with an ellipsis.
+pub fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_owned()
+    } else {
+        let mut out: String = text.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}

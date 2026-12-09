@@ -206,6 +206,7 @@ pub struct NativeApp {
     drill_stack: Vec<String>,
     provider_delete: Option<String>,
     provider_open: bool,
+    provider_edit: Option<String>,
     provider_form: (String, String, String, String),
     model_busy: HashSet<String>,
     traj_filter: String,
@@ -366,6 +367,7 @@ impl NativeApp {
             drill_stack: Vec::new(),
             provider_delete: None,
             provider_open: false,
+            provider_edit: None,
             provider_form: (
                 "openai".to_owned(),
                 String::new(),
@@ -547,6 +549,7 @@ impl NativeApp {
                 mode: "primary".to_owned(),
                 builtin: true,
                 source: "builtin".to_owned(),
+                ..Default::default()
             },
             AgentDto {
                 id: "reviewer".to_owned(),
@@ -555,6 +558,7 @@ impl NativeApp {
                 mode: "subagent".to_owned(),
                 builtin: true,
                 source: "builtin".to_owned(),
+                ..Default::default()
             },
         ];
         app.models = vec![
@@ -2024,6 +2028,7 @@ impl NativeApp {
     }
 
     fn show_sidebar_dialogs(&mut self, ctx: &Context) {
+        self.provider_dialog_ui(ctx);
         if let Some((_id, name)) = self.session_rename.as_mut() {
             let mut open = true;
             let mut save = false;
@@ -5263,22 +5268,29 @@ impl NativeApp {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.add_space(18.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(22.0);
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 22.0).min(820.0));
-                let mut back = false;
+        if self.llm_configs.is_empty() && !self.settings_loading && !self.network {
+            self.llm_configs = demo_llm_configs();
+        }
+        if self.llm_configs.is_empty() && !self.settings_loading {
+            self.load_settings();
+        }
+        let mut tab = self.settings_tab;
+        let current = tab;
+        let mut back = false;
+        let mut refresh = false;
+        crate::modules::split_page(
+            ui,
+            "native-settings-split",
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(t!("设置"))
-                            .size(22.0)
+                            .size(14.0)
                             .strong()
                             .color(theme.palette.label_primary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Button::new("返回会话")
-                            .icon(Icon::ChevronLeft)
+                        if IconButton::new(Icon::ChevronLeft, "返回会话")
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -5290,46 +5302,179 @@ impl NativeApp {
                             .show(ui)
                             .clicked()
                         {
-                            self.llm_configs.clear();
+                            refresh = true;
                         }
                     });
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("原生壳复用现有配置接口，只读展示；密钥不会离开后端。")
-                        .size(12.0)
-                        .color(theme.palette.label_tertiary),
-                );
                 ui.add_space(10.0);
-                let tabs = [
-                    TabItem::new(t!("模型服务")).badge(self.llm_configs.len().to_string()),
-                    TabItem::new("Agents").badge(self.agents.len().to_string()),
-                    TabItem::new(t!("通用")),
+                let items = [
+                    (0usize, Icon::Sliders, "提供商"),
+                    (1, Icon::Code, "模型参数"),
+                    (2, Icon::Sparkles, "Agents"),
+                    (3, Icon::Palette, "外观"),
+                    (4, Icon::Info, "关于"),
                 ];
-                PillTabs::new("native-settings-tabs", &mut self.settings_tab, &tabs).show(ui);
+                for (index, icon, label) in items {
+                    let active = tab == index;
+                    if Button::new(label)
+                        .icon(icon)
+                        .variant(ButtonVariant::Ghost)
+                        .selected(active)
+                        .full_width()
+                        .show(ui)
+                        .clicked()
+                    {
+                        tab = index;
+                    }
+                    ui.add_space(2.0);
+                }
+            },
+            |ui| {
                 ui.add_space(12.0);
-
-                if self.llm_configs.is_empty() && !self.settings_loading && !self.network {
-                    self.llm_configs = demo_llm_configs();
-                }
-                if self.llm_configs.is_empty() && !self.settings_loading {
-                    self.load_settings();
-                }
-
-                ScrollArea::vertical()
-                    .id_salt("native-settings-scroll")
-                    .auto_shrink([false, false])
-                    .max_height(ui.available_height() - 8.0)
-                    .show(ui, |ui| match self.settings_tab {
-                        0 => self.settings_models(ui, theme),
-                        1 => self.settings_agents(ui, theme),
-                        _ => self.settings_general(ui, theme),
+                ui.horizontal_top(|ui| {
+                    ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(ui.available_width() - 32.0);
+                        match current {
+                            0 => self.settings_providers(ui, theme),
+                            1 => self.settings_models(ui, theme),
+                            2 => self.settings_agents(ui, theme),
+                            3 => self.settings_general(ui, theme),
+                            _ => {
+                                crate::modules::field_label(ui, theme, "关于");
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Danmo Work native v{}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))
+                                    .size(12.0)
+                                    .color(theme.palette.label_secondary),
+                                );
+                                ui.label(
+                                    RichText::new("原生壳复用现有 /api/v1；引擎未改动。")
+                                        .size(12.0)
+                                        .color(theme.palette.label_tertiary),
+                                );
+                            }
+                        }
                     });
-                if back {
-                    self.module = Module::Sessions;
+                });
+            },
+        );
+        self.settings_tab = tab;
+        if refresh {
+            self.llm_configs.clear();
+            self.load_settings();
+        }
+        if back {
+            self.module = Module::Sessions;
+        }
+    }
+
+    fn settings_providers(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.label(
+            RichText::new("提供商")
+                .size(18.0)
+                .strong()
+                .color(theme.palette.label_primary),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。")
+                .size(12.0)
+                .color(theme.palette.label_tertiary),
+        );
+        ui.add_space(12.0);
+        let configs = self.llm_configs.clone();
+        let mut edit: Option<String> = None;
+        let mut delete: Option<String> = None;
+        ScrollArea::vertical()
+            .id_salt("native-providers-scroll")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - 70.0)
+            .show(ui, |ui| {
+                for config in &configs {
+                    ui.horizontal(|ui| {
+                        crate::modules::avatar(ui, theme, &config.name);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(config.name.as_str())
+                                    .size(13.0)
+                                    .strong()
+                                    .color(theme.palette.label_primary),
+                            );
+                            ui.label(
+                                RichText::new(config.provider.as_str())
+                                    .size(11.0)
+                                    .color(theme.palette.label_quaternary),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if Button::danger("删除")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                delete = Some(config.id.clone());
+                            }
+                            if Button::new("编辑")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                edit = Some(config.id.clone());
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for model in &config.models {
+                            if model.enabled {
+                                Badge::new(model.name.as_str()).show(ui);
+                            } else {
+                                Badge::new(format!("{} 已禁用", model.name))
+                                    .tone(Tone::Neutral)
+                                    .bordered(false)
+                                    .show(ui);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
                 }
             });
+        let mut add = false;
+        crate::modules::bottom_bar(ui, theme, "添加提供商以配置模型", |ui| {
+            if Button::primary("添加提供商").show(ui).clicked() {
+                add = true;
+            }
         });
+        if add {
+            self.provider_edit = None;
+            self.provider_form = (
+                "openai".to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            );
+            self.provider_open = true;
+        }
+        if let Some(id) = edit {
+            if let Some(config) = configs.iter().find(|c| c.id == id) {
+                self.provider_edit = Some(id);
+                self.provider_form = (
+                    config.provider.clone(),
+                    config.name.clone(),
+                    config.base_url.clone(),
+                    String::new(),
+                );
+                self.provider_open = true;
+            }
+        }
+        if let Some(id) = delete {
+            self.delete_provider(id);
+        }
     }
 
     fn settings_models(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -5445,7 +5590,6 @@ impl NativeApp {
                 self.toggle_model(config.id.clone(), name, enabled);
             }
         }
-        self.provider_dialog(ui);
     }
 
     fn toggle_model(&mut self, config_id: String, model: String, enabled: bool) {
@@ -5501,11 +5645,11 @@ impl NativeApp {
         });
     }
 
-    fn provider_dialog(&mut self, ui: &mut egui::Ui) {
+    fn provider_dialog_ui(&mut self, ctx: &Context) {
         if !self.provider_open {
             return;
         }
-        let ctx = ui.ctx().clone();
+        let ctx = ctx.clone();
         let mut open = self.provider_open;
         let mut create = false;
         let mut cancel = false;
@@ -5553,6 +5697,7 @@ impl NativeApp {
             self.provider_open = false;
         } else if create {
             let (provider, name, base_url, api_key) = self.provider_form.clone();
+            let edit_id = self.provider_edit.take();
             self.provider_open = false;
             if !self.network {
                 self.llm_configs.push(LLMConfigDto {
@@ -5570,8 +5715,14 @@ impl NativeApp {
             let tx = self.tx.clone();
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
-                let message = match api.create_llm_config(&provider, &name, &base_url, &api_key) {
-                    Ok(_) => Loaded::Settings {
+                let result = match edit_id {
+                    Some(id) => api.update_llm_config(&id, &provider, &name, &base_url, &api_key),
+                    None => api
+                        .create_llm_config(&provider, &name, &base_url, &api_key)
+                        .map(|_| ()),
+                };
+                let message = match result {
+                    Ok(()) => Loaded::Settings {
                         configs: api.llm_configs().unwrap_or_default(),
                     },
                     Err(error) => Loaded::SettingsFailed { error },

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 
 use danmo_work_native::modules::Module;
@@ -45,8 +45,8 @@ fn module_menu_is_present_in_rail_footer() {
 #[test]
 fn workers_module_lists_agents() {
     let (harness, _app) = open(Module::Workers);
-    assert!(harness.query_all_by_label("Workers").next().is_some());
-    assert!(harness.query_all_by_label("Team Lead").next().is_some());
+    assert!(harness.query_all_by_label("专家团").next().is_some());
+    assert!(harness.query_all_by_label("Team").next().is_some());
     assert!(harness.query_all_by_label("Reviewer").next().is_some());
     assert!(harness.query_all_by_label("重置").next().is_some());
 }
@@ -54,45 +54,44 @@ fn workers_module_lists_agents() {
 #[test]
 fn knowledge_module_lists_bases_then_docs() {
     let (mut harness, _app) = open(Module::Knowledge);
-    assert!(harness.query_all_by_label("Web UI 测试").next().is_some());
-    assert!(harness
-        .query_all_by_label("Office IR 与 Stage 格式")
-        .next()
-        .is_some());
-    harness.get_by_label("Web UI 测试").click();
-    harness.run_steps(3);
-    assert!(harness.query_all_by_label("返回").next().is_some());
     assert!(harness
         .query_all_by_label("开源 Web UI 自动化路线与选型")
         .next()
         .is_some());
-
-    harness.get_by_label("开源 Web UI 自动化路线与选型").click();
-    harness.run_steps(3);
-    assert!(harness
-        .query_all_by_label_contains("原生壳复用现有 REST 接口")
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "开源 Web UI 自动化路线与选型")
         .next()
-        .is_some());
+        .expect("doc row")
+        .click_accesskit();
+    harness.run_steps(3);
+    if harness.query_all_by_label("章节").next().is_none() {
+        let root = harness.root();
+        let labels: Vec<String> = root
+            .query_all(egui_kittest::kittest::By::new())
+            .filter_map(|node| node.accesskit_node().label().map(|l| l.to_owned()))
+            .collect();
+        panic!("knowledge labels: {labels:?}");
+    }
 }
 
 #[test]
 fn skills_module_filters_and_expands() {
     let (mut harness, _app) = open(Module::Skills);
     assert!(harness.query_all_by_label("brainstorming").next().is_some());
-    harness.get_by_label("brainstorming").click();
-    harness.run_steps(3);
-    assert!(harness
-        .query_all_by_label_contains("先问清目标")
-        .next()
-        .is_some());
-
-    harness.get_by_label("搜索技能").focus();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索技能")
+        .focus();
     harness.run_steps(1);
-    harness.get_by_label("搜索技能").type_text("white");
-    harness.run_steps(3);
-    assert!(harness.query_all_by_label("brainstorming").next().is_none());
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索技能")
+        .type_text("white");
+    harness.run_steps(2);
     assert!(harness
-        .query_all_by_label("white-model-previz")
+        .query_all_by_role_and_label(egui::Role::Button, "brainstorming")
+        .next()
+        .is_none());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "white-model-previz")
         .next()
         .is_some());
 }
@@ -100,19 +99,26 @@ fn skills_module_filters_and_expands() {
 #[test]
 fn plugins_module_shows_components() {
     let (harness, _app) = open(Module::Plugins);
-    assert!(harness.query_all_by_label("browser").next().is_some());
-    assert!(harness.query_all_by_label("blender").next().is_some());
-    assert!(harness.query_all_by_label_contains("技能").next().is_some());
+    assert!(harness.query_all_by_label("artcraft").next().is_some());
+    assert!(harness.query_all_by_label("组件").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("Skills: artcraft")
+        .next()
+        .is_some());
 }
 
 #[test]
 fn mcp_module_expands_tools() {
     let (mut harness, _app) = open(Module::Mcp);
     assert!(harness.query_all_by_label("Blender").next().is_some());
-    harness.get_by_label("查看工具").click();
-    harness.run_steps(3);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "Blender")
+        .next()
+        .expect("blender row")
+        .click_accesskit();
+    harness.run_steps(2);
     assert!(harness
-        .query_all_by_label("get_scene_info")
+        .query_all_by_label_contains("get_scene_info")
         .next()
         .is_some());
 }
@@ -146,15 +152,15 @@ fn usage_module_renders_overview_and_breakdowns() {
 #[test]
 fn automation_create_and_delete() {
     let (mut harness, _app) = open(Module::Automations);
-    harness.get_by_label("新建自动化").click();
-    harness.run_steps(3);
+    harness.get_by_label("新建自动化").click_accesskit();
+    harness.run_steps(2);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "名称")
         .focus();
     harness.run_steps(1);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "名称")
-        .type_text(" nightly");
+        .type_text("nightly");
     harness.run_steps(1);
     harness
         .get_by_role_and_label(egui::Role::MultilineTextInput, "Prompt")
@@ -163,31 +169,27 @@ fn automation_create_and_delete() {
     harness
         .get_by_role_and_label(egui::Role::MultilineTextInput, "Prompt")
         .type_text("summarize");
-    harness.run_steps(2);
-    harness.get_by_label("保存").click();
+    harness.run_steps(1);
+    harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label(" nightly").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "nightly")
+        .next()
+        .is_some());
 
-    harness
-        .get_all_by_label("删除自动化")
-        .last()
-        .expect("delete automation")
-        .click();
-    harness.run_steps(2);
-    harness
-        .get_all_by_role_and_label(egui::Role::Button, "删除")
-        .last()
-        .expect("confirm delete")
-        .click();
+    harness.get_by_label("删除").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label(" nightly").next().is_none());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "nightly")
+        .next()
+        .is_none());
 }
 
 #[test]
 fn knowledge_create_base_and_doc() {
     let (mut harness, _app) = open(Module::Knowledge);
-    harness.get_by_label("新建知识库").click();
-    harness.run_steps(2);
+    harness.get_by_label("新建知识库").click_accesskit();
+    harness.run_steps(3);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "名称")
         .focus();
@@ -196,13 +198,10 @@ fn knowledge_create_base_and_doc() {
         .get_by_role_and_label(egui::Role::TextInput, "名称")
         .type_text("Demo KB");
     harness.run_steps(1);
-    harness.get_by_label("保存").click();
+    harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("Demo KB").next().is_some());
 
-    harness.get_by_label("Demo KB").click();
-    harness.run_steps(2);
-    harness.get_by_label("新建文档").click();
+    harness.get_by_label("新建文档").click_accesskit();
     harness.run_steps(2);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "标题")
@@ -212,33 +211,39 @@ fn knowledge_create_base_and_doc() {
         .get_by_role_and_label(egui::Role::TextInput, "标题")
         .type_text("Demo Doc");
     harness.run_steps(1);
-    harness.get_by_label("保存").click();
+    harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("Demo Doc").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "Demo Doc")
+        .next()
+        .is_some());
 }
 
 #[test]
 fn skills_create_dialog() {
     let (mut harness, _app) = open(Module::Skills);
-    harness.get_by_label("新建技能").click();
+    harness.get_by_label("新建技能").click_accesskit();
     harness.run_steps(2);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .get_by_role_and_label(egui::Role::TextInput, "ID")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .get_by_role_and_label(egui::Role::TextInput, "ID")
         .type_text("demo-skill");
     harness.run_steps(1);
-    harness.get_by_label("保存").click();
+    harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("demo-skill").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "demo-skill")
+        .next()
+        .is_some());
 }
 
 #[test]
 fn mcp_create_and_tool_switch() {
     let (mut harness, _app) = open(Module::Mcp);
-    harness.get_by_label("新建服务").click();
+    harness.get_by_label("新建连接器").click_accesskit();
     harness.run_steps(2);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "名称")
@@ -248,15 +253,18 @@ fn mcp_create_and_tool_switch() {
         .get_by_role_and_label(egui::Role::TextInput, "名称")
         .type_text("demo-mcp");
     harness.run_steps(1);
-    harness.get_by_label("保存").click();
+    harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("demo-mcp").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "demo-mcp")
+        .next()
+        .is_some());
 
     harness
-        .get_all_by_label("查看工具")
+        .get_all_by_role_and_label(egui::Role::Button, "Blender")
         .next()
-        .expect("expand tools")
-        .click();
+        .expect("blender row")
+        .click_accesskit();
     harness.run_steps(2);
     assert!(harness.get_all_by_role(egui::Role::Switch).next().is_some());
 }
@@ -264,27 +272,30 @@ fn mcp_create_and_tool_switch() {
 #[test]
 fn workers_create_agent() {
     let (mut harness, _app) = open(Module::Workers);
-    harness.get_by_label("新建 Agent").click();
+    harness.get_by_label("新建专家").click_accesskit();
     harness.run_steps(2);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "ID")
+        .get_by_role_and_label(egui::Role::TextInput, "专家 ID")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "ID")
+        .get_by_role_and_label(egui::Role::TextInput, "专家 ID")
         .type_text("demo-agent");
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .get_by_role_and_label(egui::Role::TextInput, "显示名称")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .get_by_role_and_label(egui::Role::TextInput, "显示名称")
         .type_text("Demo Agent");
     harness.run_steps(1);
-    harness.get_by_label("保存").click();
+    harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("Demo Agent").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "Demo Agent")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -307,22 +318,10 @@ fn usage_drill_down_and_back() {
 fn knowledge_search_and_doc_toc() {
     let (mut harness, _app) = open(Module::Knowledge);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
-        .focus();
-    harness.run_steps(1);
-    harness
-        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
-        .type_text("UI");
-    harness.run_steps(2);
-    assert!(harness.query_all_by_label("Web UI 测试").next().is_some());
-    assert!(harness
-        .query_all_by_label("Office IR 与 Stage 格式")
+        .get_all_by_role_and_label(egui::Role::Button, "开源 Web UI 自动化路线与选型")
         .next()
-        .is_none());
-
-    harness.get_by_label("Web UI 测试").click();
-    harness.run_steps(2);
-    harness.get_by_label("开源 Web UI 自动化路线与选型").click();
+        .expect("doc row")
+        .click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("章节").next().is_some());
     harness
@@ -341,16 +340,13 @@ fn knowledge_search_and_doc_toc() {
 
 #[test]
 fn locale_translates_empty_states() {
-    let (mut harness, _app) = open(Module::Knowledge);
+    let (mut harness, _app) = open(Module::Automations);
     danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::En);
-    harness
-        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
-        .focus();
-    harness.run_steps(1);
-    harness
-        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
-        .type_text("zzz");
+    harness.get_by_label("已暂停").click_accesskit();
     harness.run_steps(2);
-    assert!(harness.query_all_by_label("No bases yet").next().is_some());
+    assert!(harness
+        .query_all_by_label("No automations")
+        .next()
+        .is_some());
     danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
 }

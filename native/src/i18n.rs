@@ -218,6 +218,13 @@ const EN: &[(&str, &str)] = &[
     ),
     ("项目", "Project"),
     ("还没有知识库", "No bases yet"),
+    ("暂无自动化", "No automations"),
+    ("选择或新建文档", "Select or create a document"),
+    ("选择技能", "Select a skill"),
+    ("选择专家", "Select an expert"),
+    ("选择连接器", "Select a connector"),
+    ("选择插件", "Select a plugin"),
+    ("选择或新建自动化", "Select or create an automation"),
     (
         "点击「新建知识库」创建第一个。",
         "Create your first base with New base.",

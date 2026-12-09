@@ -1,280 +1,251 @@
-//! Skills module: installed skills from `/skills`.
+//! Skills (技能库): master-detail list + editor, mirroring the Web view.
 
-use crate::t;
-use std::collections::HashSet;
-
-use danmo_ui::egui::{self, RichText, ScrollArea};
-use danmo_ui::markdown::MarkdownView;
+use danmo_ui::egui::{self, Margin, RichText, ScrollArea};
 use danmo_ui::prelude::*;
 
 use super::dto::Skill;
-use super::{empty_block, error_block, loading_block, page_header, source_tone, ModuleCtx, Remote};
+use super::{avatar, bottom_bar, field_label, split_page, ModuleCtx, Remote};
 
 #[derive(Default)]
 pub struct SkillsModule {
     skills: Remote<Vec<Skill>>,
+    selected: Option<String>,
+    form: Option<Skill>,
+    market_tab: bool,
     filter: String,
-    expanded: HashSet<String>,
-    editor: Option<(Option<String>, String, String, String)>,
-    delete_confirm: Option<String>,
 }
 
 impl SkillsModule {
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
-        let refresh = page_header(
-            ui,
-            ctx.theme,
-            "技能",
-            "技能来自 GET /skills，包含内置、市场与用户自定义。",
-        );
-        if refresh {
-            self.skills.reset();
-        }
         if !ctx.network {
             self.seed_demo();
         }
         ctx.load(&mut self.skills, |api| api.get_json("/skills"));
-
-        if Button::new(t!("新建技能"))
-            .icon(Icon::Plus)
-            .size(ControlSize::Small)
-            .show(ui)
-            .clicked()
-        {
-            self.editor = Some((None, String::new(), String::new(), String::new()));
+        let all = self.skills.value().cloned().unwrap_or_default();
+        let filter = self.filter.trim().to_lowercase();
+        let items: Vec<Skill> = all
+            .iter()
+            .filter(|s| {
+                filter.is_empty()
+                    || s.id.to_lowercase().contains(&filter)
+                    || s.name.to_lowercase().contains(&filter)
+            })
+            .cloned()
+            .collect();
+        if self.form.is_none() {
+            if let Some(first) = items.first() {
+                self.selected = Some(first.id.clone());
+                self.form = Some(first.clone());
+            }
         }
-        ui.add_space(8.0);
-        TextInput::new(&mut self.filter)
-            .hint("搜索技能")
-            .icon(Icon::Search)
-            .accessible_name("搜索技能")
-            .show(ui);
-        ui.add_space(8.0);
-
-        ScrollArea::vertical()
-            .id_salt("native-skills-scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if let Some(error) = self.skills.error().cloned() {
-                    error_block(ui, error.as_str());
-                    return;
-                }
-                let Some(skills) = self.skills.value().cloned() else {
-                    if self.skills.loading() {
-                        loading_block(ui);
-                    }
-                    return;
-                };
-                let filter = self.filter.trim().to_lowercase();
-                let visible: Vec<&Skill> = skills
-                    .iter()
-                    .filter(|skill| {
-                        filter.is_empty()
-                            || skill.name.to_lowercase().contains(&filter)
-                            || skill.description.to_lowercase().contains(&filter)
-                            || skill.id.to_lowercase().contains(&filter)
-                    })
-                    .collect();
-                if visible.is_empty() {
-                    empty_block(
-                        ui,
-                        Icon::Grid,
-                        "没有匹配的技能",
-                        "换个关键字，或在 Web 技能页安装。",
-                    );
-                    return;
-                }
+        let selected_id = self.selected.clone();
+        let mut select: Option<String> = None;
+        let mut new_request = false;
+        let mut market = self.market_tab;
+        let mut filter_input = self.filter.clone();
+        split_page(
+            ui,
+            "native-skills-split",
+            |ui| {
+                ui.label(
+                    RichText::new("技能库")
+                        .size(14.0)
+                        .strong()
+                        .color(ctx.theme.palette.label_primary),
+                );
+                ui.add_space(8.0);
+                let tabs = [(false, "本地"), (true, "市场")];
+                Segmented::new("native-skills-source", &mut market, &tabs)
+                    .full_width(true)
+                    .show(ui);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    Badge::new(format!("{} 个", visible.len())).show(ui);
+                    ui.label(
+                        RichText::new("技能")
+                            .size(11.0)
+                            .color(ctx.theme.palette.label_tertiary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if IconButton::new(Icon::Plus, "新建技能")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            new_request = true;
+                        }
+                    });
                 });
+                ui.add_space(4.0);
+                TextInput::new(&mut filter_input)
+                    .accessible_name("搜索技能")
+                    .hint("搜索技能")
+                    .icon(Icon::Search)
+                    .show(ui);
                 ui.add_space(6.0);
-                for skill in visible {
-                    let expanded = self.expanded.contains(&skill.id);
-                    let theme = ctx.theme;
-                    let response = egui::Frame::new()
-                        .fill(theme.palette.surface_inset)
-                        .corner_radius(egui::CornerRadius::same(theme.radius.card))
-                        .inner_margin(egui::Margin::symmetric(12, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(skill.name.as_str())
-                                        .size(13.0)
-                                        .strong()
-                                        .color(theme.palette.label_primary),
-                                );
-                                if !skill.source.is_empty() {
-                                    Badge::new(skill.source.as_str())
-                                        .tone(source_tone(skill.source.as_str()))
-                                        .bordered(false)
-                                        .show(ui);
-                                }
-                                if skill.builtin {
-                                    Badge::new("内置").bordered(false).show(ui);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if IconButton::new(Icon::Trash, t!("删除技能"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            self.delete_confirm = Some(skill.id.clone());
-                                        }
-                                        if IconButton::new(Icon::Code, t!("编辑技能"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            self.editor = Some((
-                                                Some(skill.id.clone()),
-                                                skill.name.clone(),
-                                                skill.description.clone(),
-                                                skill.body.clone(),
-                                            ));
-                                        }
-                                        let icon = if expanded {
-                                            Icon::ChevronDown
-                                        } else {
-                                            Icon::ChevronRight
-                                        };
-                                        icon.paint(
-                                            ui.painter(),
-                                            egui::Rect::from_min_size(
-                                                ui.cursor().min,
-                                                egui::Vec2::splat(12.0),
-                                            ),
-                                            theme.palette.label_quaternary,
+                ScrollArea::vertical()
+                    .id_salt("native-skills-list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for item in &items {
+                            let active = selected_id.as_deref() == Some(item.id.as_str());
+                            let response = egui::Frame::new()
+                                .fill(if active {
+                                    ctx.theme.palette.accent_surface
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(6, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        avatar(ui, ctx.theme, &item.id);
+                                        ui.label(
+                                            RichText::new(item.id.as_str())
+                                                .size(12.0)
+                                                .color(ctx.theme.palette.label_primary),
                                         );
-                                    },
-                                );
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            let row_label = item.id.clone();
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    row_label.clone(),
+                                )
                             });
-                            if !skill.description.is_empty() {
-                                ui.label(
-                                    RichText::new(skill.description.as_str())
-                                        .size(11.0)
-                                        .color(theme.palette.label_tertiary),
-                                );
+                            if response.clicked() {
+                                select = Some(item.id.clone());
                             }
-                            if expanded && !skill.body.trim().is_empty() {
-                                ui.add_space(8.0);
-                                ui.separator();
-                                ui.add_space(8.0);
-                                let mut markdown =
-                                    MarkdownView::new(skill.body.clone()).selectable(true);
-                                markdown.show(ui);
-                            }
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if response.clicked() && !self.expanded.remove(&skill.id) {
-                        self.expanded.insert(skill.id.clone());
-                    }
-                    if self.delete_confirm.as_deref() == Some(skill.id.as_str()) {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("删除该技能？")
-                                    .size(11.0)
-                                    .color(ctx.theme.palette.label_secondary),
-                            );
-                            if Button::new(t!("取消"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                self.delete_confirm = None;
-                            }
-                            if Button::danger(t!("删除"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                self.delete_confirm = None;
-                                if ctx.network {
-                                    let _ = ctx.api.delete_skill(&skill.id);
-                                    self.skills.reset();
-                                } else if let Some(items) = self.skills.value().cloned() {
-                                    let kept: Vec<Skill> =
-                                        items.into_iter().filter(|s| s.id != skill.id).collect();
-                                    self.skills.set(kept);
-                                }
-                            }
-                        });
-                    }
-                    ui.add_space(6.0);
-                }
+                            ui.add_space(2.0);
+                        }
+                    });
+            },
+            |ui| self.detail(ui, ctx),
+        );
+        self.market_tab = market;
+        self.filter = filter_input;
+        if new_request {
+            self.selected = None;
+            self.form = Some(Skill {
+                source: "user".to_owned(),
+                ..Default::default()
             });
-        self.editor_dialog(ui, ctx);
+        }
+        if let Some(id) = select {
+            self.selected = Some(id.clone());
+            self.form = all.iter().find(|s| s.id == id).cloned();
+        }
     }
 
-    fn editor_dialog(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
-        let Some((_id, name, description, body)) = self.editor.as_mut() else {
+    fn detail(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let theme = ctx.theme;
+        let Some(mut form) = self.form.clone() else {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("选择技能")
+                        .size(13.0)
+                        .color(theme.palette.label_tertiary),
+                );
+            });
             return;
         };
-        let egui_ctx = ui.ctx().clone();
-        let mut open = true;
         let mut save = false;
-        let mut cancel = false;
-        danmo_ui::widgets::Dialog::new("native-skill-editor", "技能")
-            .width(640.0)
-            .show(&egui_ctx, &mut open, |ui| {
-                TextInput::new(name).label(t!("名称")).show(ui);
-                ui.add_space(6.0);
-                TextInput::new(description)
-                    .label(t!("描述"))
-                    .multiline(2)
-                    .show(ui);
-                ui.add_space(6.0);
-                TextInput::new(body)
-                    .label("SKILL.md")
-                    .multiline(12)
+        let mut delete = false;
+        ui.add_space(12.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width() - 32.0);
+                ui.label(
+                    RichText::new(if form.id.is_empty() {
+                        "新建技能"
+                    } else {
+                        form.id.as_str()
+                    })
+                    .size(18.0)
+                    .strong()
+                    .color(theme.palette.label_primary),
+                );
+                ui.add_space(4.0);
+                Badge::new(if form.builtin { "内置" } else { "用户" })
+                    .bordered(false)
                     .show(ui);
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if Button::new(t!("取消")).show(ui).clicked() {
-                        cancel = true;
-                    }
-                    if Button::primary(t!("保存"))
-                        .enabled(!name.trim().is_empty())
-                        .show(ui)
-                        .clicked()
-                    {
+                ScrollArea::vertical()
+                    .id_salt("native-skill-detail")
+                    .auto_shrink([false, false])
+                    .max_height(ui.available_height() - 60.0)
+                    .show(ui, |ui| {
+                        ui.columns(2, |cols| {
+                            field_label(&mut cols[0], theme, "ID");
+                            TextInput::new(&mut form.id)
+                                .accessible_name("ID")
+                                .show(&mut cols[0]);
+                            field_label(&mut cols[1], theme, "名称");
+                            TextInput::new(&mut form.name)
+                                .accessible_name("名称")
+                                .show(&mut cols[1]);
+                        });
+                        ui.add_space(10.0);
+                        field_label(ui, theme, "描述");
+                        TextInput::new(&mut form.description)
+                            .accessible_name("描述")
+                            .multiline(3)
+                            .show(ui);
+                        ui.add_space(10.0);
+                        field_label(ui, theme, "SKILL.md");
+                        TextInput::new(&mut form.body)
+                            .accessible_name("SKILL.md")
+                            .multiline(14)
+                            .show(ui);
+                    });
+                bottom_bar(ui, theme, "⌘S 保存", |ui| {
+                    if Button::primary("保存").show(ui).clicked() {
                         save = true;
+                    }
+                    if Button::danger("删除").show(ui).clicked() {
+                        delete = true;
                     }
                 });
             });
-        if cancel || !open {
-            self.editor = None;
-        } else if save {
-            let (id, name, description, body) = self.editor.take().unwrap();
+        });
+        let id = form.id.clone();
+        self.form = Some(form.clone());
+        if save {
             if ctx.network {
-                let _ = ctx
-                    .api
-                    .save_skill(id.as_deref(), &name, &description, &body);
+                let _ = ctx.api.save_skill(
+                    if id.is_empty() { None } else { Some(&id) },
+                    &form.name,
+                    &form.description,
+                    &form.body,
+                );
                 self.skills.reset();
             } else if let Some(items) = self.skills.value().cloned() {
                 let mut kept = items;
-                match &id {
-                    Some(id) => {
-                        if let Some(item) = kept.iter_mut().find(|s| &s.id == id) {
-                            item.name = name.clone();
-                            item.description = description.clone();
-                            item.body = body.clone();
-                        }
-                    }
-                    None => kept.push(Skill {
-                        id: name.clone(),
-                        name: name.clone(),
-                        description: description.clone(),
-                        body: body.clone(),
-                        source: "user".to_owned(),
-                        ..Default::default()
-                    }),
+                if let Some(item) = kept.iter_mut().find(|s| s.id == id) {
+                    *item = form.clone();
+                } else {
+                    kept.push(form.clone());
                 }
                 self.skills.set(kept);
             }
+            self.selected = Some(id.clone());
+        }
+        if delete && !id.is_empty() {
+            if ctx.network {
+                let _ = ctx.api.delete_skill(&id);
+                self.skills.reset();
+            } else if let Some(items) = self.skills.value().cloned() {
+                let kept: Vec<Skill> = items.into_iter().filter(|s| s.id != id).collect();
+                self.skills.set(kept);
+            }
+            self.form = None;
+            self.selected = None;
         }
     }
 
@@ -286,19 +257,19 @@ impl SkillsModule {
             Skill {
                 id: "brainstorming".to_owned(),
                 name: "brainstorming".to_owned(),
-                description: "在动手前澄清意图、需求与设计。".to_owned(),
-                source: "builtin".to_owned(),
+                description: "Clarify intent before building.".to_owned(),
                 builtin: true,
-                license: "MIT".to_owned(),
+                source: "builtin".to_owned(),
                 body: "# Brainstorming\n\n先问清目标，再给方案。".to_owned(),
                 ..Default::default()
             },
             Skill {
                 id: "white-model-previz".to_owned(),
                 name: "white-model-previz".to_owned(),
-                description: "分镜驱动的 Blender 白模预演。".to_owned(),
-                source: "market".to_owned(),
-                body: "# 白模预演\n\n1. 读分镜\n2. 摆机位\n3. 渲预览".to_owned(),
+                description: "Blender blockout previz.".to_owned(),
+                builtin: true,
+                source: "builtin".to_owned(),
+                body: "# 白模预演".to_owned(),
                 ..Default::default()
             },
         ]);

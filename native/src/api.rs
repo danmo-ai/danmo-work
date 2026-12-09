@@ -35,7 +35,7 @@ pub struct SessionDto {
 }
 
 /// Agent summary from `GET /agents`.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDto {
     #[serde(default)]
@@ -51,6 +51,22 @@ pub struct AgentDto {
     pub builtin: bool,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub steps: i64,
+    #[serde(default)]
+    pub persona: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub can_delegate: bool,
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
+    #[serde(default)]
+    pub knowledge_ids: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -981,6 +997,24 @@ impl Api {
             ),
             serde_json::json!({ "enabled": enabled }),
         )
+    }
+
+    pub fn update_llm_config(
+        &self,
+        config_id: &str,
+        provider: &str,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({ "provider": provider, "name": name });
+        if !base_url.trim().is_empty() {
+            body["baseUrl"] = serde_json::Value::String(base_url.trim().to_owned());
+        }
+        if !api_key.trim().is_empty() {
+            body["apiKey"] = serde_json::Value::String(api_key.trim().to_owned());
+        }
+        self.put_action(&format!("/llm/configs/{config_id}"), body)
     }
 
     pub fn delete_llm_config(&self, config_id: &str) -> Result<(), String> {

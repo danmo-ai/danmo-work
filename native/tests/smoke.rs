@@ -406,7 +406,7 @@ fn settings_page_lists_models_and_agents() {
 
     harness.get_by_label("设置").click();
     harness.run_steps(4);
-    assert!(harness.query_all_by_label("模型服务").next().is_some());
+    assert!(harness.query_all_by_label("提供商").next().is_some());
     assert!(harness.query_all_by_label("Anthropic").next().is_some());
     assert!(harness.query_all_by_label("DeepSeek").next().is_some());
 
@@ -415,7 +415,7 @@ fn settings_page_lists_models_and_agents() {
     assert!(harness.query_all_by_label("Team Lead").next().is_some());
     assert!(harness.query_all_by_label("Reviewer").next().is_some());
 
-    harness.get_by_label("通用").click();
+    harness.get_by_label("外观").click();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("版本").next().is_some());
 
@@ -615,6 +615,8 @@ fn settings_model_switch_toggles() {
     harness.run_steps(4);
     harness.get_by_label("设置").click();
     harness.run_steps(4);
+    harness.get_by_label("模型参数").click();
+    harness.run_steps(3);
 
     harness
         .get_by_role_and_label(egui::Role::Switch, "claude-sonnet-4.6")
@@ -633,7 +635,7 @@ fn settings_provider_create_dialog() {
     harness.get_by_label("设置").click();
     harness.run_steps(4);
 
-    harness.get_by_label("添加模型服务").click();
+    harness.get_by_label("添加提供商").click();
     harness.run_steps(3);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "名称")
@@ -848,7 +850,7 @@ fn locale_switch_translates_chrome() {
     harness.run_steps(4);
     harness.get_by_label("设置").click();
     harness.run_steps(4);
-    harness.get_by_label("通用").click();
+    harness.get_by_label("外观").click();
     harness.run_steps(3);
     harness
         .get_all_by_role(egui::Role::ComboBox)

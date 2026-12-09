@@ -113,7 +113,7 @@ pub struct PluginComponents {
 
 // -------------------------------------------------------------------- mcp
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServer {
     #[serde(default)]
@@ -131,6 +131,10 @@ pub struct McpServer {
     #[serde(default)]
     pub url: String,
     #[serde(default)]
+    pub env: String,
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub ambient_mount: bool,
@@ -144,7 +148,7 @@ pub struct McpServer {
     pub status: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTool {
     #[serde(default)]
