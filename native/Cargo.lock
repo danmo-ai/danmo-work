@@ -208,10 +208,7 @@ dependencies = [
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
- "betteroffice-docx-raster",
  "betteroffice-fonts",
- "betteroffice-ooxml-text",
- "serde_json",
  "sha2",
 ]
 
@@ -1080,11 +1077,19 @@ name = "danmo-word"
 version = "0.15.0"
 dependencies = [
  "betteroffice-docx",
+ "betteroffice-docx-edit",
+ "betteroffice-docx-layout",
+ "betteroffice-docx-parse",
+ "betteroffice-docx-raster",
+ "betteroffice-fonts",
+ "betteroffice-ooxml-text",
+ "betteroffice-opc",
  "danmo-document-core",
  "danmo-ui-core",
  "danmo-ui-egui",
  "egui",
  "image",
+ "serde_json",
 ]
 
 [[package]]

@@ -14,6 +14,10 @@ pub struct KnowledgeModule {
     doc: Remote<KnowledgeDoc>,
     kb: Option<KnowledgeBase>,
     doc_id: Option<String>,
+    base_editor: Option<(Option<String>, String, String)>,
+    base_delete: Option<String>,
+    doc_editor: Option<(Option<String>, String, String)>,
+    doc_delete: Option<String>,
 }
 
 impl KnowledgeModule {
@@ -113,6 +117,147 @@ impl KnowledgeModule {
                     self.base_list(ui, ctx);
                 }
             });
+        self.editors(ui, ctx);
+    }
+
+    fn editors(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let egui_ctx = ui.ctx().clone();
+        if let Some((_id, name, description)) = self.base_editor.as_mut() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-kb-editor", "知识库")
+                .width(440.0)
+                .show(&egui_ctx, &mut open, |ui| {
+                    TextInput::new(name).label("名称").show(ui);
+                    ui.add_space(6.0);
+                    TextInput::new(description)
+                        .label("描述")
+                        .multiline(3)
+                        .show(ui);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary("保存")
+                            .enabled(!name.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
+                });
+            if cancel || !open {
+                self.base_editor = None;
+            } else if save {
+                let (id, name, description) = self.base_editor.take().unwrap();
+                if ctx.network {
+                    match &id {
+                        Some(id) => {
+                            let _ = ctx.api.update_base(id, &name, &description);
+                        }
+                        None => {
+                            let _ = ctx.api.create_base(&name, &description);
+                        }
+                    }
+                    self.bases.reset();
+                } else if let Some(items) = self.bases.value().cloned() {
+                    let mut kept = items;
+                    match &id {
+                        Some(id) => {
+                            if let Some(item) = kept.iter_mut().find(|b| &b.id == id) {
+                                item.name = name.clone();
+                                item.description = description.clone();
+                            }
+                        }
+                        None => kept.push(KnowledgeBase {
+                            id: format!("kb-demo-{}", kept.len() + 1),
+                            name: name.clone(),
+                            description: description.clone(),
+                            ..Default::default()
+                        }),
+                    }
+                    self.bases.set(kept);
+                }
+            }
+        }
+        if let Some((_id, title, content)) = self.doc_editor.as_mut() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-doc-editor", "文档")
+                .width(640.0)
+                .show(&egui_ctx, &mut open, |ui| {
+                    TextInput::new(title).label("标题").show(ui);
+                    ui.add_space(6.0);
+                    TextInput::new(content)
+                        .label("Markdown")
+                        .multiline(12)
+                        .show(ui);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary("保存")
+                            .enabled(!title.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
+                });
+            if cancel || !open {
+                self.doc_editor = None;
+            } else if save {
+                let (id, title, content) = self.doc_editor.take().unwrap();
+                let kb_id = self.kb.as_ref().map(|kb| kb.id.clone()).unwrap_or_default();
+                if ctx.network {
+                    match &id {
+                        Some(id) => {
+                            let _ = ctx.api.update_doc(id, &title, &content);
+                        }
+                        None => {
+                            let _ = ctx.api.create_doc(&kb_id, &title, &content);
+                        }
+                    }
+                    self.docs.reset();
+                    self.doc.reset();
+                } else {
+                    if let Some(items) = self.docs.value().cloned() {
+                        let mut kept = items;
+                        match &id {
+                            Some(id) => {
+                                if let Some(item) = kept.iter_mut().find(|d| &d.id == id) {
+                                    item.title = title.clone();
+                                    item.content = content.clone();
+                                }
+                            }
+                            None => kept.push(KnowledgeDoc {
+                                id: format!("doc-demo-{}", kept.len() + 1),
+                                kb_id: kb_id.clone(),
+                                title: title.clone(),
+                                content: content.clone(),
+                                ..Default::default()
+                            }),
+                        }
+                        self.docs.set(kept);
+                    }
+                    if let Some(id) = &id {
+                        self.doc.set(KnowledgeDoc {
+                            id: id.clone(),
+                            kb_id,
+                            title,
+                            content,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
     }
 
     fn base_list(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
@@ -127,12 +272,21 @@ impl KnowledgeModule {
             }
             return;
         };
+        if Button::new("新建知识库")
+            .icon(Icon::Plus)
+            .size(ControlSize::Small)
+            .show(ui)
+            .clicked()
+        {
+            self.base_editor = Some((None, String::new(), String::new()));
+        }
+        ui.add_space(8.0);
         if bases.is_empty() {
             empty_block(
                 ui,
                 Icon::FileText,
                 "还没有知识库",
-                "在 Web 知识库页创建后会出现在这里。",
+                "点击「新建知识库」创建第一个。",
             );
             return;
         }
@@ -169,11 +323,64 @@ impl KnowledgeModule {
                                 .color(theme.palette.label_tertiary),
                         );
                     }
-                    ui.label(
-                        RichText::new(base.id.as_str())
-                            .size(10.0)
-                            .color(theme.palette.label_quaternary),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(base.id.as_str())
+                                .size(10.0)
+                                .color(theme.palette.label_quaternary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if IconButton::new(Icon::Trash, "删除知识库")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.base_delete = Some(base.id.clone());
+                            }
+                            if IconButton::new(Icon::Code, "编辑知识库")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.base_editor = Some((
+                                    Some(base.id.clone()),
+                                    base.name.clone(),
+                                    base.description.clone(),
+                                ));
+                            }
+                        });
+                    });
+                    if self.base_delete.as_deref() == Some(base.id.as_str()) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("删除知识库及其文档？")
+                                    .size(11.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                            if Button::new("取消")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.base_delete = None;
+                            }
+                            if Button::danger("删除")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.base_delete = None;
+                                if ctx.network {
+                                    let _ = ctx.api.delete_base(&base.id);
+                                    self.bases.reset();
+                                } else if let Some(items) = self.bases.value().cloned() {
+                                    let kept: Vec<KnowledgeBase> =
+                                        items.into_iter().filter(|b| b.id != base.id).collect();
+                                    self.bases.set(kept);
+                                }
+                            }
+                        });
+                    }
                 })
                 .response
                 .interact(egui::Sense::click());
@@ -204,12 +411,21 @@ impl KnowledgeModule {
             }
             return;
         };
+        if Button::new("新建文档")
+            .icon(Icon::Plus)
+            .size(ControlSize::Small)
+            .show(ui)
+            .clicked()
+        {
+            self.doc_editor = Some((None, String::new(), String::new()));
+        }
+        ui.add_space(8.0);
         if docs.is_empty() {
             empty_block(
                 ui,
                 Icon::FileText,
                 "这个知识库还没有文档",
-                "在 Web 中导入 Markdown 后会出现在这里。",
+                "点击「新建文档」写入第一篇 Markdown。",
             );
             return;
         }
@@ -271,7 +487,60 @@ impl KnowledgeModule {
                         .color(theme.palette.label_quaternary),
                 );
             }
+            if Button::new("编辑文档")
+                .icon(Icon::Code)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                self.doc_editor =
+                    Some((Some(doc.id.clone()), doc.title.clone(), doc.content.clone()));
+            }
+            if IconButton::new(Icon::Trash, "删除文档")
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                self.doc_delete = Some(doc.id.clone());
+            }
         });
+        if self.doc_delete.as_deref() == Some(doc.id.as_str()) {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("删除该文档？")
+                        .size(11.0)
+                        .color(theme.palette.label_secondary),
+                );
+                if Button::new("取消")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.doc_delete = None;
+                }
+                if Button::danger("删除")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.doc_delete = None;
+                    if ctx.network {
+                        let _ = ctx.api.delete_doc(&doc.id);
+                        self.docs.reset();
+                        self.doc.reset();
+                        self.doc_id = None;
+                    } else {
+                        if let Some(items) = self.docs.value().cloned() {
+                            let kept: Vec<KnowledgeDoc> =
+                                items.into_iter().filter(|d| d.id != doc.id).collect();
+                            self.docs.set(kept);
+                        }
+                        self.doc_id = None;
+                        self.doc.reset();
+                    }
+                }
+            });
+        }
         ui.add_space(8.0);
         if doc.content.trim().is_empty() {
             empty_block(

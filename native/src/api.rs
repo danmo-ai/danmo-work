@@ -306,6 +306,18 @@ pub struct GitFileChangeDto {
     pub staged: bool,
 }
 
+/// Branch list from `GET /projects/:id/git-branches`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchesDto {
+    #[serde(default)]
+    pub current: String,
+    #[serde(default)]
+    pub branches: Vec<String>,
+    #[serde(default)]
+    pub error: String,
+}
+
 /// Unified diff from `GET /projects/:id/git-diff`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -577,6 +589,142 @@ impl Api {
             encode_query(scope_id),
             encode_query(key)
         ))
+    }
+
+    // ---------------------------------------------------------- knowledge
+
+    pub fn create_base(&self, name: &str, description: &str) -> Result<(), String> {
+        self.post_action_value(
+            "/knowledge/bases",
+            serde_json::json!({ "name": name, "description": description }),
+        )
+    }
+
+    pub fn update_base(&self, id: &str, name: &str, description: &str) -> Result<(), String> {
+        self.put_action(
+            &format!("/knowledge/bases/{id}"),
+            serde_json::json!({ "name": name, "description": description }),
+        )
+    }
+
+    pub fn delete_base(&self, id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/knowledge/bases/{id}"))
+    }
+
+    pub fn create_doc(&self, kb_id: &str, title: &str, content: &str) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/knowledge/bases/{kb_id}/docs"),
+            serde_json::json!({ "title": title, "content": content }),
+        )
+    }
+
+    pub fn update_doc(&self, doc_id: &str, title: &str, content: &str) -> Result<(), String> {
+        self.put_action(
+            &format!("/knowledge/docs/{doc_id}"),
+            serde_json::json!({ "title": title, "content": content }),
+        )
+    }
+
+    pub fn delete_doc(&self, doc_id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/knowledge/docs/{doc_id}"))
+    }
+
+    // ------------------------------------------------------------- skills
+
+    pub fn save_skill(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        description: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        let mut payload = serde_json::json!({
+            "name": name,
+            "description": description,
+            "body": body,
+        });
+        if let Some(id) = id {
+            payload["id"] = serde_json::Value::String(id.to_owned());
+            self.put_action(&format!("/skills/{id}"), payload)
+        } else {
+            self.post_action_value("/skills", payload)
+        }
+    }
+
+    pub fn delete_skill(&self, id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/skills/{id}"))
+    }
+
+    // ---------------------------------------------------------------- mcp
+
+    pub fn save_mcp_server(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+        match id {
+            Some(id) => self.put_action(&format!("/mcp/servers/{id}"), body),
+            None => self.post_action_value("/mcp/servers", body),
+        }
+    }
+
+    pub fn delete_mcp_server(&self, id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/mcp/servers/{id}"))
+    }
+
+    pub fn toggle_mcp_tool(&self, id: &str, tool: &str, enabled: bool) -> Result<(), String> {
+        self.patch_action(
+            &format!("/mcp/servers/{id}/tools/{}", encode_query(tool)),
+            serde_json::json!({ "enabled": enabled }),
+        )
+    }
+
+    // -------------------------------------------------------- file writes
+
+    pub fn write_file(&self, project_id: &str, path: &str, content: &str) -> Result<(), String> {
+        self.put_action(
+            &format!("/projects/{project_id}/files/content"),
+            serde_json::json!({ "path": path, "content": content }),
+        )
+    }
+
+    // ---------------------------------------------------------------- git
+
+    pub fn git_stage(
+        &self,
+        project_id: &str,
+        files: &[String],
+        staged: bool,
+    ) -> Result<GitChangesDto, String> {
+        let url = format!("{}/projects/{project_id}/git-stage", self.base);
+        match self
+            .agent
+            .post(&url)
+            .send_json(serde_json::json!({ "files": files, "staged": staged }))
+        {
+            Ok(response) => response
+                .into_json::<GitChangesDto>()
+                .map_err(|error| format!("解析响应失败：{error}")),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    pub fn git_commit(&self, project_id: &str, message: &str) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/projects/{project_id}/git-commit"),
+            serde_json::json!({ "message": message }),
+        )
+    }
+
+    pub fn git_checkout(&self, project_id: &str, branch: &str) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/projects/{project_id}/git-checkout"),
+            serde_json::json!({ "branch": branch }),
+        )
+    }
+
+    pub fn git_branches(&self, project_id: &str) -> Result<GitBranchesDto, String> {
+        self.get(&format!("/projects/{project_id}/git-branches"))
     }
 
     pub fn patch_action(&self, path: &str, body: serde_json::Value) -> Result<(), String> {

@@ -261,3 +261,27 @@ fn reads_session_usage_and_file_changes() {
         changes.len()
     );
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_git_branches() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("sessions");
+    for session in &sessions {
+        let Some(project) = session.project_id.clone() else {
+            continue;
+        };
+        if let Ok(branches) = api.git_branches(&project) {
+            if branches.error.is_empty() && !branches.branches.is_empty() {
+                println!(
+                    "project={} current={} branches={}",
+                    project,
+                    branches.current,
+                    branches.branches.len()
+                );
+                return;
+            }
+        }
+    }
+    println!("no project with branches; skipped");
+}

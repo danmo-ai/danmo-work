@@ -638,3 +638,70 @@ fn settings_provider_create_dialog() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("Demo Provider").next().is_some());
 }
+
+#[test]
+fn file_edit_saves_in_demo() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("文件").click();
+    harness.run_steps(3);
+    harness.get_by_label("notes.txt").click();
+    harness.run_steps(3);
+
+    harness.get_by_label("编辑文件").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::MultilineTextInput, "内容")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::MultilineTextInput, "内容")
+        .type_text(" + edited");
+    harness.run_steps(2);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("已保存")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn git_stage_and_commit_in_demo() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness
+        .query_all_by_label_contains("变更")
+        .next()
+        .expect("changes toolbar")
+        .click();
+    harness.run_steps(3);
+
+    harness
+        .get_all_by_role(egui::Role::CheckBox)
+        .next()
+        .expect("stage checkbox")
+        .click();
+    harness.run_steps(2);
+
+    harness.get_by_label("提交").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::MultilineTextInput, "提交信息")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::MultilineTextInput, "提交信息")
+        .type_text("demo commit");
+    harness.run_steps(2);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "提交")
+        .last()
+        .expect("confirm commit")
+        .click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("已提交")
+        .next()
+        .is_some());
+}

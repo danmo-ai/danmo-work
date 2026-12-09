@@ -18,8 +18,9 @@ use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
-    FileContentDto, FileNodeDto, GitChangesDto, GitDiffDto, LLMConfigDto, MemoryDto, ModelDto,
-    PendingDto, ProjectDto, SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto,
+    FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitDiffDto, LLMConfigDto,
+    MemoryDto, ModelDto, PendingDto, ProjectDto, SessionDto, SessionUsageDto, TableInfoDto,
+    TableRowDto, TurnDto,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
@@ -52,6 +53,9 @@ enum ChangesUiAction {
     Refresh,
     Open { path: String, staged: bool },
     Back,
+    Stage { path: String, staged: bool },
+    Checkout { branch: String },
+    Commit { message: String },
 }
 
 enum FileUiAction {
@@ -98,6 +102,9 @@ enum Loaded {
     },
     FilesFailed {
         error: String,
+    },
+    FileReload {
+        path: String,
     },
     SidebarChanged {
         message: String,
@@ -223,7 +230,12 @@ pub struct NativeApp {
     files_error: Option<String>,
     file_selected: Option<String>,
     file_preview: Option<FilePreview>,
+    file_raw: String,
+    file_edit: Option<(String, String)>,
     changes: Option<GitChangesDto>,
+    git_branches: Remote<GitBranchesDto>,
+    commit_open: bool,
+    commit_message: String,
     changes_loading: bool,
     changes_error: Option<String>,
     diff: Option<GitDiffDto>,
@@ -359,7 +371,12 @@ impl NativeApp {
             files_error: None,
             file_selected: None,
             file_preview: None,
+            file_raw: String::new(),
+            file_edit: None,
             changes: None,
+            git_branches: Remote::new(),
+            commit_open: false,
+            commit_message: String::new(),
             changes_loading: false,
             changes_error: None,
             diff: None,
@@ -786,6 +803,7 @@ impl NativeApp {
         if !self.network {
             if let Some(content) = demo_file_content(&path) {
                 self.file_preview = Some(file_preview(&content));
+                self.file_raw = content.content.clone();
             }
             return;
         }
@@ -872,6 +890,102 @@ impl NativeApp {
             ChangesUiAction::Back => {
                 self.diff = None;
                 self.diff_target = None;
+            }
+            ChangesUiAction::Stage { path, staged } => {
+                if !self.network {
+                    if let Some(changes) = self.changes.as_mut() {
+                        if let Some(change) = changes.changes.iter_mut().find(|c| c.file == path) {
+                            change.staged = staged;
+                        }
+                    }
+                    self.toasts.success(&self.ctx, "已更新暂存（演示数据）");
+                    return;
+                }
+                let Some(project) = self.current_project() else {
+                    return;
+                };
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message = match api.git_stage(&project, &[path], staged) {
+                        Ok(changes) => Loaded::Changes {
+                            project_id: project,
+                            changes,
+                        },
+                        Err(error) => Loaded::ChangesFailed { error },
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            }
+            ChangesUiAction::Checkout { branch } => {
+                if !self.network {
+                    if let Some(changes) = self.changes.as_mut() {
+                        changes.branch = branch;
+                    }
+                    self.toasts.success(&self.ctx, "已切换分支（演示数据）");
+                    return;
+                }
+                let Some(project) = self.current_project() else {
+                    return;
+                };
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let result = api.git_checkout(&project, &branch);
+                    if let Err(error) = result {
+                        let _ = tx.send(Loaded::ChangesFailed { error });
+                    }
+                    if let Ok(changes) = api.git_changes(&project) {
+                        let _ = tx.send(Loaded::Changes {
+                            project_id: project,
+                            changes,
+                        });
+                    }
+                    ctx.request_repaint();
+                });
+            }
+            ChangesUiAction::Commit { message } => {
+                if !self.network {
+                    if let Some(changes) = self.changes.as_mut() {
+                        changes.changes.retain(|c| !c.staged);
+                    }
+                    self.toasts
+                        .success(&self.ctx, format!("已提交（演示数据）：{message}"));
+                    return;
+                }
+                let Some(project) = self.current_project() else {
+                    return;
+                };
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message_result = api.git_commit(&project, &message);
+                    match message_result {
+                        Ok(()) => {
+                            let _ = tx.send(Loaded::Toast {
+                                success: true,
+                                message: "已提交".to_owned(),
+                            });
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Loaded::Toast {
+                                success: false,
+                                message: error,
+                            });
+                        }
+                    }
+                    if let Ok(changes) = api.git_changes(&project) {
+                        let _ = tx.send(Loaded::Changes {
+                            project_id: project,
+                            changes,
+                        });
+                    }
+                    ctx.request_repaint();
+                });
             }
         }
     }
@@ -1407,6 +1521,9 @@ impl NativeApp {
                         self.file_preview = Some(file_preview(&content));
                         self.files_loading = false;
                     }
+                }
+                Loaded::FileReload { path } => {
+                    self.load_file(path);
                 }
                 Loaded::FilesFailed { error } => {
                     self.files_loading = false;
@@ -4913,7 +5030,7 @@ impl NativeApp {
             });
     }
 
-    fn changes_panel(&self, ui: &mut egui::Ui, theme: &Theme) -> Option<ChangesUiAction> {
+    fn changes_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<ChangesUiAction> {
         if let Some((path, staged)) = &self.diff_target {
             let mut back = false;
             ui.horizontal(|ui| {
@@ -4957,9 +5074,36 @@ impl NativeApp {
         }
 
         let mut refresh = false;
+        let mut checkout: Option<String> = None;
+        let mut open_commit = false;
+        if let Some(project) = self.current_project() {
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.git_branches
+                .ensure(&ctx, move || api.git_branches(&project));
+        }
         ui.horizontal(|ui| {
             if let Some(changes) = &self.changes {
-                if !changes.branch.is_empty() {
+                let branches = self.git_branches.value().cloned().unwrap_or_default();
+                if !branches.branches.is_empty() {
+                    let mut current = if branches.current.is_empty() {
+                        changes.branch.clone()
+                    } else {
+                        branches.current.clone()
+                    };
+                    let options: Vec<(String, &str)> = branches
+                        .branches
+                        .iter()
+                        .map(|branch| (branch.clone(), branch.as_str()))
+                        .collect();
+                    if Select::new("native-git-branch", &mut current, &options)
+                        .width(160.0)
+                        .show(ui)
+                        .changed()
+                    {
+                        checkout = Some(current);
+                    }
+                } else if !changes.branch.is_empty() {
                     Badge::new(changes.branch.as_str())
                         .tone(Tone::Accent)
                         .show(ui);
@@ -4979,8 +5123,22 @@ impl NativeApp {
                 {
                     refresh = true;
                 }
+                if Button::new("提交")
+                    .icon(Icon::Check)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    open_commit = true;
+                }
             });
         });
+        if open_commit {
+            self.commit_open = true;
+        }
+        if let Some(branch) = checkout {
+            return Some(ChangesUiAction::Checkout { branch });
+        }
         if refresh {
             return Some(ChangesUiAction::Refresh);
         }
@@ -5024,20 +5182,64 @@ impl NativeApp {
                 for change in &changes.changes {
                     let tone = git_status_tone(&change.status);
                     let trailing = if change.staged { "已暂存" } else { "" };
-                    if ListRow::new(change.file.as_str())
-                        .icon(Icon::FileText)
-                        .badge(change.status.as_str(), tone)
-                        .trailing(trailing)
-                        .show(ui)
-                        .clicked()
-                    {
-                        clicked = Some(ChangesUiAction::Open {
-                            path: change.file.clone(),
-                            staged: change.staged,
-                        });
+                    let mut staged = change.staged;
+                    let mut stage_request = None;
+                    ui.horizontal(|ui| {
+                        if Checkbox::new(&mut staged, "").show(ui).changed() {
+                            stage_request = Some((change.file.clone(), staged));
+                        }
+                        if ListRow::new(change.file.as_str())
+                            .icon(Icon::FileText)
+                            .badge(change.status.as_str(), tone)
+                            .trailing(trailing)
+                            .show(ui)
+                            .clicked()
+                        {
+                            clicked = Some(ChangesUiAction::Open {
+                                path: change.file.clone(),
+                                staged: change.staged,
+                            });
+                        }
+                    });
+                    if let Some((path, staged)) = stage_request {
+                        clicked = Some(ChangesUiAction::Stage { path, staged });
                     }
                 }
             });
+        if self.commit_open {
+            let mut open = self.commit_open;
+            let mut commit = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-git-commit", "提交变更")
+                .width(440.0)
+                .show(&ui.ctx().clone(), &mut open, |ui| {
+                    TextInput::new(&mut self.commit_message)
+                        .label("提交信息")
+                        .multiline(3)
+                        .show(ui);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary("提交")
+                            .enabled(!self.commit_message.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            commit = true;
+                        }
+                    });
+                });
+            if cancel || !open {
+                self.commit_open = false;
+            } else if commit {
+                let message = self.commit_message.trim().to_owned();
+                self.commit_message.clear();
+                self.commit_open = false;
+                return Some(ChangesUiAction::Commit { message });
+            }
+        }
         clicked
     }
 
@@ -5057,11 +5259,75 @@ impl NativeApp {
                         .size(12.0)
                         .color(theme.palette.label_secondary),
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !matches!(self.file_preview, Some(FilePreview::Binary))
+                        && IconButton::new(Icon::Code, "编辑文件")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                    {
+                        self.file_edit = Some((selected.clone(), self.file_raw.clone()));
+                    }
+                });
             });
             if back {
+                self.file_edit = None;
                 return Some(FileUiAction::Back);
             }
             ui.add_space(8.0);
+            if let Some((path, content)) = self.file_edit.as_mut() {
+                if path == &selected {
+                    TextInput::new(content).label("内容").multiline(16).show(ui);
+                    ui.add_space(8.0);
+                    let mut save = false;
+                    let mut cancel = false;
+                    ui.horizontal(|ui| {
+                        if Button::new("取消").show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary("保存").show(ui).clicked() {
+                            save = true;
+                        }
+                    });
+                    if cancel {
+                        self.file_edit = None;
+                    } else if save {
+                        let (path, content) = self.file_edit.take().unwrap();
+                        if let Some(project) = self.current_project() {
+                            if self.network {
+                                let api = self.api.clone();
+                                let tx = self.tx.clone();
+                                let ctx = self.ctx.clone();
+                                let reload_path = path.clone();
+                                std::thread::spawn(move || {
+                                    let message = match api.write_file(&project, &path, &content) {
+                                        Ok(()) => Loaded::Toast {
+                                            success: true,
+                                            message: format!("已保存 {path}"),
+                                        },
+                                        Err(error) => Loaded::Toast {
+                                            success: false,
+                                            message: error,
+                                        },
+                                    };
+                                    let _ = tx.send(message);
+                                    let _ = tx.send(Loaded::FileReload { path: reload_path });
+                                    ctx.request_repaint();
+                                });
+                            } else {
+                                self.file_raw = content.clone();
+                                self.file_preview = Some(file_preview(&FileContentDto {
+                                    content,
+                                    path: path.clone(),
+                                    ..Default::default()
+                                }));
+                                self.toasts.success(&self.ctx, "已保存（演示数据）");
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
             if self.files_loading {
                 Skeleton::new(ui.available_width(), 14.0).show(ui);
                 return None;

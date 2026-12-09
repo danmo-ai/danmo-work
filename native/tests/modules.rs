@@ -181,3 +181,81 @@ fn automation_create_and_delete() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label(" nightly").next().is_none());
 }
+
+#[test]
+fn knowledge_create_base_and_doc() {
+    let (mut harness, _app) = open(Module::Knowledge);
+    harness.get_by_label("新建知识库").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("Demo KB");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Demo KB").next().is_some());
+
+    harness.get_by_label("Demo KB").click();
+    harness.run_steps(2);
+    harness.get_by_label("新建文档").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "标题")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "标题")
+        .type_text("Demo Doc");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Demo Doc").next().is_some());
+}
+
+#[test]
+fn skills_create_dialog() {
+    let (mut harness, _app) = open(Module::Skills);
+    harness.get_by_label("新建技能").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("demo-skill");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("demo-skill").next().is_some());
+}
+
+#[test]
+fn mcp_create_and_tool_switch() {
+    let (mut harness, _app) = open(Module::Mcp);
+    harness.get_by_label("新建服务").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("demo-mcp");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("demo-mcp").next().is_some());
+
+    harness
+        .get_all_by_label("查看工具")
+        .next()
+        .expect("expand tools")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.get_all_by_role(egui::Role::Switch).next().is_some());
+}

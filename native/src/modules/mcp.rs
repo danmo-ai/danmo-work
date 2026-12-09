@@ -13,6 +13,44 @@ pub struct McpModule {
     servers: Remote<Vec<McpServer>>,
     expanded: HashSet<String>,
     busy: HashSet<String>,
+    editor: Option<McpForm>,
+    delete_confirm: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct McpForm {
+    pub id: Option<String>,
+    pub name: String,
+    pub transport: String,
+    pub command: String,
+    pub args: String,
+    pub url: String,
+}
+
+impl Default for McpForm {
+    fn default() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            transport: "stdio".to_owned(),
+            command: String::new(),
+            args: String::new(),
+            url: String::new(),
+        }
+    }
+}
+
+impl McpForm {
+    fn body(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "transport": self.transport,
+            "command": self.command,
+            "args": self.args,
+            "url": self.url,
+            "enabled": true,
+        })
+    }
 }
 
 impl McpModule {
@@ -26,6 +64,15 @@ impl McpModule {
         if refresh {
             self.servers.reset();
         }
+        if Button::new("新建服务")
+            .icon(Icon::Plus)
+            .size(ControlSize::Small)
+            .show(ui)
+            .clicked()
+        {
+            self.editor = Some(McpForm::default());
+        }
+        ui.add_space(8.0);
         if !ctx.network {
             self.seed_demo();
         }
@@ -55,6 +102,7 @@ impl McpModule {
                     return;
                 }
                 let mut refresh_tools: Option<String> = None;
+                let mut tool_toggles: Vec<(String, String, bool)> = Vec::new();
                 for server in &servers {
                     let theme = ctx.theme;
                     let expanded = self.expanded.contains(&server.id);
@@ -127,6 +175,27 @@ impl McpModule {
                                         {
                                             refresh_tools = Some(server.id.clone());
                                         }
+                                        if IconButton::new(Icon::Trash, "删除服务")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.delete_confirm = Some(server.id.clone());
+                                        }
+                                        if IconButton::new(Icon::Code, "编辑服务")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.editor = Some(McpForm {
+                                                id: Some(server.id.clone()),
+                                                name: server.name.clone(),
+                                                transport: server.transport.clone(),
+                                                command: server.command.clone(),
+                                                args: server.args.clone(),
+                                                url: server.url.clone(),
+                                            });
+                                        }
                                     },
                                 );
                             });
@@ -156,15 +225,17 @@ impl McpModule {
                                     Some(tools) if !tools.is_empty() => {
                                         for tool in tools.iter().take(40) {
                                             ui.horizontal(|ui| {
-                                                let enabled = tool.enabled.unwrap_or(true);
-                                                Badge::new(tool.name.as_str())
-                                                    .tone(if enabled {
-                                                        Tone::Accent
-                                                    } else {
-                                                        Tone::Neutral
-                                                    })
-                                                    .bordered(false)
-                                                    .show(ui);
+                                                let mut enabled = tool.enabled.unwrap_or(true);
+                                                if Switch::new(&mut enabled, tool.name.as_str())
+                                                    .show(ui)
+                                                    .changed()
+                                                {
+                                                    tool_toggles.push((
+                                                        server.id.clone(),
+                                                        tool.name.clone(),
+                                                        enabled,
+                                                    ));
+                                                }
                                                 ui.label(
                                                     RichText::new(truncate(
                                                         tool.description.as_str(),
@@ -194,7 +265,133 @@ impl McpModule {
                     self.busy.remove(&id);
                     self.servers.reset();
                 }
+                for (server_id, tool, enabled) in tool_toggles {
+                    if ctx.network {
+                        let _ = ctx.api.toggle_mcp_tool(&server_id, &tool, enabled);
+                        self.servers.reset();
+                    } else if let Some(items) = self.servers.value().cloned() {
+                        let mut kept = items;
+                        if let Some(server) = kept.iter_mut().find(|s| s.id == server_id) {
+                            if let Some(tools) = server.discovered_tools.as_mut() {
+                                if let Some(item) = tools.iter_mut().find(|t| t.name == tool) {
+                                    item.enabled = Some(enabled);
+                                }
+                            }
+                        }
+                        self.servers.set(kept);
+                    }
+                }
+                if let Some(id) = self.delete_confirm.clone() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("删除该 MCP 服务？")
+                                .size(11.0)
+                                .color(ctx.theme.palette.label_secondary),
+                        );
+                        if Button::new("取消")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.delete_confirm = None;
+                        }
+                        if Button::danger("删除")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.delete_confirm = None;
+                            if ctx.network {
+                                let _ = ctx.api.delete_mcp_server(&id);
+                                self.servers.reset();
+                            } else if let Some(items) = self.servers.value().cloned() {
+                                let kept: Vec<McpServer> =
+                                    items.into_iter().filter(|s| s.id != id).collect();
+                                self.servers.set(kept);
+                            }
+                        }
+                    });
+                }
             });
+        self.editor_dialog(ui, ctx);
+    }
+
+    fn editor_dialog(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let Some(form) = self.editor.as_mut() else {
+            return;
+        };
+        let egui_ctx = ui.ctx().clone();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        danmo_ui::widgets::Dialog::new("native-mcp-editor", "MCP 服务")
+            .width(520.0)
+            .show(&egui_ctx, &mut open, |ui| {
+                TextInput::new(&mut form.name).label("名称").show(ui);
+                ui.add_space(6.0);
+                let transports = [
+                    ("stdio".to_owned(), "stdio"),
+                    ("sse".to_owned(), "SSE"),
+                    ("streamable-http".to_owned(), "Streamable HTTP"),
+                ];
+                Select::new("native-mcp-transport", &mut form.transport, &transports)
+                    .width(200.0)
+                    .show(ui);
+                ui.add_space(6.0);
+                if form.transport == "stdio" {
+                    TextInput::new(&mut form.command).label("命令").show(ui);
+                    ui.add_space(6.0);
+                    TextInput::new(&mut form.args).label("参数").show(ui);
+                } else {
+                    TextInput::new(&mut form.url).label("URL").show(ui);
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new("取消").show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary("保存")
+                        .enabled(!form.name.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.editor = None;
+        } else if save {
+            let form = self.editor.take().unwrap();
+            if ctx.network {
+                let _ = ctx.api.save_mcp_server(form.id.as_deref(), form.body());
+                self.servers.reset();
+            } else if let Some(items) = self.servers.value().cloned() {
+                let mut kept = items;
+                match &form.id {
+                    Some(id) => {
+                        if let Some(item) = kept.iter_mut().find(|s| &s.id == id) {
+                            item.name = form.name.clone();
+                            item.transport = form.transport.clone();
+                            item.command = form.command.clone();
+                            item.args = form.args.clone();
+                            item.url = form.url.clone();
+                        }
+                    }
+                    None => kept.push(McpServer {
+                        id: format!("mcp-demo-{}", kept.len() + 1),
+                        name: form.name.clone(),
+                        transport: form.transport.clone(),
+                        command: form.command.clone(),
+                        args: form.args.clone(),
+                        url: form.url.clone(),
+                        enabled: true,
+                        ..Default::default()
+                    }),
+                }
+                self.servers.set(kept);
+            }
+        }
     }
 
     fn seed_demo(&mut self) {

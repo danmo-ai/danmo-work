@@ -14,6 +14,8 @@ pub struct SkillsModule {
     skills: Remote<Vec<Skill>>,
     filter: String,
     expanded: HashSet<String>,
+    editor: Option<(Option<String>, String, String, String)>,
+    delete_confirm: Option<String>,
 }
 
 impl SkillsModule {
@@ -32,6 +34,15 @@ impl SkillsModule {
         }
         ctx.load(&mut self.skills, |api| api.get_json("/skills"));
 
+        if Button::new("新建技能")
+            .icon(Icon::Plus)
+            .size(ControlSize::Small)
+            .show(ui)
+            .clicked()
+        {
+            self.editor = Some((None, String::new(), String::new(), String::new()));
+        }
+        ui.add_space(8.0);
         TextInput::new(&mut self.filter)
             .hint("搜索技能")
             .icon(Icon::Search)
@@ -104,6 +115,25 @@ impl SkillsModule {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        if IconButton::new(Icon::Trash, "删除技能")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.delete_confirm = Some(skill.id.clone());
+                                        }
+                                        if IconButton::new(Icon::Code, "编辑技能")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.editor = Some((
+                                                Some(skill.id.clone()),
+                                                skill.name.clone(),
+                                                skill.description.clone(),
+                                                skill.body.clone(),
+                                            ));
+                                        }
                                         let icon = if expanded {
                                             Icon::ChevronDown
                                         } else {
@@ -141,9 +171,110 @@ impl SkillsModule {
                     if response.clicked() && !self.expanded.remove(&skill.id) {
                         self.expanded.insert(skill.id.clone());
                     }
+                    if self.delete_confirm.as_deref() == Some(skill.id.as_str()) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("删除该技能？")
+                                    .size(11.0)
+                                    .color(ctx.theme.palette.label_secondary),
+                            );
+                            if Button::new("取消")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.delete_confirm = None;
+                            }
+                            if Button::danger("删除")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.delete_confirm = None;
+                                if ctx.network {
+                                    let _ = ctx.api.delete_skill(&skill.id);
+                                    self.skills.reset();
+                                } else if let Some(items) = self.skills.value().cloned() {
+                                    let kept: Vec<Skill> =
+                                        items.into_iter().filter(|s| s.id != skill.id).collect();
+                                    self.skills.set(kept);
+                                }
+                            }
+                        });
+                    }
                     ui.add_space(6.0);
                 }
             });
+        self.editor_dialog(ui, ctx);
+    }
+
+    fn editor_dialog(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let Some((_id, name, description, body)) = self.editor.as_mut() else {
+            return;
+        };
+        let egui_ctx = ui.ctx().clone();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        danmo_ui::widgets::Dialog::new("native-skill-editor", "技能")
+            .width(640.0)
+            .show(&egui_ctx, &mut open, |ui| {
+                TextInput::new(name).label("名称").show(ui);
+                ui.add_space(6.0);
+                TextInput::new(description)
+                    .label("描述")
+                    .multiline(2)
+                    .show(ui);
+                ui.add_space(6.0);
+                TextInput::new(body)
+                    .label("SKILL.md")
+                    .multiline(12)
+                    .show(ui);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new("取消").show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary("保存")
+                        .enabled(!name.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.editor = None;
+        } else if save {
+            let (id, name, description, body) = self.editor.take().unwrap();
+            if ctx.network {
+                let _ = ctx
+                    .api
+                    .save_skill(id.as_deref(), &name, &description, &body);
+                self.skills.reset();
+            } else if let Some(items) = self.skills.value().cloned() {
+                let mut kept = items;
+                match &id {
+                    Some(id) => {
+                        if let Some(item) = kept.iter_mut().find(|s| &s.id == id) {
+                            item.name = name.clone();
+                            item.description = description.clone();
+                            item.body = body.clone();
+                        }
+                    }
+                    None => kept.push(Skill {
+                        id: name.clone(),
+                        name: name.clone(),
+                        description: description.clone(),
+                        body: body.clone(),
+                        source: "user".to_owned(),
+                        ..Default::default()
+                    }),
+                }
+                self.skills.set(kept);
+            }
+        }
     }
 
     fn seed_demo(&mut self) {
