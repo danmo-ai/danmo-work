@@ -1,7 +1,7 @@
 //! Knowledge module: bases, docs and Markdown reading (`/knowledge/*`).
 
 use crate::t;
-use danmo_ui::egui::{self, RichText, ScrollArea};
+use danmo_ui::egui::{self, Margin, RichText, ScrollArea};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 
@@ -19,6 +19,10 @@ pub struct KnowledgeModule {
     base_delete: Option<String>,
     doc_editor: Option<(Option<String>, String, String)>,
     doc_delete: Option<String>,
+    filter: String,
+    doc_query: String,
+    heading_request: Option<usize>,
+    doc_cache: Option<(String, String, danmo_ui::markdown::MarkdownView)>,
 }
 
 impl KnowledgeModule {
@@ -273,15 +277,30 @@ impl KnowledgeModule {
             }
             return;
         };
-        if Button::new(t!("新建知识库"))
-            .icon(Icon::Plus)
-            .size(ControlSize::Small)
-            .show(ui)
-            .clicked()
-        {
-            self.base_editor = Some((None, String::new(), String::new()));
-        }
+        ui.horizontal(|ui| {
+            if Button::new(t!("新建知识库"))
+                .icon(Icon::Plus)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                self.base_editor = Some((None, String::new(), String::new()));
+            }
+            TextInput::new(&mut self.filter)
+                .hint("搜索知识库")
+                .icon(Icon::Search)
+                .show(ui);
+        });
         ui.add_space(8.0);
+        let filter = self.filter.trim().to_lowercase();
+        let bases: Vec<KnowledgeBase> = bases
+            .into_iter()
+            .filter(|base| {
+                filter.is_empty()
+                    || base.name.to_lowercase().contains(&filter)
+                    || base.description.to_lowercase().contains(&filter)
+            })
+            .collect();
         if bases.is_empty() {
             empty_block(
                 ui,
@@ -412,15 +431,26 @@ impl KnowledgeModule {
             }
             return;
         };
-        if Button::new(t!("新建文档"))
-            .icon(Icon::Plus)
-            .size(ControlSize::Small)
-            .show(ui)
-            .clicked()
-        {
-            self.doc_editor = Some((None, String::new(), String::new()));
-        }
+        ui.horizontal(|ui| {
+            if Button::new(t!("新建文档"))
+                .icon(Icon::Plus)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                self.doc_editor = Some((None, String::new(), String::new()));
+            }
+            TextInput::new(&mut self.filter)
+                .hint("搜索文档")
+                .icon(Icon::Search)
+                .show(ui);
+        });
         ui.add_space(8.0);
+        let filter = self.filter.trim().to_lowercase();
+        let docs: Vec<KnowledgeDoc> = docs
+            .into_iter()
+            .filter(|doc| filter.is_empty() || doc.title.to_lowercase().contains(&filter))
+            .collect();
         if docs.is_empty() {
             empty_block(
                 ui,
@@ -552,7 +582,84 @@ impl KnowledgeModule {
             );
             return;
         }
-        let mut markdown = MarkdownView::new(doc.content.clone()).selectable(true);
+        ui.horizontal(|ui| {
+            TextInput::new(&mut self.doc_query)
+                .hint("文内搜索")
+                .icon(Icon::Search)
+                .show(ui);
+        });
+        ui.add_space(6.0);
+        let needs_rebuild = self
+            .doc_cache
+            .as_ref()
+            .is_none_or(|(id, content, _)| id != &doc.id || content != &doc.content);
+        if needs_rebuild {
+            self.doc_cache = Some((
+                doc.id.clone(),
+                doc.content.clone(),
+                MarkdownView::new(doc.content.clone()).selectable(true),
+            ));
+        }
+        let (_, _, markdown) = self.doc_cache.as_mut().unwrap();
+        markdown.set_search(self.doc_query.clone());
+        let hits = markdown.search_hits();
+        if let Some(index) = self.heading_request.take() {
+            markdown.scroll_to_heading(index);
+        }
+        ui.horizontal(|ui| {
+            Badge::new(format!("{hits} 处匹配"))
+                .bordered(false)
+                .show(ui);
+            if Button::new("上一处")
+                .size(ControlSize::Small)
+                .enabled(hits > 0)
+                .show(ui)
+                .clicked()
+            {
+                markdown.search_prev();
+            }
+            if Button::new("下一处")
+                .size(ControlSize::Small)
+                .enabled(hits > 0)
+                .show(ui)
+                .clicked()
+            {
+                markdown.search_next();
+            }
+        });
+        ui.add_space(6.0);
+        let toc: Vec<(usize, String, usize)> = markdown
+            .toc()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (index, entry.title.clone(), entry.level as usize))
+            .collect();
+        if !toc.is_empty() {
+            egui::Frame::new()
+                .fill(theme.palette.surface_inset)
+                .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(
+                        RichText::new("章节")
+                            .size(11.0)
+                            .color(theme.palette.label_tertiary),
+                    );
+                    for (index, title, level) in &toc {
+                        let label = format!("{}{}", "  ".repeat(level.saturating_sub(1)), title);
+                        if Button::new(label.as_str())
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.heading_request = Some(*index);
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+        }
         markdown.show(ui);
     }
 

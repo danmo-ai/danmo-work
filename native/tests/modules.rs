@@ -301,3 +301,39 @@ fn usage_drill_down_and_back() {
         .next()
         .is_some());
 }
+
+#[test]
+fn knowledge_search_and_doc_toc() {
+    let (mut harness, _app) = open(Module::Knowledge);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
+        .type_text("UI");
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Web UI 测试").next().is_some());
+    assert!(harness
+        .query_all_by_label("Office IR 与 Stage 格式")
+        .next()
+        .is_none());
+
+    harness.get_by_label("Web UI 测试").click();
+    harness.run_steps(2);
+    harness.get_by_label("开源 Web UI 自动化路线与选型").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("章节").next().is_some());
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "文内搜索")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "文内搜索")
+        .type_text("原生");
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("1 处匹配")
+        .next()
+        .is_some());
+}

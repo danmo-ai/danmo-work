@@ -102,7 +102,11 @@ fn approval_and_ask_actions_work() {
         .unwrap()
         .approval_decided("demo-approval-1"));
 
-    harness.get_by_label("开始").click();
+    harness
+        .get_all_by_label("开始")
+        .next()
+        .expect("ask option")
+        .click_accesskit();
     harness.run_steps(3);
     assert!(app.borrow().as_ref().unwrap().ask_answered("demo-ask-1"));
 }
@@ -135,7 +139,7 @@ fn pending_queue_clear_works() {
     assert!(app.borrow().as_ref().unwrap().pending_count() > 0);
     harness.get_by_label("检查器").click();
     harness.run_steps(3);
-    harness.get_by_label("清空").click();
+    harness.get_by_label("清空").click_accesskit();
     harness.run_steps(3);
     assert_eq!(app.borrow().as_ref().unwrap().pending_count(), 0);
 }
@@ -353,7 +357,7 @@ fn trajectory_tab_lists_events_and_folds_tools() {
     harness.run_steps(1);
     harness.get_by_label("过滤轨迹").type_text("read_file");
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("审批").next().is_none());
+    assert!(harness.query_all_by_label("回复").next().is_none());
     assert!(harness.query_all_by_label("还没有轨迹").next().is_none());
 }
 
@@ -603,7 +607,7 @@ fn expert_card_drills_into_child_turn() {
         .next()
         .is_some());
 
-    harness.get_by_label("返回全部回合").click();
+    harness.get_by_label("返回全部回合").click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label_contains("专家回合")
@@ -942,4 +946,56 @@ fn git_remote_and_credential_dialogs() {
         .query_all_by_label_contains("已保存凭据")
         .next()
         .is_some());
+}
+
+#[test]
+fn composer_pending_lane_approves() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness
+        .get_all_by_label("允许一次")
+        .next()
+        .expect("lane approval")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(app
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .approval_decided("demo-approval-1"));
+}
+
+#[test]
+fn skill_chip_remove() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("/brainstorming hello");
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("/brainstorming")
+        .next()
+        .is_some());
+    harness.get_by_label("移除技能").click_accesskit();
+    harness.run_steps(2);
+    assert!(!app
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .draft()
+        .starts_with("/brainstorming"));
+}
+
+#[test]
+fn usage_drill_entry_from_inspector() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("检查器").click();
+    harness.run_steps(4);
+    harness.get_by_label("Agent 下钻").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("返回用量列表").next().is_some());
 }

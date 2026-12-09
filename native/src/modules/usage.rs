@@ -66,6 +66,12 @@ impl UsageModule {
             });
     }
 
+    pub fn preset_drill(&mut self, kind: &str, id: &str) {
+        self.drill = Some((kind.to_owned(), id.to_owned()));
+        self.drill_series.reset();
+        self.tab = if kind == "model" { 1 } else { 2 };
+    }
+
     fn overview(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
         let theme = ctx.theme;
         if let Some(error) = self.summary.error().cloned() {

@@ -2777,6 +2777,31 @@ impl NativeApp {
                                         inspector_empty(ui, "暂无用量统计。");
                                     }
                                 }
+                                let session = self.current().cloned();
+                                if let Some(session) = session {
+                                    ui.horizontal(|ui| {
+                                        if let Some(model) = session.model_id.clone() {
+                                            if Button::new("模型下钻")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.modules.usage.preset_drill("model", &model);
+                                                self.open_module(Module::Usage);
+                                            }
+                                        }
+                                        if let Some(agent) = session.agent_id.clone() {
+                                            if Button::new("Agent 下钻")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.modules.usage.preset_drill("agent", &agent);
+                                                self.open_module(Module::Usage);
+                                            }
+                                        }
+                                    });
+                                }
                             });
                             inspector_section(ui, "file-changes", "文件变更", |ui| {
                                 let changes = self.file_changes.value().cloned().unwrap_or_default();
@@ -2933,6 +2958,7 @@ impl NativeApp {
         let mut submitted = false;
         let mut queued = false;
         let mut drill_request: Option<String> = None;
+        let mut decisions: Vec<UiAction> = Vec::new();
         if self.module == Module::Sessions {
             egui::Panel::bottom("native-composer")
                 .frame(egui::Frame::new().fill(palette.bg_page))
@@ -3058,6 +3084,130 @@ impl NativeApp {
                     });
                     if let Some(index) = remove_attachment {
                         self.attachments.remove(index);
+                    }
+                    let pending: Vec<&EventDto> = self
+                        .events
+                        .iter()
+                        .filter(|event| {
+                            (event.kind == "permission.ask"
+                                && !self
+                                    .decided_approvals
+                                    .contains(&payload_str(event, "approvalId")))
+                                || (event.kind == "ask_user.pending"
+                                    && !self.answered_asks.contains(&payload_str(event, "askId")))
+                        })
+                        .collect();
+                    if !pending.is_empty() {
+                        egui::Frame::new()
+                            .fill(palette.warning_surface)
+                            .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_max_width(860.0);
+                                for event in &pending {
+                                    if event.kind == "permission.ask" {
+                                        let id = payload_str(event, "approvalId");
+                                        ui.horizontal_wrapped(|ui| {
+                                            Badge::new("审批").tone(Tone::Warning).show(ui);
+                                            ui.label(
+                                                RichText::new(truncate(
+                                                    payload_str(event, "tool").as_str(),
+                                                    30,
+                                                ))
+                                                .size(11.0)
+                                                .color(palette.label_secondary),
+                                            );
+                                            if Button::new("允许一次")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                decisions.push(UiAction::Approval {
+                                                    id: id.clone(),
+                                                    approved: true,
+                                                    scope: "once".to_owned(),
+                                                });
+                                            }
+                                            if Button::danger(t!("删除"))
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                decisions.push(UiAction::Approval {
+                                                    id: id.clone(),
+                                                    approved: false,
+                                                    scope: "once".to_owned(),
+                                                });
+                                            }
+                                        });
+                                    } else {
+                                        let id = payload_str(event, "askId");
+                                        ui.horizontal_wrapped(|ui| {
+                                            Badge::new("提问").tone(Tone::Warning).show(ui);
+                                            ui.label(
+                                                RichText::new(truncate(
+                                                    payload_str(event, "question").as_str(),
+                                                    40,
+                                                ))
+                                                .size(11.0)
+                                                .color(palette.label_secondary),
+                                            );
+                                            for option in payload_strings(event, "options")
+                                                .into_iter()
+                                                .take(3)
+                                            {
+                                                if Button::new(option.as_str())
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    decisions.push(UiAction::Ask {
+                                                        id: id.clone(),
+                                                        answer: option.clone(),
+                                                    });
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+                    let skill_tokens: Vec<String> = self
+                        .draft
+                        .split_whitespace()
+                        .take_while(|token| token.starts_with('/'))
+                        .map(|token| token.trim_start_matches('/').to_owned())
+                        .collect();
+                    if !skill_tokens.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(18.0);
+                            for token in &skill_tokens {
+                                egui::Frame::new()
+                                    .fill(palette.accent_surface)
+                                    .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                                    .inner_margin(Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("/{token}"))
+                                                    .size(11.0)
+                                                    .color(palette.accent),
+                                            );
+                                            if IconButton::new(Icon::Close, "移除技能")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.draft = self
+                                                    .draft
+                                                    .replacen(format!("/{token} ").as_str(), "", 1)
+                                                    .replacen(format!("/{token}").as_str(), "", 1);
+                                            }
+                                        });
+                                    });
+                            }
+                        });
                     }
                     let experts: Vec<(String, String)> = self
                         .agents
@@ -3194,6 +3344,9 @@ impl NativeApp {
             if self.drill_stack.last() != Some(&turn) {
                 self.drill_stack.push(turn);
             }
+        }
+        for action in decisions {
+            self.perform_action(action);
         }
         if submitted {
             self.send();
