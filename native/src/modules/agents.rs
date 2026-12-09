@@ -309,21 +309,14 @@ impl AgentsModule {
                 .show(&mut cols[0]);
             field_label(&mut cols[1], theme, crate::i18n::tr("最大步数"));
             let mut steps = form.steps as f32;
-            cols[1].horizontal(|ui| {
-                if Slider::new(&mut steps)
-                    .range(0.0, 500.0)
-                    .step(1.0)
-                    .show(ui)
-                    .changed()
-                {
-                    form.steps = steps as i64;
-                }
-                ui.label(
-                    RichText::new(form.steps.to_string())
-                        .size(12.0)
-                        .color(theme.palette.label_secondary),
-                );
-            });
+            if Slider::new(&mut steps)
+                .range(0.0, 500.0)
+                .step(1.0)
+                .show(&mut cols[1])
+                .changed()
+            {
+                form.steps = steps as i64;
+            }
             cols[1].add_space(2.0);
             cols[1].label(
                 RichText::new("设为 0 时跟随设置里的「默认最大步数」；仅在需要单独限流时再覆盖。")
