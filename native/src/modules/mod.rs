@@ -13,6 +13,7 @@ pub mod plugins;
 pub mod skills;
 pub mod usage;
 
+use crate::t;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use danmo_ui::egui::{self, Context, RichText};
@@ -214,7 +215,14 @@ pub struct Modules {
 }
 
 /// Page header with title, subtitle and a refresh action.
-pub fn page_header(ui: &mut egui::Ui, theme: &Theme, title: &str, subtitle: &str) -> bool {
+pub fn page_header(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &'static str,
+    subtitle: &'static str,
+) -> bool {
+    let title = crate::i18n::tr(title);
+    let subtitle = crate::i18n::tr(subtitle);
     let mut refresh = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -252,11 +260,13 @@ pub fn loading_block(ui: &mut egui::Ui) {
 }
 
 pub fn error_block(ui: &mut egui::Ui, error: &str) {
-    Notice::danger("加载失败").body(error).show(ui);
+    Notice::danger(t!("加载失败")).body(error).show(ui);
 }
 
-pub fn empty_block(ui: &mut egui::Ui, icon: Icon, title: &str, body: &str) {
-    EmptyState::new(icon, title).description(body).show(ui);
+pub fn empty_block(ui: &mut egui::Ui, icon: Icon, title: &'static str, body: &'static str) {
+    EmptyState::new(icon, crate::i18n::tr(title))
+        .description(crate::i18n::tr(body))
+        .show(ui);
 }
 
 pub fn stat_tile(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str, hint: &str) {

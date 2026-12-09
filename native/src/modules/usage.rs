@@ -210,7 +210,13 @@ impl UsageModule {
         self.breakdown(ui, ctx, rows, "还没有 Agent 用量");
     }
 
-    fn breakdown(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, rows: Vec<UsageRow>, empty: &str) {
+    fn breakdown(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &ModuleCtx,
+        rows: Vec<UsageRow>,
+        empty: &'static str,
+    ) {
         let theme = ctx.theme;
         if let Some((kind, id)) = self.drill.clone() {
             self.drill_view(ui, ctx, &kind, &id, &rows);

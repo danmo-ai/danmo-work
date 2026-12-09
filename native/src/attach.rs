@@ -127,3 +127,64 @@ mod tests {
         assert!(Attachment::from_path("/definitely/missing.png").is_err());
     }
 }
+
+/// Decode standard base64 (with padding) back to bytes.
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn value(ch: u8) -> Result<u32, String> {
+        match ch {
+            b'A'..=b'Z' => Ok((ch - b'A') as u32),
+            b'a'..=b'z' => Ok((ch - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((ch - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("invalid base64 byte: {ch}")),
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks(4) {
+        let mut acc: u32 = 0;
+        let mut pad = 0;
+        for (i, ch) in chunk.iter().enumerate() {
+            if *ch == b'=' {
+                pad += 1;
+                acc <<= 6;
+            } else {
+                acc = (acc << 6) | value(*ch)?;
+            }
+            let _ = i;
+        }
+        if chunk.len() < 4 {
+            return Err("truncated base64".to_owned());
+        }
+        out.push((acc >> 16) as u8);
+        if pad < 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(acc as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        for sample in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+        ] {
+            let encoded = encode_base64(sample);
+            assert_eq!(decode_base64(&encoded).unwrap(), sample);
+        }
+    }
+}

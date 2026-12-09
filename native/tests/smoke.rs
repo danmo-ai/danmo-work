@@ -9,6 +9,7 @@ use egui_kittest::Harness;
 use danmo_work_native::NativeApp;
 
 fn harness() -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
     let handle = app.clone();
     let harness = Harness::builder()
@@ -998,4 +999,32 @@ fn usage_drill_entry_from_inspector() {
     harness.get_by_label("Agent 下钻").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("返回用量列表").next().is_some());
+}
+
+#[test]
+fn attachment_thumbnail_renders() {
+    let dir = std::env::temp_dir().join("danmo-native-thumb-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pixel.png");
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+    img.save(&path).unwrap();
+
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("添加图片").click();
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "图片路径")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "图片路径")
+        .type_text(path.to_str().unwrap());
+    harness.run_steps(1);
+    harness.get_by_label("添加").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_role(egui::Role::Image)
+        .next()
+        .is_some());
 }

@@ -233,6 +233,9 @@ pub struct NativeApp {
     ai_diff: Option<(String, GitDiffDto)>,
     terminal: Terminal,
     terminal_demo_seeded: bool,
+    prefs_saved: crate::prefs::Prefs,
+    prefs_loaded: bool,
+    attach_thumbs: HashMap<String, egui::TextureHandle>,
     summon_experts: HashSet<String>,
     skills: Remote<Vec<crate::modules::dto::Skill>>,
     memory_confirm: Option<String>,
@@ -390,6 +393,9 @@ impl NativeApp {
             ai_diff: None,
             terminal: Terminal::new(),
             terminal_demo_seeded: false,
+            prefs_saved: crate::prefs::Prefs::default(),
+            prefs_loaded: false,
+            attach_thumbs: HashMap::new(),
             summon_experts: HashSet::new(),
             skills: Remote::new(),
             memory_confirm: None,
@@ -1855,6 +1861,29 @@ impl NativeApp {
         format!("{}\n\n", lines.join("\n"))
     }
 
+    fn attach_thumb(
+        &mut self,
+        ctx: &Context,
+        attachment: &Attachment,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = self.attach_thumbs.get(&attachment.name) {
+            return Some(texture.clone());
+        }
+        let bytes = crate::attach::decode_base64(&attachment.data).ok()?;
+        let image = image::load_from_memory(&bytes).ok()?;
+        let rgba = image.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        let texture = ctx.load_texture(
+            format!("attach-{}", attachment.name),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        );
+        self.attach_thumbs
+            .insert(attachment.name.clone(), texture.clone());
+        Some(texture)
+    }
+
     fn attachment_payloads(&self) -> Vec<AttachmentPayload> {
         self.attachments
             .iter()
@@ -1979,7 +2008,9 @@ impl NativeApp {
                     });
                     if let Some(error) = &self.attach_error {
                         ui.add_space(6.0);
-                        Notice::danger("无法添加附件").body(error.as_str()).show(ui);
+                        Notice::danger(t!("无法添加附件"))
+                            .body(error.as_str())
+                            .show(ui);
                     }
                     ui.add_space(6.0);
                     ui.label(
@@ -2140,6 +2171,16 @@ impl NativeApp {
 
     pub fn show_ui(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
+        if !self.prefs_loaded {
+            self.prefs_loaded = true;
+            let prefs = crate::prefs::load();
+            self.rail_collapsed = prefs.rail_collapsed;
+            self.right_tab = prefs.right_tab;
+            self.inspector_open = prefs.drawer_open;
+            self.session_view = prefs.session_view;
+            self.traj_fold_tools = prefs.fold_tools;
+            self.prefs_saved = prefs;
+        }
         self.drain();
         let dropped: Vec<std::path::PathBuf> = ctx.input(|input| {
             input
@@ -2347,8 +2388,8 @@ impl NativeApp {
                                 ui.add_space(8.0);
                             }
                         } else if self.sessions.is_empty() {
-                            Notice::warning("还没有会话")
-                                .body("启动后端后点击刷新，或先在 Web UI 创建会话。")
+                            Notice::warning(t!("还没有会话"))
+                                .body(t!("启动后端后点击刷新，或先在 Web UI 创建会话。"))
                                 .show(ui);
                             if Button::primary("刷新").show(ui).clicked() {
                                 self.refresh_sessions();
@@ -2703,7 +2744,7 @@ impl NativeApp {
                                 .unwrap_or("未选择"),
                         )
                         .show(ui, |ui| {
-                            inspector_section(ui, "meta", "元数据", |ui| {
+                            inspector_section(ui, "meta", t!("元数据"), |ui| {
                                 if let Some(session) = &session {
                                     inspector_kv(
                                         ui,
@@ -2715,7 +2756,7 @@ impl NativeApp {
                                         "Agent",
                                         session.agent_id.as_deref().unwrap_or("—"),
                                     );
-                                    inspector_kv(ui, "状态", status_label(&session.status));
+                                    inspector_kv(ui, t!("状态"), status_label(&session.status));
                                     inspector_kv(
                                         ui,
                                         "项目",
@@ -2729,8 +2770,8 @@ impl NativeApp {
                                     inspector_empty(ui, "选择一个会话查看详情。");
                                 }
                             });
-                            inspector_section(ui, "conn", "连接", |ui| {
-                                inspector_kv(ui, "后端", self.api.base());
+                            inspector_section(ui, "conn", t!("连接"), |ui| {
+                                inspector_kv(ui, t!("后端"), self.api.base());
                                 inspector_kv(ui, "Turns", &self.turns.len().to_string());
                                 inspector_kv(ui, "Events", &self.events.len().to_string());
                                 ui.add_space(6.0);
@@ -2803,7 +2844,7 @@ impl NativeApp {
                                     });
                                 }
                             });
-                            inspector_section(ui, "file-changes", "文件变更", |ui| {
+                            inspector_section(ui, "file-changes", t!("文件变更"), |ui| {
                                 let changes = self.file_changes.value().cloned().unwrap_or_default();
                                 if changes.is_empty() {
                                     inspector_empty(ui, "本会话还没有文件写入。");
@@ -2826,7 +2867,7 @@ impl NativeApp {
                                     });
                                 }
                             });
-                            inspector_section(ui, "ai-review", "AI 审查", |ui| {
+                            inspector_section(ui, "ai-review", t!("AI 审查"), |ui| {
                                 let changes = self.file_changes.value().cloned().unwrap_or_default();
                                 if changes.is_empty() {
                                     inspector_empty(ui, "本会话还没有文件写入可供审查。");
@@ -2876,7 +2917,7 @@ impl NativeApp {
                                     });
                                 }
                             });
-                            inspector_section(ui, "pending", "待发送队列", |ui| {
+                            inspector_section(ui, "pending", t!("待发送队列"), |ui| {
                                 ui.horizontal(|ui| {
                                     Badge::new(self.pending.len().to_string()).show(ui);
                                     if !self.pending.is_empty()
@@ -3056,13 +3097,21 @@ impl NativeApp {
                                 .width(220.0)
                                 .show(ui);
                         }
-                        for (index, attachment) in self.attachments.iter().enumerate() {
+                        let attachments = self.attachments.clone();
+                        for (index, attachment) in attachments.iter().enumerate() {
                             egui::Frame::new()
                                 .fill(palette.surface_inset)
                                 .corner_radius(egui::CornerRadius::same(theme.radius.button))
                                 .inner_margin(Margin::symmetric(8, 4))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
+                                        if let Some(texture) = self.attach_thumb(&ctx, attachment) {
+                                            ui.add(
+                                                egui::Image::new(&texture)
+                                                    .fit_to_exact_size(egui::Vec2::splat(28.0))
+                                                    .corner_radius(egui::CornerRadius::same(4)),
+                                            );
+                                        }
                                         ui.label(
                                             RichText::new(truncate(attachment.name.as_str(), 28))
                                                 .size(12.0)
@@ -3322,7 +3371,7 @@ impl NativeApp {
                             };
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
-                                    .placeholder("给 Danmo 发消息，⌘Enter 发送")
+                                    .placeholder(t!("给 Danmo 发消息，⌘Enter 发送"))
                                     .hint(hint)
                                     .enabled(
                                         !self.sending
@@ -3380,7 +3429,7 @@ impl NativeApp {
                             self.session_header(ui, &theme);
                         }
                         if let Some(error) = &self.error {
-                            Notice::danger("后端请求失败").body(error).show(ui);
+                            Notice::danger(t!("后端请求失败")).body(error).show(ui);
                             ui.add_space(10.0);
                         }
                     });
@@ -3494,6 +3543,17 @@ impl NativeApp {
         }
         self.show_sidebar_dialogs(&ctx);
         self.toasts.show(&ctx);
+        let prefs = crate::prefs::Prefs {
+            rail_collapsed: self.rail_collapsed,
+            right_tab: self.right_tab,
+            drawer_open: self.inspector_open,
+            session_view: self.session_view,
+            fold_tools: self.traj_fold_tools,
+        };
+        if prefs != self.prefs_saved {
+            crate::prefs::save(&prefs);
+            self.prefs_saved = prefs;
+        }
     }
 
     /// Returns `true` when the user cancels the draft.
@@ -3560,7 +3620,7 @@ impl NativeApp {
             Some(project) => format!("第一条消息会在「{project}」下创建会话。"),
             None => "第一条消息会创建会话，不归属任何项目。".to_owned(),
         };
-        EmptyState::new(Icon::Sparkles, "开始一个新会话")
+        EmptyState::new(Icon::Sparkles, t!("开始一个新会话"))
             .description(description.as_str())
             .show(ui);
         ui.add_space(10.0);
@@ -4058,8 +4118,8 @@ impl NativeApp {
                     ui.add_space(10.0);
                 }
             } else {
-                EmptyState::new(Icon::Sparkles, "没有可显示的内容")
-                    .description("选择左侧会话，或刷新以读取后端数据。")
+                EmptyState::new(Icon::Sparkles, t!("没有可显示的内容"))
+                    .description(t!("选择左侧会话，或刷新以读取后端数据。"))
                     .show(ui);
             }
             return;
@@ -4156,8 +4216,8 @@ impl NativeApp {
             ui.add_space(8.0);
             groups.retain(|(key, _)| key == &drill);
             if groups.is_empty() {
-                EmptyState::new(Icon::Sparkles, "该专家回合还没有事件")
-                    .description("返回全部回合查看上下文。")
+                EmptyState::new(Icon::Sparkles, t!("该专家回合还没有事件"))
+                    .description(t!("返回全部回合查看上下文。"))
                     .show(ui);
                 return;
             }
@@ -4884,14 +4944,14 @@ impl NativeApp {
             return;
         }
         if let Some(error) = &self.settings_error {
-            Notice::danger("读取模型配置失败")
+            Notice::danger(t!("读取模型配置失败"))
                 .body(error.as_str())
                 .show(ui);
             return;
         }
         if self.llm_configs.is_empty() {
-            EmptyState::new(Icon::Sliders, "还没有模型服务")
-                .description("在 Web 设置中添加 provider 后，这里会自动出现。")
+            EmptyState::new(Icon::Sliders, t!("还没有模型服务"))
+                .description(t!("在 Web 设置中添加 provider 后，这里会自动出现。"))
                 .show(ui);
             return;
         }
@@ -5127,8 +5187,8 @@ impl NativeApp {
 
     fn settings_agents(&self, ui: &mut egui::Ui, theme: &Theme) {
         if self.agents.is_empty() {
-            EmptyState::new(Icon::Sparkles, "还没有 Agent")
-                .description("启动后端后刷新，或在 Web 中创建专家。")
+            EmptyState::new(Icon::Sparkles, t!("还没有 Agent"))
+                .description(t!("启动后端后刷新，或在 Web 中创建专家。"))
                 .show(ui);
             return;
         }
@@ -5214,7 +5274,7 @@ impl NativeApp {
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                inspector_kv(ui, "后端", self.api.base());
+                inspector_kv(ui, t!("后端"), self.api.base());
                 inspector_kv(
                     ui,
                     "连接",
@@ -5226,10 +5286,10 @@ impl NativeApp {
                         "未连接"
                     },
                 );
-                inspector_kv(ui, "版本", env!("CARGO_PKG_VERSION"));
-                inspector_kv(ui, "会话", &self.sessions.len().to_string());
-                inspector_kv(ui, "项目", &self.projects.len().to_string());
-                inspector_kv(ui, "模型", &self.models.len().to_string());
+                inspector_kv(ui, t!("版本"), env!("CARGO_PKG_VERSION"));
+                inspector_kv(ui, t!("会话"), &self.sessions.len().to_string());
+                inspector_kv(ui, t!("项目"), &self.projects.len().to_string());
+                inspector_kv(ui, t!("模型"), &self.models.len().to_string());
             });
         ui.add_space(10.0);
         inspector_callout(
@@ -5418,7 +5478,9 @@ impl NativeApp {
             self.load_memories();
         }
         if let Some(error) = self.memories.error().cloned() {
-            Notice::danger("读取记忆失败").body(error.as_str()).show(ui);
+            Notice::danger(t!("读取记忆失败"))
+                .body(error.as_str())
+                .show(ui);
             return;
         }
         let Some(memories) = self.memories.value().cloned() else {
@@ -5431,8 +5493,8 @@ impl NativeApp {
             return;
         };
         if memories.is_empty() {
-            EmptyState::new(Icon::List, "还没有记忆")
-                .description("Agent 通过 memory_update 写入后会出现在这里。")
+            EmptyState::new(Icon::List, t!("还没有记忆"))
+                .description(t!("Agent 通过 memory_update 写入后会出现在这里。"))
                 .show(ui);
             return;
         }
@@ -5595,7 +5657,9 @@ impl NativeApp {
                     .show(ui);
                 if let Some(error) = &self.row_error {
                     ui.add_space(6.0);
-                    Notice::danger("JSON 无效").body(error.as_str()).show(ui);
+                    Notice::danger(t!("JSON 无效"))
+                        .body(error.as_str())
+                        .show(ui);
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -5718,7 +5782,7 @@ impl NativeApp {
         }
         if self.table_selected.is_some() {
             if let Some(error) = self.table_rows.error().cloned() {
-                Notice::danger("读取表格行失败")
+                Notice::danger(t!("读取表格行失败"))
                     .body(error.as_str())
                     .show(ui);
                 return;
@@ -5744,7 +5808,7 @@ impl NativeApp {
             }
             ui.add_space(6.0);
             if rows.is_empty() {
-                EmptyState::new(Icon::Grid, "这张表还没有行").show(ui);
+                EmptyState::new(Icon::Grid, t!("这张表还没有行")).show(ui);
                 return;
             }
             ScrollArea::vertical()
@@ -5837,7 +5901,9 @@ impl NativeApp {
             return;
         }
         if let Some(error) = self.tables.error().cloned() {
-            Notice::danger("读取表格失败").body(error.as_str()).show(ui);
+            Notice::danger(t!("读取表格失败"))
+                .body(error.as_str())
+                .show(ui);
             return;
         }
         let Some(tables) = self.tables.value().cloned() else {
@@ -5850,8 +5916,8 @@ impl NativeApp {
             return;
         };
         if tables.is_empty() {
-            EmptyState::new(Icon::Grid, "还没有业务表")
-                .description("Agent 通过 table_upsert 写入后会出现在这里。")
+            EmptyState::new(Icon::Grid, t!("还没有业务表"))
+                .description(t!("Agent 通过 table_upsert 写入后会出现在这里。"))
                 .show(ui);
             return;
         }
@@ -5898,8 +5964,8 @@ impl NativeApp {
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let Some(project) = self.current_project() else {
-            Notice::info("终端需要项目")
-                .body("当前会话没有关联项目。")
+            Notice::info(t!("终端需要项目"))
+                .body(t!("当前会话没有关联项目。"))
                 .show(ui);
             return;
         };
@@ -6120,14 +6186,14 @@ impl NativeApp {
         ui.add_space(6.0);
 
         if self.compose_open {
-            Notice::info("新会话还没有轨迹")
-                .body("发送第一条消息后，这里会按回合列出事件。")
+            Notice::info(t!("新会话还没有轨迹"))
+                .body(t!("发送第一条消息后，这里会按回合列出事件。"))
                 .show(ui);
             return;
         }
         if groups.is_empty() {
-            EmptyState::new(Icon::List, "还没有轨迹")
-                .description("事件到达后会按回合分组显示。")
+            EmptyState::new(Icon::List, t!("还没有轨迹"))
+                .description(t!("事件到达后会按回合分组显示。"))
                 .show(ui);
             return;
         }
@@ -6205,7 +6271,7 @@ impl NativeApp {
             }
             ui.add_space(6.0);
             if let Some(error) = &self.changes_error {
-                Notice::danger("读取 diff 失败")
+                Notice::danger(t!("读取 diff 失败"))
                     .body(error.as_str())
                     .show(ui);
                 return None;
@@ -6293,7 +6359,7 @@ impl NativeApp {
         ui.add_space(6.0);
 
         if let Some(error) = &self.changes_error {
-            Notice::danger("读取 git 状态失败")
+            Notice::danger(t!("读取 git 状态失败"))
                 .body(error.as_str())
                 .show(ui);
             return None;
@@ -6306,13 +6372,13 @@ impl NativeApp {
             return None;
         }
         let Some(changes) = &self.changes else {
-            EmptyState::new(Icon::GitBranch, "还没有变更")
-                .description("打开会话后刷新，或确认项目是一个 git 仓库。")
+            EmptyState::new(Icon::GitBranch, t!("还没有变更"))
+                .description(t!("打开会话后刷新，或确认项目是一个 git 仓库。"))
                 .show(ui);
             return None;
         };
         if !changes.error.is_empty() {
-            Notice::warning("Git 不可用")
+            Notice::warning(t!("Git 不可用"))
                 .body(changes.error.as_str())
                 .show(ui);
             return None;
@@ -6750,7 +6816,9 @@ impl NativeApp {
                 return None;
             }
             if let Some(error) = &self.files_error {
-                Notice::danger("读取文件失败").body(error.as_str()).show(ui);
+                Notice::danger(t!("读取文件失败"))
+                    .body(error.as_str())
+                    .show(ui);
                 return None;
             }
             ScrollArea::vertical()
@@ -6767,8 +6835,8 @@ impl NativeApp {
                         );
                     }
                     Some(FilePreview::Binary) => {
-                        Notice::warning("二进制文件")
-                            .body("当前只预览文本与 Markdown 文件。")
+                        Notice::warning(t!("二进制文件"))
+                            .body(t!("当前只预览文本与 Markdown 文件。"))
                             .show(ui);
                     }
                     None => {
@@ -6814,7 +6882,9 @@ impl NativeApp {
         ui.add_space(6.0);
 
         if let Some(error) = &self.files_error {
-            Notice::danger("读取目录失败").body(error.as_str()).show(ui);
+            Notice::danger(t!("读取目录失败"))
+                .body(error.as_str())
+                .show(ui);
             return None;
         }
         if self.files_loading {
@@ -6825,7 +6895,7 @@ impl NativeApp {
             return None;
         }
         if self.files.is_empty() {
-            EmptyState::new(Icon::Folder, "目录为空").show(ui);
+            EmptyState::new(Icon::Folder, t!("目录为空")).show(ui);
             return None;
         }
 
@@ -6869,8 +6939,10 @@ impl NativeApp {
         plan: Option<&PlanDoc>,
     ) -> Option<String> {
         let Some(plan) = plan else {
-            EmptyState::new(Icon::List, "还没有计划")
-                .description("Plan Mode 中让 Agent 调用 create_plan 后，计划会显示在这里。")
+            EmptyState::new(Icon::List, t!("还没有计划"))
+                .description(t!(
+                    "Plan Mode 中让 Agent 调用 create_plan 后，计划会显示在这里。"
+                ))
                 .show(ui);
             return None;
         };
@@ -6962,7 +7034,7 @@ impl NativeApp {
     ) {
         let id = payload_str(event, "approvalId");
         if id.is_empty() {
-            Notice::warning("审批请求缺少 id").show(ui);
+            Notice::warning(t!("审批请求缺少 id")).show(ui);
             return;
         }
         let tool = payload_str(event, "tool");
@@ -7554,25 +7626,25 @@ fn git_status_tone(status: &str) -> Tone {
 
 fn render_patch(ui: &mut egui::Ui, theme: &Theme, diff: &GitDiffDto) {
     if diff.binary {
-        Notice::warning("二进制文件")
-            .body("该文件没有可显示的文本 diff。")
+        Notice::warning(t!("二进制文件"))
+            .body(t!("该文件没有可显示的文本 diff。"))
             .show(ui);
         return;
     }
     if diff.untracked {
-        Notice::info("未跟踪文件")
-            .body("该文件尚未加入 git，diff 显示的是完整内容。")
+        Notice::info(t!("未跟踪文件"))
+            .body(t!("该文件尚未加入 git，diff 显示的是完整内容。"))
             .show(ui);
         ui.add_space(6.0);
     }
     if !diff.error.is_empty() {
-        Notice::danger("Diff 不可用")
+        Notice::danger(t!("Diff 不可用"))
             .body(diff.error.as_str())
             .show(ui);
         return;
     }
     if diff.truncated {
-        Notice::warning("Diff 已截断").show(ui);
+        Notice::warning(t!("Diff 已截断")).show(ui);
         ui.add_space(6.0);
     }
 

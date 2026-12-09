@@ -9,6 +9,7 @@ pub mod attach;
 pub mod i18n;
 pub mod modules;
 pub mod plan;
+pub mod prefs;
 pub mod terminal;
 pub mod trajectory;
 pub mod widgets;

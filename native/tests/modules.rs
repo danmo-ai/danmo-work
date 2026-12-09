@@ -10,6 +10,7 @@ use danmo_work_native::modules::Module;
 use danmo_work_native::NativeApp;
 
 fn harness() -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
     let handle = app.clone();
     let harness = Harness::builder()
@@ -336,4 +337,20 @@ fn knowledge_search_and_doc_toc() {
         .query_all_by_label_contains("1 处匹配")
         .next()
         .is_some());
+}
+
+#[test]
+fn locale_translates_empty_states() {
+    let (mut harness, _app) = open(Module::Knowledge);
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::En);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索知识库")
+        .type_text("zzz");
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("No bases yet").next().is_some());
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
 }

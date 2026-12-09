@@ -8,6 +8,7 @@ use egui_kittest::Harness;
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_native() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1280.0, 860.0])
@@ -30,6 +31,7 @@ fn preview_native() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_compose() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1280.0, 860.0])
@@ -56,6 +58,7 @@ fn preview_compose() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_trajectory() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1280.0, 860.0])
@@ -82,6 +85,7 @@ fn preview_trajectory() {
 #[test]
 #[ignore = "debug wide layout"]
 fn preview_trajectory_wide() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1600.0, 900.0])
@@ -108,6 +112,7 @@ fn preview_trajectory_wide() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_collapsed_rail() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1280.0, 860.0])
@@ -134,6 +139,7 @@ fn preview_collapsed_rail() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_settings() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1280.0, 860.0])
@@ -160,6 +166,7 @@ fn preview_settings() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_attachment() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let dir = std::env::temp_dir().join("danmo-native-preview-attach");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("screenshot.png");
@@ -203,6 +210,7 @@ fn preview_attachment() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_modules() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -240,6 +248,7 @@ fn preview_modules() {
 #[test]
 #[ignore = "renders a PNG for manual visual review"]
 fn preview_memory_tab() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
         .with_size([1280.0, 860.0])
