@@ -861,3 +861,85 @@ fn locale_switch_translates_chrome() {
     assert!(harness.query_all_by_label("New session").next().is_some());
     danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
 }
+
+#[test]
+fn ai_diff_hunk_selection() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("检查器").click();
+    harness.run_steps(4);
+    harness.get_by_label("diff").click();
+    harness.run_steps(4);
+    assert!(harness
+        .query_all_by_label_contains("Hunk 1")
+        .next()
+        .is_some());
+    harness.get_by_label("接受所选").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已接受")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn git_remote_and_credential_dialogs() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness
+        .query_all_by_label_contains("变更")
+        .next()
+        .expect("changes toolbar")
+        .click();
+    harness.run_steps(3);
+
+    harness.get_by_label("添加远程").click_accesskit();
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("origin");
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "URL")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "URL")
+        .type_text("https://example.com/repo.git");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已添加远程")
+        .next()
+        .is_some());
+
+    harness.get_by_label("添加凭据").click_accesskit();
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Host")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Host")
+        .type_text("github.com");
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Token")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Token")
+        .type_text("demo-token");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已保存凭据")
+        .next()
+        .is_some());
+}

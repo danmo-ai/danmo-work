@@ -19,9 +19,9 @@ use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
-    FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitDiffDto, LLMConfigDto,
-    MemoryDto, ModelDto, PendingDto, ProjectDto, SessionDto, SessionUsageDto, TableInfoDto,
-    TableRowDto, TurnDto,
+    FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitCredentialsDto, GitDiffDto,
+    GitRemotesDto, LLMConfigDto, MemoryDto, ModelDto, PendingDto, ProjectDto, SessionDto,
+    SessionUsageDto, TableInfoDto, TableRowDto, TurnDto,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
@@ -114,6 +114,12 @@ enum Loaded {
     AiDiff {
         path: String,
         diff: GitDiffDto,
+    },
+    GitRemotes {
+        remotes: GitRemotesDto,
+    },
+    GitCreds {
+        creds: GitCredentialsDto,
     },
     SidebarChanged {
         message: String,
@@ -251,6 +257,14 @@ pub struct NativeApp {
     file_edit: Option<(String, String)>,
     changes: Option<GitChangesDto>,
     git_branches: Remote<GitBranchesDto>,
+    git_remotes: Remote<GitRemotesDto>,
+    git_creds: Remote<GitCredentialsDto>,
+    remote_open: bool,
+    remote_form: (String, String),
+    cred_open: bool,
+    cred_form: (String, String, String),
+    cred_delete: Option<String>,
+    ai_hunks: Vec<bool>,
     commit_open: bool,
     commit_message: String,
     changes_loading: bool,
@@ -400,6 +414,14 @@ impl NativeApp {
             file_edit: None,
             changes: None,
             git_branches: Remote::new(),
+            git_remotes: Remote::new(),
+            git_creds: Remote::new(),
+            remote_open: false,
+            remote_form: (String::new(), String::new()),
+            cred_open: false,
+            cred_form: (String::new(), String::new(), String::new()),
+            cred_delete: None,
+            ai_hunks: Vec::new(),
             commit_open: false,
             commit_message: String::new(),
             changes_loading: false,
@@ -1551,7 +1573,14 @@ impl NativeApp {
                     }
                 }
                 Loaded::AiDiff { path, diff } => {
+                    self.ai_hunks = vec![true; count_hunks(&diff.patch)];
                     self.ai_diff = Some((path, diff));
+                }
+                Loaded::GitRemotes { remotes } => {
+                    self.git_remotes.set(remotes);
+                }
+                Loaded::GitCreds { creds } => {
+                    self.git_creds.set(creds);
                 }
                 Loaded::TableRows { rows } => {
                     self.table_rows.set(rows);
@@ -3236,6 +3265,9 @@ impl NativeApp {
         }
         if let Some((path, diff)) = self.ai_diff.clone() {
             let mut open = true;
+            let mut apply_selected = false;
+            let mut apply_all = false;
+            let hunks = split_hunks(&diff.patch);
             danmo_ui::widgets::Dialog::new("native-ai-diff", "AI 审查 diff")
                 .width(720.0)
                 .show(&ctx, &mut open, |ui| {
@@ -3247,11 +3279,64 @@ impl NativeApp {
                     ui.add_space(6.0);
                     ScrollArea::vertical()
                         .id_salt("native-ai-diff-scroll")
-                        .max_height(420.0)
-                        .show(ui, |ui| render_patch(ui, &theme, &diff));
+                        .max_height(380.0)
+                        .show(ui, |ui| {
+                            if hunks.is_empty() {
+                                render_patch(ui, &theme, &diff);
+                            }
+                            for (index, hunk) in hunks.iter().enumerate() {
+                                let mut accepted =
+                                    self.ai_hunks.get(index).copied().unwrap_or(true);
+                                ui.horizontal(|ui| {
+                                    if Checkbox::new(
+                                        &mut accepted,
+                                        format!("Hunk {}", index + 1).as_str(),
+                                    )
+                                    .show(ui)
+                                    .changed()
+                                    {
+                                        if let Some(slot) = self.ai_hunks.get_mut(index) {
+                                            *slot = accepted;
+                                        }
+                                    }
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(truncate(hunk.as_str(), 400))
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_secondary),
+                                    )
+                                    .selectable(true)
+                                    .wrap(),
+                                );
+                                ui.add_space(6.0);
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if Button::primary("接受所选").show(ui).clicked() {
+                            apply_selected = true;
+                        }
+                        if Button::new("全部接受").show(ui).clicked() {
+                            apply_all = true;
+                        }
+                    });
                 });
             if !open {
                 self.ai_diff = None;
+            } else if apply_all {
+                self.ai_diff = None;
+                self.ai_apply_selected(path, Vec::new(), true);
+            } else if apply_selected {
+                let indexes: Vec<i64> = self
+                    .ai_hunks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, accepted)| **accepted)
+                    .map(|(index, _)| index as i64)
+                    .collect();
+                self.ai_diff = None;
+                self.ai_apply_selected(path, indexes, false);
             }
         }
         self.show_sidebar_dialogs(&ctx);
@@ -3395,6 +3480,45 @@ impl NativeApp {
                 Ok(()) => Loaded::Toast {
                     success: true,
                     message: format!("已还原 {path}"),
+                },
+                Err(error) => Loaded::Toast {
+                    success: false,
+                    message: error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn ai_apply_selected(&mut self, path: String, indexes: Vec<i64>, accept_all: bool) {
+        let Some(session) = self.selected.clone() else {
+            return;
+        };
+        let turn_id = self
+            .file_changes
+            .value()
+            .and_then(|changes| {
+                changes
+                    .iter()
+                    .find(|change| change.path == path)
+                    .map(|change| change.turn_id.clone())
+            })
+            .or_else(|| self.turns.last().map(|turn| turn.id.clone()))
+            .unwrap_or_default();
+        if !self.network {
+            self.toasts.success(&self.ctx, "已接受（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.ai_review_apply(&session, &turn_id, &path, accept_all, &indexes)
+            {
+                Ok(()) => Loaded::Toast {
+                    success: true,
+                    message: format!("已接受 {path}"),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -6077,6 +6201,139 @@ impl NativeApp {
                     }
                 }
             });
+        if let Some(project) = self.current_project() {
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.git_remotes
+                .ensure(&ctx, move || api.git_remotes(&project));
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.git_creds.ensure(&ctx, move || api.git_credentials());
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("远程")
+                    .size(12.0)
+                    .color(theme.palette.label_tertiary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::new("添加远程")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.remote_open = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let remotes = self.git_remotes.value().cloned().unwrap_or_default();
+        for remote in &remotes.remotes {
+            ui.horizontal(|ui| {
+                Badge::new(remote.name.as_str()).tone(Tone::Accent).show(ui);
+                ui.label(
+                    RichText::new(truncate(remote.fetch_url.as_str(), 40))
+                        .size(11.0)
+                        .color(theme.palette.label_quaternary),
+                );
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("凭据")
+                    .size(12.0)
+                    .color(theme.palette.label_tertiary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::new("添加凭据")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.cred_open = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let creds = self.git_creds.value().cloned().unwrap_or_default();
+        for cred in &creds.credentials {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(cred.host.as_str())
+                        .size(11.0)
+                        .color(theme.palette.label_secondary),
+                );
+                Badge::new(if cred.has_token {
+                    "已存 token"
+                } else {
+                    "无 token"
+                })
+                .bordered(false)
+                .show(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if IconButton::new(Icon::Trash, "删除凭据")
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.cred_delete = Some(cred.host.clone());
+                    }
+                });
+            });
+            if self.cred_delete.as_deref() == Some(cred.host.as_str()) {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("删除该凭据？")
+                            .size(11.0)
+                            .color(theme.palette.label_secondary),
+                    );
+                    if Button::new(t!("取消"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.cred_delete = None;
+                    }
+                    if Button::danger(t!("删除"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.cred_delete = None;
+                        if self.network {
+                            let api = self.api.clone();
+                            let tx = self.tx.clone();
+                            let ctx = self.ctx.clone();
+                            let host = cred.host.clone();
+                            std::thread::spawn(move || {
+                                let result = api.git_delete_credential(&host);
+                                let message = match result {
+                                    Ok(()) => Loaded::Toast {
+                                        success: true,
+                                        message: "已删除凭据".to_owned(),
+                                    },
+                                    Err(error) => Loaded::Toast {
+                                        success: false,
+                                        message: error,
+                                    },
+                                };
+                                let _ = tx.send(message);
+                                if let Ok(creds) = api.git_credentials() {
+                                    let _ = tx.send(Loaded::GitCreds { creds });
+                                }
+                                ctx.request_repaint();
+                            });
+                        } else {
+                            self.toasts.success(&self.ctx, "已删除凭据（演示数据）");
+                        }
+                    }
+                });
+            }
+        }
+        self.remote_dialog(ui);
+        self.cred_dialog(ui);
         if self.commit_open {
             let mut open = self.commit_open;
             let mut commit = false;
@@ -6112,6 +6369,139 @@ impl NativeApp {
             }
         }
         clicked
+    }
+
+    fn remote_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.remote_open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        let (name, url) = &mut self.remote_form;
+        danmo_ui::widgets::Dialog::new("native-git-remote", "添加远程")
+            .width(440.0)
+            .show(&ctx, &mut open, |ui| {
+                TextInput::new(name).label("名称").hint("origin").show(ui);
+                ui.add_space(6.0);
+                TextInput::new(url)
+                    .label("URL")
+                    .hint("https://github.com/org/repo.git")
+                    .show(ui);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new(t!("取消")).show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary(t!("保存"))
+                        .enabled(!name.trim().is_empty() && !url.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.remote_open = false;
+        } else if save {
+            let (name, url) = self.remote_form.clone();
+            self.remote_open = false;
+            if let Some(project) = self.current_project() {
+                if self.network {
+                    let api = self.api.clone();
+                    let tx = self.tx.clone();
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        match api.git_add_remote(&project, &name, &url) {
+                            Ok(remotes) => {
+                                let _ = tx.send(Loaded::GitRemotes { remotes });
+                            }
+                            Err(error) => {
+                                let _ = tx.send(Loaded::Toast {
+                                    success: false,
+                                    message: error,
+                                });
+                            }
+                        }
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.toasts.success(&self.ctx, "已添加远程（演示数据）");
+                }
+            }
+        }
+    }
+
+    fn cred_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.cred_open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        let (host, username, token) = &mut self.cred_form;
+        danmo_ui::widgets::Dialog::new("native-git-cred", "添加凭据")
+            .width(440.0)
+            .show(&ctx, &mut open, |ui| {
+                TextInput::new(host)
+                    .label("Host")
+                    .hint("github.com")
+                    .show(ui);
+                ui.add_space(6.0);
+                TextInput::new(username).label("用户名").show(ui);
+                ui.add_space(6.0);
+                TextInput::new(token).label("Token").show(ui);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new(t!("取消")).show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary(t!("保存"))
+                        .enabled(!host.trim().is_empty() && !token.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.cred_open = false;
+        } else if save {
+            let (host, username, token) = self.cred_form.clone();
+            self.cred_open = false;
+            self.cred_form = (String::new(), String::new(), String::new());
+            if let Some(project) = self.current_project() {
+                if self.network {
+                    let api = self.api.clone();
+                    let tx = self.tx.clone();
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        let result = api.git_put_credential(&project, &host, &username, &token);
+                        let message = match result {
+                            Ok(()) => Loaded::Toast {
+                                success: true,
+                                message: "已保存凭据".to_owned(),
+                            },
+                            Err(error) => Loaded::Toast {
+                                success: false,
+                                message: error,
+                            },
+                        };
+                        let _ = tx.send(message);
+                        if let Ok(creds) = api.git_credentials() {
+                            let _ = tx.send(Loaded::GitCreds { creds });
+                        }
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.toasts.success(&self.ctx, "已保存凭据（演示数据）");
+                }
+            }
+        }
     }
 
     fn file_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
@@ -7182,6 +7572,24 @@ fn demo_table_rows(table: &str) -> Vec<TableRowDto> {
             updated_at: "2026-12-08T11:40:00Z".to_owned(),
         },
     ]
+}
+
+fn split_hunks(patch: &str) -> Vec<String> {
+    let mut hunks: Vec<String> = Vec::new();
+    for line in patch.lines() {
+        if line.starts_with("@@") {
+            hunks.push(String::new());
+        }
+        if let Some(last) = hunks.last_mut() {
+            last.push_str(line);
+            last.push('\n');
+        }
+    }
+    hunks
+}
+
+fn count_hunks(patch: &str) -> usize {
+    patch.lines().filter(|line| line.starts_with("@@")).count()
 }
 
 fn ansi_color(code: Option<u8>, theme: &Theme) -> egui::Color32 {

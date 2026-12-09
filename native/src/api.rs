@@ -308,6 +308,48 @@ pub struct GitFileChangeDto {
     pub staged: bool,
 }
 
+/// Remotes from `GET /projects/:id/git-remotes`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRemotesDto {
+    #[serde(default)]
+    pub remotes: Vec<GitRemoteDto>,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub code: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRemoteDto {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub fetch_url: String,
+    #[serde(default)]
+    pub push_url: String,
+}
+
+/// Credential status from `GET /git-credentials` (tokens never returned).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCredentialsDto {
+    #[serde(default)]
+    pub credentials: Vec<GitCredentialDto>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCredentialDto {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub has_token: bool,
+}
+
 /// Branch list from `GET /projects/:id/git-branches`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -591,6 +633,56 @@ impl Api {
             encode_query(scope_id),
             encode_query(key)
         ))
+    }
+
+    // ------------------------------------------------------- git remotes
+
+    pub fn git_remotes(&self, project_id: &str) -> Result<GitRemotesDto, String> {
+        self.get(&format!("/projects/{project_id}/git-remotes"))
+    }
+
+    pub fn git_add_remote(
+        &self,
+        project_id: &str,
+        name: &str,
+        url: &str,
+    ) -> Result<GitRemotesDto, String> {
+        let url_endpoint = format!("{}/projects/{project_id}/git-remote/add", self.base);
+        match self
+            .agent
+            .post(&url_endpoint)
+            .send_json(serde_json::json!({ "name": name, "url": url }))
+        {
+            Ok(response) => response
+                .into_json::<GitRemotesDto>()
+                .map_err(|error| format!("解析响应失败：{error}")),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    pub fn git_credentials(&self) -> Result<GitCredentialsDto, String> {
+        self.get("/git-credentials")
+    }
+
+    pub fn git_put_credential(
+        &self,
+        project_id: &str,
+        host: &str,
+        username: &str,
+        token: &str,
+    ) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/projects/{project_id}/git-credentials"),
+            serde_json::json!({ "host": host, "username": username, "token": token }),
+        )
+    }
+
+    pub fn git_delete_credential(&self, host: &str) -> Result<(), String> {
+        self.delete_url(&format!("/git-credentials?host={}", encode_query(host)))
     }
 
     // ------------------------------------------------------------- agents
