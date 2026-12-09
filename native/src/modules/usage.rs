@@ -1,5 +1,6 @@
 //! Usage module: token accounting from `/usage/*`.
 
+use crate::t;
 use danmo_ui::egui::{self, RichText, ScrollArea};
 use danmo_ui::prelude::*;
 
@@ -16,6 +17,9 @@ pub struct UsageModule {
     models: Remote<UsageModels>,
     agents: Remote<UsageAgents>,
     tab: usize,
+    drill: Option<(String, String)>,
+    drill_series: Remote<UsageSeries>,
+    pub session_request: Option<String>,
 }
 
 impl UsageModule {
@@ -202,18 +206,24 @@ impl UsageModule {
 
     fn breakdown(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, rows: Vec<UsageRow>, empty: &str) {
         let theme = ctx.theme;
+        if let Some((kind, id)) = self.drill.clone() {
+            self.drill_view(ui, ctx, &kind, &id, &rows);
+            return;
+        }
         if rows.is_empty() {
             empty_block(ui, Icon::Code, empty, "统计来自历史相册与调用日志。");
             return;
         }
         let total: i64 = rows.iter().map(|row| row.total_tokens).sum();
+        let kind = if self.tab == 1 { "model" } else { "agent" };
+        let mut drill_request = None;
         for row in rows.iter().take(40) {
             let share = if total > 0 {
                 row.total_tokens as f32 / total as f32
             } else {
                 0.0
             };
-            egui::Frame::new()
+            let response = egui::Frame::new()
                 .fill(theme.palette.surface_inset)
                 .corner_radius(egui::CornerRadius::same(theme.radius.button))
                 .inner_margin(egui::Margin::symmetric(10, 8))
@@ -260,8 +270,133 @@ impl UsageModule {
                         egui::CornerRadius::same(2),
                         theme.palette.accent,
                     );
-                });
+                })
+                .response
+                .interact(egui::Sense::click());
+            if response.clicked() {
+                drill_request = Some((kind.to_owned(), row.ref_id.clone()));
+            }
             ui.add_space(6.0);
+        }
+        if let Some((kind, id)) = drill_request {
+            self.drill = Some((kind, id));
+            self.drill_series.reset();
+        }
+    }
+
+    fn drill_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &ModuleCtx,
+        kind: &str,
+        id: &str,
+        rows: &[UsageRow],
+    ) {
+        let theme = ctx.theme;
+        let mut back = false;
+        ui.horizontal(|ui| {
+            if IconButton::new(Icon::ChevronLeft, t!("返回用量列表"))
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                back = true;
+            }
+            Badge::new(id).tone(Tone::Accent).show(ui);
+        });
+        if back {
+            self.drill = None;
+            return;
+        }
+        ui.add_space(6.0);
+        let query = if kind == "model" {
+            format!("/usage/series?grain=day&model={}", id)
+        } else {
+            format!("/usage/series?grain=day&agent_id={}", id)
+        };
+        ctx.load(&mut self.drill_series, move |api| api.get_json(&query));
+        let points = self
+            .drill_series
+            .value()
+            .map(|series| series.points.clone())
+            .unwrap_or_default();
+        if points.is_empty() {
+            if self.drill_series.loading() {
+                loading_block(ui);
+            } else {
+                empty_block(
+                    ui,
+                    Icon::Code,
+                    "没有该维度的按天数据",
+                    "换个时间范围或维度。",
+                );
+            }
+        } else {
+            let chart_points: Vec<ChartPoint> = points
+                .iter()
+                .map(|point| {
+                    ChartPoint::new(
+                        point
+                            .period_start
+                            .get(5..10)
+                            .unwrap_or("")
+                            .replace('-', "/"),
+                        point.total_tokens as f64,
+                    )
+                })
+                .collect();
+            BarChart::new("native-usage-drill", &chart_points)
+                .name("Tokens")
+                .height(120.0)
+                .show(ui);
+        }
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("按会话")
+                .size(12.0)
+                .color(theme.palette.label_tertiary),
+        );
+        ui.add_space(6.0);
+        let sessions: Vec<&UsageRow> = rows
+            .iter()
+            .filter(|row| {
+                if kind == "model" {
+                    row.model == id || row.ref_id == id
+                } else {
+                    row.agent_id == id || row.ref_id == id
+                }
+            })
+            .collect();
+        let mut open_session = None;
+        for row in sessions.iter().take(30) {
+            let response = egui::Frame::new()
+                .fill(theme.palette.surface_inset)
+                .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(row.session_id.as_str())
+                                .size(11.0)
+                                .color(theme.palette.label_secondary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            Badge::new(format_compact(row.total_tokens))
+                                .bordered(false)
+                                .show(ui);
+                        });
+                    });
+                })
+                .response
+                .interact(egui::Sense::click());
+            if response.clicked() && !row.session_id.is_empty() {
+                open_session = Some(row.session_id.clone());
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(session) = open_session {
+            self.session_request = Some(session);
         }
     }
 
@@ -315,6 +450,7 @@ impl UsageModule {
 fn usage_row(id: &str, total: i64, calls: i64) -> UsageRow {
     UsageRow {
         ref_id: id.to_owned(),
+        session_id: String::new(),
         model: id.to_owned(),
         agent_id: id.to_owned(),
         prompt_tokens: total,

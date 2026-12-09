@@ -1,5 +1,6 @@
 //! Automations module: scheduled and event driven tasks (`/automations`).
 
+use crate::t;
 use std::collections::HashSet;
 
 use danmo_ui::egui::{self, RichText, ScrollArea};
@@ -77,7 +78,7 @@ impl AutomationsModule {
         if refresh {
             self.automations.reset();
         }
-        if Button::new("新建自动化")
+        if Button::new(t!("新建自动化"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -169,7 +170,7 @@ impl AutomationsModule {
                                         if busy {
                                             Spinner::new().show(ui);
                                         } else {
-                                            if Button::new("立即运行")
+                                            if Button::new(t!("立即运行"))
                                                 .size(ControlSize::Small)
                                                 .show(ui)
                                                 .clicked()
@@ -188,7 +189,7 @@ impl AutomationsModule {
                                             {
                                                 action = Some((automation.id.clone(), true));
                                             }
-                                            if Button::new("编辑")
+                                            if Button::new(t!("编辑"))
                                                 .size(ControlSize::Small)
                                                 .show(ui)
                                                 .clicked()
@@ -265,14 +266,14 @@ impl AutomationsModule {
                                 .size(11.0)
                                 .color(ctx.theme.palette.label_secondary),
                         );
-                        if Button::new("取消")
+                        if Button::new(t!("取消"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                         {
                             self.delete_confirm = None;
                         }
-                        if Button::danger("删除")
+                        if Button::danger(t!("删除"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -304,9 +305,11 @@ impl AutomationsModule {
         danmo_ui::widgets::Dialog::new("native-automation-editor", "自动化")
             .width(520.0)
             .show(&egui_ctx, &mut open, |ui| {
-                TextInput::new(&mut form.name).label("名称").show(ui);
+                TextInput::new(&mut form.name).label(t!("名称")).show(ui);
                 ui.add_space(6.0);
-                TextInput::new(&mut form.description).label("描述").show(ui);
+                TextInput::new(&mut form.description)
+                    .label(t!("描述"))
+                    .show(ui);
                 ui.add_space(6.0);
                 let triggers = [
                     ("schedule".to_owned(), "定时"),
@@ -348,10 +351,10 @@ impl AutomationsModule {
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if Button::primary("保存")
+                    if Button::primary(t!("保存"))
                         .enabled(!form.name.trim().is_empty() && !form.prompt.trim().is_empty())
                         .show(ui)
                         .clicked()

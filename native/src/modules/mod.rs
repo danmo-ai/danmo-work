@@ -49,15 +49,15 @@ impl Module {
 
     pub fn label(self) -> &'static str {
         match self {
-            Module::Sessions => "会话",
-            Module::Workers => "Workers",
-            Module::Knowledge => "知识库",
-            Module::Skills => "技能",
-            Module::Plugins => "插件",
-            Module::Mcp => "MCP",
-            Module::Automations => "自动化",
-            Module::Usage => "用量",
-            Module::Settings => "设置",
+            Module::Sessions => crate::i18n::tr("会话"),
+            Module::Workers => crate::i18n::tr("Workers"),
+            Module::Knowledge => crate::i18n::tr("知识库"),
+            Module::Skills => crate::i18n::tr("技能"),
+            Module::Plugins => crate::i18n::tr("插件"),
+            Module::Mcp => crate::i18n::tr("MCP"),
+            Module::Automations => crate::i18n::tr("自动化"),
+            Module::Usage => crate::i18n::tr("用量"),
+            Module::Settings => crate::i18n::tr("设置"),
         }
     }
 

@@ -285,3 +285,19 @@ fn workers_create_agent() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("Demo Agent").next().is_some());
 }
+
+#[test]
+fn usage_drill_down_and_back() {
+    let (mut harness, _app) = open(Module::Usage);
+    harness.get_by_label("模型").click();
+    harness.run_steps(3);
+    harness.get_by_label("claude-sonnet-4.6").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("返回用量列表").next().is_some());
+    harness.get_by_label("返回用量列表").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("claude-sonnet-4.6")
+        .next()
+        .is_some());
+}

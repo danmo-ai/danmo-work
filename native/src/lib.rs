@@ -6,6 +6,7 @@
 pub mod api;
 pub mod app;
 pub mod attach;
+pub mod i18n;
 pub mod modules;
 pub mod plan;
 pub mod terminal;

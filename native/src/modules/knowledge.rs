@@ -1,5 +1,6 @@
 //! Knowledge module: bases, docs and Markdown reading (`/knowledge/*`).
 
+use crate::t;
 use danmo_ui::egui::{self, RichText, ScrollArea};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
@@ -129,18 +130,18 @@ impl KnowledgeModule {
             danmo_ui::widgets::Dialog::new("native-kb-editor", "知识库")
                 .width(440.0)
                 .show(&egui_ctx, &mut open, |ui| {
-                    TextInput::new(name).label("名称").show(ui);
+                    TextInput::new(name).label(t!("名称")).show(ui);
                     ui.add_space(6.0);
                     TextInput::new(description)
-                        .label("描述")
+                        .label(t!("描述"))
                         .multiline(3)
                         .show(ui);
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
-                        if Button::primary("保存")
+                        if Button::primary(t!("保存"))
                             .enabled(!name.trim().is_empty())
                             .show(ui)
                             .clicked()
@@ -190,7 +191,7 @@ impl KnowledgeModule {
             danmo_ui::widgets::Dialog::new("native-doc-editor", "文档")
                 .width(640.0)
                 .show(&egui_ctx, &mut open, |ui| {
-                    TextInput::new(title).label("标题").show(ui);
+                    TextInput::new(title).label(t!("标题")).show(ui);
                     ui.add_space(6.0);
                     TextInput::new(content)
                         .label("Markdown")
@@ -198,10 +199,10 @@ impl KnowledgeModule {
                         .show(ui);
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
-                        if Button::primary("保存")
+                        if Button::primary(t!("保存"))
                             .enabled(!title.trim().is_empty())
                             .show(ui)
                             .clicked()
@@ -272,7 +273,7 @@ impl KnowledgeModule {
             }
             return;
         };
-        if Button::new("新建知识库")
+        if Button::new(t!("新建知识库"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -330,14 +331,14 @@ impl KnowledgeModule {
                                 .color(theme.palette.label_quaternary),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if IconButton::new(Icon::Trash, "删除知识库")
+                            if IconButton::new(Icon::Trash, t!("删除知识库"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
                             {
                                 self.base_delete = Some(base.id.clone());
                             }
-                            if IconButton::new(Icon::Code, "编辑知识库")
+                            if IconButton::new(Icon::Code, t!("编辑知识库"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -357,14 +358,14 @@ impl KnowledgeModule {
                                     .size(11.0)
                                     .color(theme.palette.label_secondary),
                             );
-                            if Button::new("取消")
+                            if Button::new(t!("取消"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
                             {
                                 self.base_delete = None;
                             }
-                            if Button::danger("删除")
+                            if Button::danger(t!("删除"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -411,7 +412,7 @@ impl KnowledgeModule {
             }
             return;
         };
-        if Button::new("新建文档")
+        if Button::new(t!("新建文档"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -487,7 +488,7 @@ impl KnowledgeModule {
                         .color(theme.palette.label_quaternary),
                 );
             }
-            if Button::new("编辑文档")
+            if Button::new(t!("编辑文档"))
                 .icon(Icon::Code)
                 .size(ControlSize::Small)
                 .show(ui)
@@ -496,7 +497,7 @@ impl KnowledgeModule {
                 self.doc_editor =
                     Some((Some(doc.id.clone()), doc.title.clone(), doc.content.clone()));
             }
-            if IconButton::new(Icon::Trash, "删除文档")
+            if IconButton::new(Icon::Trash, t!("删除文档"))
                 .size(ControlSize::Small)
                 .show(ui)
                 .clicked()
@@ -511,14 +512,14 @@ impl KnowledgeModule {
                         .size(11.0)
                         .color(theme.palette.label_secondary),
                 );
-                if Button::new("取消")
+                if Button::new(t!("取消"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
                 {
                     self.doc_delete = None;
                 }
-                if Button::danger("删除")
+                if Button::danger(t!("删除"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()

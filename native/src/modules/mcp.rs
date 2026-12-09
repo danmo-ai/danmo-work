@@ -1,5 +1,6 @@
 //! MCP module: configured servers and discovered tools (`/mcp/*`).
 
+use crate::t;
 use std::collections::HashSet;
 
 use danmo_ui::egui::{self, RichText, ScrollArea};
@@ -64,7 +65,7 @@ impl McpModule {
         if refresh {
             self.servers.reset();
         }
-        if Button::new("新建服务")
+        if Button::new(t!("新建服务"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -175,14 +176,14 @@ impl McpModule {
                                         {
                                             refresh_tools = Some(server.id.clone());
                                         }
-                                        if IconButton::new(Icon::Trash, "删除服务")
+                                        if IconButton::new(Icon::Trash, t!("删除服务"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
                                         {
                                             self.delete_confirm = Some(server.id.clone());
                                         }
-                                        if IconButton::new(Icon::Code, "编辑服务")
+                                        if IconButton::new(Icon::Code, t!("编辑服务"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
@@ -288,14 +289,14 @@ impl McpModule {
                                 .size(11.0)
                                 .color(ctx.theme.palette.label_secondary),
                         );
-                        if Button::new("取消")
+                        if Button::new(t!("取消"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                         {
                             self.delete_confirm = None;
                         }
-                        if Button::danger("删除")
+                        if Button::danger(t!("删除"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -327,7 +328,7 @@ impl McpModule {
         danmo_ui::widgets::Dialog::new("native-mcp-editor", "MCP 服务")
             .width(520.0)
             .show(&egui_ctx, &mut open, |ui| {
-                TextInput::new(&mut form.name).label("名称").show(ui);
+                TextInput::new(&mut form.name).label(t!("名称")).show(ui);
                 ui.add_space(6.0);
                 let transports = [
                     ("stdio".to_owned(), "stdio"),
@@ -347,10 +348,10 @@ impl McpModule {
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if Button::primary("保存")
+                    if Button::primary(t!("保存"))
                         .enabled(!form.name.trim().is_empty())
                         .show(ui)
                         .clicked()

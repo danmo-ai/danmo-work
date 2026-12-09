@@ -114,6 +114,8 @@ pub struct UsageRow {
     #[serde(default)]
     pub ref_id: String,
     #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub agent_id: String,

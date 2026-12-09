@@ -94,7 +94,7 @@ fn approval_and_ask_actions_work() {
         .get_all_by_label("允许一次")
         .next()
         .expect("approval button")
-        .click();
+        .click_accesskit();
     harness.run_steps(3);
     assert!(app
         .borrow()
@@ -795,4 +795,69 @@ fn turn_log_and_snapshot_buttons() {
         .query_all_by_label_contains("已创建快照")
         .next()
         .is_some());
+}
+
+#[test]
+fn slash_picker_inserts_skill() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("/brain");
+    harness.run_steps(3);
+    harness
+        .query_all_by_label_contains("/brainstorming")
+        .next()
+        .expect("slash suggestion")
+        .click();
+    harness.run_steps(2);
+    assert!(app
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .draft()
+        .starts_with("/brainstorming "));
+}
+
+#[test]
+fn expert_chip_toggle_and_send() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("Reviewer").click();
+    harness.run_steps(2);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("review the diff");
+    harness.run_steps(2);
+    let before = app.borrow().as_ref().unwrap().event_count();
+    harness.get_by_label("发送").click();
+    harness.run_steps(3);
+    let guard = app.borrow();
+    let state = guard.as_ref().unwrap();
+    assert_eq!(state.draft(), "");
+    assert_eq!(state.event_count(), before + 1);
+}
+
+#[test]
+fn locale_switch_translates_chrome() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    harness.get_by_label("通用").click();
+    harness.run_steps(3);
+    harness
+        .get_all_by_role(egui::Role::ComboBox)
+        .next()
+        .expect("locale select")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("英文").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("New session").next().is_some());
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
 }

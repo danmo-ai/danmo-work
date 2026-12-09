@@ -1,5 +1,6 @@
 //! Workers module: the agent catalog (`/agents`).
 
+use crate::t;
 use std::collections::HashSet;
 
 use danmo_ui::egui::{self, RichText, ScrollArea};
@@ -39,7 +40,7 @@ impl AgentsModule {
         if refresh {
             self.agents.reset();
         }
-        if Button::new("新建 Agent")
+        if Button::new(t!("新建 Agent"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -117,10 +118,10 @@ impl AgentsModule {
                         .show(ui);
                     ui.add_space(6.0);
                 }
-                TextInput::new(&mut form.name).label("名称").show(ui);
+                TextInput::new(&mut form.name).label(t!("名称")).show(ui);
                 ui.add_space(6.0);
                 TextInput::new(&mut form.description)
-                    .label("描述")
+                    .label(t!("描述"))
                     .multiline(2)
                     .show(ui);
                 ui.add_space(6.0);
@@ -138,12 +139,16 @@ impl AgentsModule {
                     .show(ui);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
                     let valid = !form.name.trim().is_empty()
                         && (form.id.is_some() || !form.new_id.trim().is_empty());
-                    if Button::primary("保存").enabled(valid).show(ui).clicked() {
+                    if Button::primary(t!("保存"))
+                        .enabled(valid)
+                        .show(ui)
+                        .clicked()
+                    {
                         save = true;
                     }
                 });
@@ -221,14 +226,14 @@ impl AgentsModule {
                         if self.busy.contains(&agent.id) {
                             Spinner::new().show(ui);
                         } else if agent.builtin
-                            && Button::new("重置")
+                            && Button::new(t!("重置"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
                         {
                             self.resetting.insert(agent.id.clone());
                         }
-                        if IconButton::new(Icon::Code, "编辑 Agent")
+                        if IconButton::new(Icon::Code, t!("编辑 Agent"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -243,7 +248,7 @@ impl AgentsModule {
                             });
                         }
                         if !agent.builtin
-                            && IconButton::new(Icon::Trash, "删除 Agent")
+                            && IconButton::new(Icon::Trash, t!("删除 Agent"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -258,14 +263,14 @@ impl AgentsModule {
                                     .size(11.0)
                                     .color(theme.palette.label_secondary),
                             );
-                            if Button::new("取消")
+                            if Button::new(t!("取消"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
                             {
                                 self.delete_confirm = None;
                             }
-                            if Button::danger("删除")
+                            if Button::danger(t!("删除"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -298,14 +303,14 @@ impl AgentsModule {
                                 .size(11.0)
                                 .color(theme.palette.label_secondary),
                         );
-                        if Button::new("取消")
+                        if Button::new(t!("取消"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                         {
                             self.resetting.remove(&agent.id);
                         }
-                        if Button::danger("重置")
+                        if Button::danger(t!("重置"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()

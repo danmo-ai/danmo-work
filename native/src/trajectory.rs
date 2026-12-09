@@ -74,6 +74,38 @@ pub struct TrajGroup {
     pub rows: Vec<TrajRow>,
     /// Tool rows in the group, including the folded ones.
     pub tools: usize,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub status: String,
+}
+
+/// RFC3339 (`2026-12-08T12:04:00Z`) to epoch millis, UTC only.
+pub fn parse_ms(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 19 {
+        return None;
+    }
+    let num =
+        |range: std::ops::Range<usize>| -> Option<i64> { value.get(range)?.parse::<i64>().ok() };
+    let year = num(0..4)?;
+    let month = num(5..7)?;
+    let day = num(8..10)?;
+    let hour = num(11..13)?;
+    let minute = num(14..16)?;
+    let second = num(17..19)?;
+    let days = days_from_civil(year, month, day);
+    Some(((days * 24 + hour) * 3600 + minute * 60 + second) * 1000)
+}
+
+/// Howard Hinnant's days_from_civil.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
 }
 
 /// One row per buffer event. Unknown kinds become muted system rows so the
@@ -288,8 +320,18 @@ pub fn groups(events: &[EventDto], fold_tools: bool) -> Vec<TrajGroup> {
                 turn_id: key,
                 rows: Vec::new(),
                 tools: 0,
+                start_ms: i64::MAX,
+                end_ms: i64::MIN,
+                status: String::new(),
             }
         });
+        if let Some(ms) = event.created_at.as_deref().and_then(parse_ms) {
+            group.start_ms = group.start_ms.min(ms);
+            group.end_ms = group.end_ms.max(ms);
+        }
+        if event.kind == "turn.ended" || event.kind == "turn.failed" {
+            group.status = payload_text(&event.payload["status"]).unwrap_or_default();
+        }
         if row.kind.is_tool() && tool_seen.insert(group_key(&row)) {
             group.tools += 1;
         }

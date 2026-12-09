@@ -3,6 +3,7 @@
 //! Read-only first slice: it consumes the existing `/api/v1` endpoints, keeps
 //! the UI responsive with worker threads, and never mutates product state.
 
+use crate::t;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -226,6 +227,8 @@ pub struct NativeApp {
     ai_diff: Option<(String, GitDiffDto)>,
     terminal: Terminal,
     terminal_demo_seeded: bool,
+    summon_experts: HashSet<String>,
+    skills: Remote<Vec<crate::modules::dto::Skill>>,
     memory_confirm: Option<String>,
     attachments: Vec<Attachment>,
     attach_open: bool,
@@ -373,6 +376,8 @@ impl NativeApp {
             ai_diff: None,
             terminal: Terminal::new(),
             terminal_demo_seeded: false,
+            summon_experts: HashSet::new(),
+            skills: Remote::new(),
             memory_confirm: None,
             attachments: Vec::new(),
             attach_open: false,
@@ -1289,6 +1294,8 @@ impl NativeApp {
         if self.sending {
             return;
         }
+        let text = format!("{}{}", self.summon_prefix(), text);
+        self.summon_experts.clear();
         let agent_id = self.compose_agent.clone();
         let model_id = self.compose_model.clone();
         let project_id = self.compose_project.clone();
@@ -1342,8 +1349,9 @@ impl NativeApp {
     }
 
     fn send(&mut self) {
-        let text = self.draft.trim().to_owned();
-        if text.is_empty() || self.sending {
+        let text = format!("{}{}", self.summon_prefix(), self.draft.trim());
+        self.summon_experts.clear();
+        if text.trim().is_empty() || self.sending {
             return;
         }
         if self.compose_open {
@@ -1793,6 +1801,31 @@ impl NativeApp {
         });
     }
 
+    fn summon_prefix(&self) -> String {
+        if self.summon_experts.is_empty() {
+            return String::new();
+        }
+        let mut lines = Vec::new();
+        for id in &self.summon_experts {
+            let name = self
+                .agents
+                .iter()
+                .find(|agent| &agent.id == id)
+                .map(|agent| {
+                    if agent.name.is_empty() {
+                        agent.id.clone()
+                    } else {
+                        agent.name.clone()
+                    }
+                })
+                .unwrap_or_else(|| id.clone());
+            lines.push(format!(
+                "请用 delegate_agent(agent_id={id}) 委派「{name}」；goal 写清意图，勿代做。"
+            ));
+        }
+        format!("{}\n\n", lines.join("\n"))
+    }
+
     fn attachment_payloads(&self) -> Vec<AttachmentPayload> {
         self.attachments
             .iter()
@@ -1902,7 +1935,7 @@ impl NativeApp {
                             .label("图片路径")
                             .hint("/Users/me/Pictures/screenshot.png")
                             .show(ui);
-                        if Button::new("选择文件…")
+                        if Button::new(t!("选择文件…"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -1927,7 +1960,7 @@ impl NativeApp {
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
                         if Button::primary("添加")
@@ -1965,7 +1998,7 @@ impl NativeApp {
                             .label("项目目录")
                             .hint("留空则使用应用数据目录")
                             .show(ui);
-                        if Button::new("浏览…")
+                        if Button::new(t!("浏览…"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -1983,10 +2016,10 @@ impl NativeApp {
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
-                        let response = Button::primary("创建")
+                        let response = Button::primary(t!("创建"))
                             .enabled(!self.project_name.trim().is_empty() && !self.project_busy)
                             .show(ui);
                         if response.clicked() {
@@ -2017,10 +2050,10 @@ impl NativeApp {
                         .show(ui);
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
-                        if Button::primary("保存")
+                        if Button::primary(t!("保存"))
                             .enabled(!self.rename_name.trim().is_empty())
                             .show(ui)
                             .clicked()
@@ -2110,6 +2143,19 @@ impl NativeApp {
         if let Some(id) = CommandPalette::new(&mut self.palette).show(&ctx, &registry) {
             self.handle_command(id.as_str());
         }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+            self.rail_collapsed = !self.rail_collapsed;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+            self.new_session(None);
+            self.open_module(Module::Sessions);
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.open_module(Module::Settings);
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && self.inspector_open {
+            self.inspector_open = false;
+        }
 
         let theme = Theme::preset(self.preset);
         let palette = theme.palette;
@@ -2144,7 +2190,7 @@ impl NativeApp {
                             new_session = true;
                         }
                         ui.add_space(4.0);
-                        if IconButton::new(Icon::Sidebar, "展开侧栏")
+                        if IconButton::new(Icon::Sidebar, t!("展开侧栏"))
                             .show(ui)
                             .clicked()
                         {
@@ -2153,7 +2199,7 @@ impl NativeApp {
                     });
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
-                        MenuButton::new("模块")
+                        MenuButton::new(t!("模块"))
                             .icon(Icon::Grid)
                             .width(180.0)
                             .show(ui, |ui| {
@@ -2175,7 +2221,10 @@ impl NativeApp {
                                 }
                             });
                         ui.add_space(4.0);
-                        if IconButton::new(Icon::Sliders, "设置").show(ui).clicked() {
+                        if IconButton::new(Icon::Sliders, t!("设置"))
+                            .show(ui)
+                            .clicked()
+                        {
                             open_settings = true;
                         }
                     });
@@ -2203,7 +2252,7 @@ impl NativeApp {
                         egui::Vec2::new(width, 30.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            if Button::new("新会话")
+                            if Button::new(t!("新会话"))
                                 .icon(Icon::Plus)
                                 .full_width()
                                 .show(ui)
@@ -2213,7 +2262,7 @@ impl NativeApp {
                             }
                         },
                     );
-                    if IconButton::new(Icon::Sidebar, "收起侧栏")
+                    if IconButton::new(Icon::Sidebar, t!("收起侧栏"))
                         .show(ui)
                         .clicked()
                     {
@@ -2228,14 +2277,14 @@ impl NativeApp {
                 }
                 ui.add_space(6.0);
                 TextInput::new(&mut self.sidebar_filter)
-                    .hint("搜索会话或项目")
+                    .hint(t!("搜索会话或项目"))
                     .icon(Icon::Search)
                     .accessible_name("搜索会话或项目")
                     .show(ui);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let mut mode = self.session_view;
-                    let options = [(0usize, "树"), (1usize, "看板")];
+                    let options = [(0usize, t!("树")), (1usize, t!("看板"))];
                     if Segmented::new("native-session-view", &mut mode, &options)
                         .show(ui)
                         .changed()
@@ -2243,7 +2292,7 @@ impl NativeApp {
                         self.session_view = mode;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::Plus, "新建项目")
+                        if IconButton::new(Icon::Plus, t!("新建项目"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -2529,14 +2578,14 @@ impl NativeApp {
                         .bordered(false)
                         .show(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::Sliders, "设置")
+                        if IconButton::new(Icon::Sliders, t!("设置"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                         {
                             open_settings = true;
                         }
-                        MenuButton::new("模块")
+                        MenuButton::new(t!("模块"))
                             .icon(Icon::Grid)
                             .width(180.0)
                             .show(ui, |ui| {
@@ -2557,14 +2606,14 @@ impl NativeApp {
                                     }
                                 }
                             });
-                        if IconButton::new(Icon::Command, "命令面板")
+                        if IconButton::new(Icon::Command, t!("命令面板"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                         {
                             open_palette = true;
                         }
-                        if IconButton::new(Icon::Refresh, "刷新会话")
+                        if IconButton::new(Icon::Refresh, t!("刷新会话"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -2816,7 +2865,7 @@ impl NativeApp {
                                                         id: item.id.clone(),
                                                     });
                                                 }
-                                                if Button::new("删除")
+                                                if Button::new(t!("删除"))
                                                     .size(ControlSize::Small)
                                                     .enabled(!busy)
                                                     .show(ui)
@@ -2909,7 +2958,7 @@ impl NativeApp {
                     let mut remove_attachment = None;
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(18.0);
-                        if Button::new("添加图片")
+                        if Button::new(t!("添加图片"))
                             .icon(Icon::Plus)
                             .size(ControlSize::Small)
                             .show(ui)
@@ -2980,6 +3029,103 @@ impl NativeApp {
                     });
                     if let Some(index) = remove_attachment {
                         self.attachments.remove(index);
+                    }
+                    let experts: Vec<(String, String)> = self
+                        .agents
+                        .iter()
+                        .filter(|agent| agent.mode == "subagent")
+                        .map(|agent| {
+                            (
+                                agent.id.clone(),
+                                if agent.name.is_empty() {
+                                    agent.id.clone()
+                                } else {
+                                    agent.name.clone()
+                                },
+                            )
+                        })
+                        .collect();
+                    if !experts.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(18.0);
+                            ui.label(
+                                RichText::new(t!("专家"))
+                                    .size(11.0)
+                                    .color(palette.label_tertiary),
+                            );
+                            for (id, name) in experts.iter().take(8) {
+                                let selected = self.summon_experts.contains(id);
+                                if Button::new(name.as_str())
+                                    .size(ControlSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .selected(selected)
+                                    .show(ui)
+                                    .clicked()
+                                    && !self.summon_experts.remove(id)
+                                {
+                                    self.summon_experts.insert(id.clone());
+                                }
+                            }
+                        });
+                    }
+                    let slash_query = self
+                        .draft
+                        .strip_prefix('/')
+                        .filter(|rest| !rest.contains(char::is_whitespace))
+                        .map(|rest| rest.to_lowercase());
+                    if let Some(query) = slash_query {
+                        if self.network {
+                            let api = self.api.clone();
+                            let ctx = self.ctx.clone();
+                            self.skills.ensure(&ctx, move || api.get_json("/skills"));
+                        } else if self.skills.value().is_none() {
+                            self.skills.set(vec![
+                                crate::modules::dto::Skill {
+                                    id: "brainstorming".to_owned(),
+                                    name: "brainstorming".to_owned(),
+                                    description: "Clarify intent before building.".to_owned(),
+                                    ..Default::default()
+                                },
+                                crate::modules::dto::Skill {
+                                    id: "white-model-previz".to_owned(),
+                                    name: "white-model-previz".to_owned(),
+                                    description: "Blender blockout previz.".to_owned(),
+                                    ..Default::default()
+                                },
+                            ]);
+                        }
+                        let skills = self.skills.value().cloned().unwrap_or_default();
+                        let matches: Vec<_> = skills
+                            .iter()
+                            .filter(|skill| {
+                                query.is_empty()
+                                    || skill.id.to_lowercase().contains(&query)
+                                    || skill.name.to_lowercase().contains(&query)
+                            })
+                            .take(6)
+                            .collect();
+                        if !matches.is_empty() {
+                            egui::Frame::new()
+                                .fill(palette.bg_elevated)
+                                .stroke(Stroke::new(1.0, palette.border_subtle))
+                                .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(420.0);
+                                    for skill in matches {
+                                        let label = format!("/{}  {}", skill.id, skill.name);
+                                        if Button::new(label.as_str())
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ControlSize::Small)
+                                            .full_width()
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.draft = format!("/{} ", skill.id);
+                                        }
+                                    }
+                                });
+                        }
                     }
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
@@ -3117,7 +3263,7 @@ impl NativeApp {
         let mut cancel = false;
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("新会话")
+                RichText::new(t!("新会话"))
                     .size(22.0)
                     .strong()
                     .color(theme.palette.label_primary),
@@ -3471,7 +3617,7 @@ impl NativeApp {
                     .size(11.0)
                     .color(theme.palette.label_quaternary),
             );
-            if IconButton::new(Icon::Copy, "复制会话 ID")
+            if IconButton::new(Icon::Copy, t!("复制会话 ID"))
                 .size(ControlSize::Small)
                 .show(ui)
                 .clicked()
@@ -3479,14 +3625,14 @@ impl NativeApp {
                 self.ctx.copy_text(session.id.clone());
                 self.toasts.success(&self.ctx, "已复制会话 ID");
             }
-            if IconButton::new(Icon::FileText, "下载回合日志")
+            if IconButton::new(Icon::FileText, t!("下载回合日志"))
                 .size(ControlSize::Small)
                 .show(ui)
                 .clicked()
             {
                 self.download_turn_log();
             }
-            if IconButton::new(Icon::Check, "创建快照")
+            if IconButton::new(Icon::Check, t!("创建快照"))
                 .size(ControlSize::Small)
                 .show(ui)
                 .clicked()
@@ -3522,7 +3668,7 @@ impl NativeApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if let Some(turn) = running_turn {
-                    if Button::danger("取消运行")
+                    if Button::danger(t!("取消运行"))
                         .icon(Icon::Stop)
                         .size(ControlSize::Small)
                         .enabled(!self.turn_busy)
@@ -3532,7 +3678,7 @@ impl NativeApp {
                         cancel = Some(turn);
                     }
                 } else if let Some(turn) = resumable {
-                    if Button::new("继续运行")
+                    if Button::new(t!("继续运行"))
                         .icon(Icon::Play)
                         .size(ControlSize::Small)
                         .enabled(!self.turn_busy)
@@ -3712,7 +3858,7 @@ impl NativeApp {
                         .color(theme.palette.label_quaternary),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Button::new("返回全部回合")
+                    if Button::new(t!("返回全部回合"))
                         .icon(Icon::ChevronLeft)
                         .size(ControlSize::Small)
                         .show(ui)
@@ -3721,7 +3867,7 @@ impl NativeApp {
                         self.drill_stack.clear();
                     }
                     if self.drill_stack.len() > 1
-                        && Button::new("上一层")
+                        && Button::new(t!("上一层"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -4067,7 +4213,7 @@ impl NativeApp {
                 });
                 ui.add_space(4.0);
                 if let Some(turn) = child_turn.clone() {
-                    if Button::new("查看专家工作")
+                    if Button::new(t!("查看专家工作"))
                         .icon(Icon::ArrowRight)
                         .size(ControlSize::Small)
                         .show(ui)
@@ -4108,6 +4254,38 @@ impl NativeApp {
         attention: &HashSet<String>,
         actions: &mut Vec<UiAction>,
     ) {
+        let turn = self.turns.iter().find(|turn| turn.id == key);
+        let tokens: i64 = events
+            .iter()
+            .filter(|event| event.kind == "llm.usage")
+            .map(|event| {
+                event.payload["promptTokens"].as_i64().unwrap_or(0)
+                    + event.payload["completionTokens"].as_i64().unwrap_or(0)
+            })
+            .sum();
+        if let Some(turn) = turn {
+            ui.horizontal_wrapped(|ui| {
+                Badge::new(status_label(&turn.status))
+                    .tone(status_tone(&turn.status))
+                    .show(ui);
+                if !turn.agent_id.is_empty() {
+                    Badge::new(turn.agent_id.as_str()).bordered(false).show(ui);
+                }
+                if !turn.goal.is_empty() {
+                    ui.label(
+                        RichText::new(truncate(turn.goal.as_str(), 60))
+                            .size(12.0)
+                            .color(theme.palette.label_secondary),
+                    );
+                }
+                if tokens > 0 {
+                    Badge::new(format!("{} tokens", crate::modules::format_compact(tokens)))
+                        .bordered(false)
+                        .show(ui);
+                }
+            });
+            ui.add_space(6.0);
+        }
         let process: Vec<&EventDto> = events
             .iter()
             .filter(|event| is_process_kind(&event.kind) && event.kind != "report")
@@ -4336,7 +4514,13 @@ impl NativeApp {
                     Module::Plugins => self.modules.plugins.ui(ui, &ctx),
                     Module::Mcp => self.modules.mcp.ui(ui, &ctx),
                     Module::Automations => self.modules.automations.ui(ui, &ctx),
-                    Module::Usage => self.modules.usage.ui(ui, &ctx),
+                    Module::Usage => {
+                        self.modules.usage.ui(ui, &ctx);
+                        if let Some(session) = self.modules.usage.session_request.take() {
+                            self.select_session(session);
+                            self.open_module(Module::Sessions);
+                        }
+                    }
                     _ => {}
                 }
             });
@@ -4353,7 +4537,7 @@ impl NativeApp {
                 let mut back = false;
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("设置")
+                        RichText::new(t!("设置"))
                             .size(22.0)
                             .strong()
                             .color(theme.palette.label_primary),
@@ -4384,9 +4568,9 @@ impl NativeApp {
                 );
                 ui.add_space(10.0);
                 let tabs = [
-                    TabItem::new("模型服务").badge(self.llm_configs.len().to_string()),
+                    TabItem::new(t!("模型服务")).badge(self.llm_configs.len().to_string()),
                     TabItem::new("Agents").badge(self.agents.len().to_string()),
-                    TabItem::new("通用"),
+                    TabItem::new(t!("通用")),
                 ];
                 PillTabs::new("native-settings-tabs", &mut self.settings_tab, &tabs).show(ui);
                 ui.add_space(12.0);
@@ -4434,7 +4618,7 @@ impl NativeApp {
                 .show(ui);
             return;
         }
-        if Button::new("添加模型服务")
+        if Button::new(t!("添加模型服务"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -4460,7 +4644,7 @@ impl NativeApp {
                         }
                         Badge::new(format!("{enabled_count} 个可用模型")).show(ui);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if IconButton::new(Icon::Trash, "删除服务")
+                            if IconButton::new(Icon::Trash, t!("删除服务"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -4485,14 +4669,14 @@ impl NativeApp {
                                     .size(11.0)
                                     .color(theme.palette.label_secondary),
                             );
-                            if Button::new("取消")
+                            if Button::new(t!("取消"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
                             {
                                 self.provider_delete = None;
                             }
-                            if Button::danger("删除")
+                            if Button::danger(t!("删除"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -4604,7 +4788,7 @@ impl NativeApp {
                     .show(ui);
                 ui.add_space(6.0);
                 TextInput::new(name)
-                    .label("名称")
+                    .label(t!("名称"))
                     .hint("例如 DeepSeek")
                     .show(ui);
                 ui.add_space(6.0);
@@ -4619,10 +4803,10 @@ impl NativeApp {
                     .show(ui);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if Button::primary("创建")
+                    if Button::primary(t!("创建"))
                         .enabled(!name.trim().is_empty())
                         .show(ui)
                         .clicked()
@@ -4707,6 +4891,26 @@ impl NativeApp {
     }
 
     fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(t!("语言"))
+                    .size(12.0)
+                    .color(theme.palette.label_secondary),
+            );
+            let mut locale = crate::i18n::locale();
+            let options = [
+                (crate::i18n::Locale::Zh, t!("中文")),
+                (crate::i18n::Locale::En, t!("英文")),
+            ];
+            if Select::new("native-locale", &mut locale, &options)
+                .width(120.0)
+                .show(ui)
+                .changed()
+            {
+                crate::i18n::set_locale(locale);
+            }
+        });
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("主题")
@@ -5004,14 +5208,14 @@ impl NativeApp {
                                             .size(11.0)
                                             .color(theme.palette.label_secondary),
                                     );
-                                    if Button::new("取消")
+                                    if Button::new(t!("取消"))
                                         .size(ControlSize::Small)
                                         .show(ui)
                                         .clicked()
                                     {
                                         self.memory_confirm = None;
                                     }
-                                    if Button::danger("删除")
+                                    if Button::danger(t!("删除"))
                                         .size(ControlSize::Small)
                                         .show(ui)
                                         .clicked()
@@ -5118,10 +5322,10 @@ impl NativeApp {
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if Button::primary("保存")
+                    if Button::primary(t!("保存"))
                         .enabled(!key.trim().is_empty())
                         .show(ui)
                         .clicked()
@@ -5200,7 +5404,7 @@ impl NativeApp {
         let mut back = false;
         ui.horizontal(|ui| {
             if let Some(table) = &self.table_selected {
-                if IconButton::new(Icon::ChevronLeft, "返回表格列表")
+                if IconButton::new(Icon::ChevronLeft, t!("返回表格列表"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -5251,7 +5455,7 @@ impl NativeApp {
                 }
                 return;
             };
-            if Button::new("新建行")
+            if Button::new(t!("新建行"))
                 .icon(Icon::Plus)
                 .size(ControlSize::Small)
                 .show(ui)
@@ -5284,7 +5488,7 @@ impl NativeApp {
                                             .color(theme.palette.label_primary),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if IconButton::new(Icon::Trash, "删除行")
+                                        if IconButton::new(Icon::Trash, t!("删除行"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
@@ -5293,7 +5497,7 @@ impl NativeApp {
                                                 self.row_delete = Some((table, row.key.clone()));
                                             }
                                         }
-                                        if IconButton::new(Icon::Code, "编辑行")
+                                        if IconButton::new(Icon::Code, t!("编辑行"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
@@ -5320,14 +5524,14 @@ impl NativeApp {
                                                 .size(11.0)
                                                 .color(theme.palette.label_secondary),
                                         );
-                                        if Button::new("取消")
+                                        if Button::new(t!("取消"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
                                         {
                                             self.row_delete = None;
                                         }
-                                        if Button::danger("删除")
+                                        if Button::danger(t!("删除"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
@@ -5456,14 +5660,14 @@ impl NativeApp {
             .bordered(false)
             .show(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if Button::new("清屏")
+                if Button::new(t!("清屏"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
                 {
                     clear = true;
                 }
-                if Button::new("重连")
+                if Button::new(t!("重连"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -5520,7 +5724,7 @@ impl NativeApp {
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             }
-            if Button::primary("发送")
+            if Button::primary(t!("发送"))
                 .size(ControlSize::Small)
                 .show(ui)
                 .clicked()
@@ -5556,6 +5760,65 @@ impl NativeApp {
             groups.retain(|group| !group.rows.is_empty());
         }
         let row_count: usize = groups.iter().map(|group| group.rows.len()).sum();
+        let span_start = groups
+            .iter()
+            .map(|group| group.start_ms)
+            .filter(|ms| *ms != i64::MAX)
+            .min();
+        let span_end = groups
+            .iter()
+            .map(|group| group.end_ms)
+            .filter(|ms| *ms != i64::MIN)
+            .max();
+        if let (Some(start), Some(end)) = (span_start, span_end) {
+            let total = (end - start).max(1);
+            let width = ui.available_width();
+            let (rect, _) =
+                ui.allocate_exact_size(egui::Vec2::new(width, 26.0), egui::Sense::hover());
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::same(4),
+                theme.palette.surface_inset,
+            );
+            for (index, group) in groups.iter().enumerate() {
+                if group.start_ms == i64::MAX {
+                    continue;
+                }
+                let x0 =
+                    rect.left() + ((group.start_ms - start) as f32 / total as f32) * rect.width();
+                let x1 =
+                    rect.left() + ((group.end_ms - start) as f32 / total as f32) * rect.width();
+                let bar = egui::Rect::from_min_max(
+                    egui::Pos2::new(x0, rect.top() + 5.0),
+                    egui::Pos2::new(x1.max(x0 + 3.0), rect.bottom() - 5.0),
+                );
+                let color = match group.status.as_str() {
+                    "failed" | "error" => theme.palette.danger,
+                    "running" => theme.palette.accent,
+                    "cancelled" | "canceled" => theme.palette.warning,
+                    _ => theme.palette.success,
+                };
+                let response = ui.interact(
+                    bar,
+                    ui.scope_id().with(("native-traj-bar", index)),
+                    egui::Sense::click(),
+                );
+                ui.painter()
+                    .rect_filled(bar, egui::CornerRadius::same(2), color);
+                let seconds = (group.end_ms - group.start_ms).max(0) / 1000;
+                let clicked = response.clicked();
+                response.on_hover_text(format!(
+                    "{} · {}s · {} 行",
+                    group.turn_id,
+                    seconds,
+                    group.rows.len()
+                ));
+                if clicked {
+                    self.drill_stack.push(group.turn_id.clone());
+                }
+            }
+            ui.add_space(6.0);
+        }
 
         ui.horizontal(|ui| {
             Badge::new(format!("{row_count} 行")).show(ui);
@@ -5731,7 +5994,7 @@ impl NativeApp {
                 {
                     refresh = true;
                 }
-                if Button::new("提交")
+                if Button::new(t!("提交"))
                     .icon(Icon::Check)
                     .size(ControlSize::Small)
                     .show(ui)
@@ -5822,15 +6085,15 @@ impl NativeApp {
                 .width(440.0)
                 .show(&ui.ctx().clone(), &mut open, |ui| {
                     TextInput::new(&mut self.commit_message)
-                        .label("提交信息")
+                        .label(t!("提交信息"))
                         .multiline(3)
                         .show(ui);
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
-                        if Button::primary("提交")
+                        if Button::primary(t!("提交"))
                             .enabled(!self.commit_message.trim().is_empty())
                             .show(ui)
                             .clicked()
@@ -5855,7 +6118,7 @@ impl NativeApp {
         if let Some(selected) = self.file_selected.clone() {
             let mut back = false;
             ui.horizontal(|ui| {
-                if IconButton::new(Icon::ChevronLeft, "返回文件列表")
+                if IconButton::new(Icon::ChevronLeft, t!("返回文件列表"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -5885,15 +6148,18 @@ impl NativeApp {
             ui.add_space(8.0);
             if let Some((path, content)) = self.file_edit.as_mut() {
                 if path == &selected {
-                    TextInput::new(content).label("内容").multiline(16).show(ui);
+                    TextInput::new(content)
+                        .label(t!("内容"))
+                        .multiline(16)
+                        .show(ui);
                     ui.add_space(8.0);
                     let mut save = false;
                     let mut cancel = false;
                     ui.horizontal(|ui| {
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(t!("取消")).show(ui).clicked() {
                             cancel = true;
                         }
-                        if Button::primary("保存").show(ui).clicked() {
+                        if Button::primary(t!("保存")).show(ui).clicked() {
                             save = true;
                         }
                     });
@@ -6940,14 +7206,14 @@ fn dirs_download() -> std::path::PathBuf {
 
 fn right_tab_label(tab: usize) -> &'static str {
     match tab {
-        TAB_PLAN => "计划",
-        TAB_FILES => "文件",
-        TAB_MEMORY => "记忆",
-        TAB_TABLES => "表格",
-        TAB_CHANGES => "变更",
-        TAB_TERMINAL => "终端",
-        TAB_TRAJECTORY => "轨迹",
-        _ => "检查器",
+        TAB_PLAN => t!("计划"),
+        TAB_FILES => t!("文件"),
+        TAB_MEMORY => t!("记忆"),
+        TAB_TABLES => t!("表格"),
+        TAB_CHANGES => t!("变更"),
+        TAB_TERMINAL => t!("终端"),
+        TAB_TRAJECTORY => t!("轨迹"),
+        _ => t!("检查器"),
     }
 }
 

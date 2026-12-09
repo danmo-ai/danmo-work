@@ -1,5 +1,6 @@
 //! Skills module: installed skills from `/skills`.
 
+use crate::t;
 use std::collections::HashSet;
 
 use danmo_ui::egui::{self, RichText, ScrollArea};
@@ -34,7 +35,7 @@ impl SkillsModule {
         }
         ctx.load(&mut self.skills, |api| api.get_json("/skills"));
 
-        if Button::new("新建技能")
+        if Button::new(t!("新建技能"))
             .icon(Icon::Plus)
             .size(ControlSize::Small)
             .show(ui)
@@ -115,14 +116,14 @@ impl SkillsModule {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if IconButton::new(Icon::Trash, "删除技能")
+                                        if IconButton::new(Icon::Trash, t!("删除技能"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
                                         {
                                             self.delete_confirm = Some(skill.id.clone());
                                         }
-                                        if IconButton::new(Icon::Code, "编辑技能")
+                                        if IconButton::new(Icon::Code, t!("编辑技能"))
                                             .size(ControlSize::Small)
                                             .show(ui)
                                             .clicked()
@@ -178,14 +179,14 @@ impl SkillsModule {
                                     .size(11.0)
                                     .color(ctx.theme.palette.label_secondary),
                             );
-                            if Button::new("取消")
+                            if Button::new(t!("取消"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
                             {
                                 self.delete_confirm = None;
                             }
-                            if Button::danger("删除")
+                            if Button::danger(t!("删除"))
                                 .size(ControlSize::Small)
                                 .show(ui)
                                 .clicked()
@@ -219,10 +220,10 @@ impl SkillsModule {
         danmo_ui::widgets::Dialog::new("native-skill-editor", "技能")
             .width(640.0)
             .show(&egui_ctx, &mut open, |ui| {
-                TextInput::new(name).label("名称").show(ui);
+                TextInput::new(name).label(t!("名称")).show(ui);
                 ui.add_space(6.0);
                 TextInput::new(description)
-                    .label("描述")
+                    .label(t!("描述"))
                     .multiline(2)
                     .show(ui);
                 ui.add_space(6.0);
@@ -232,10 +233,10 @@ impl SkillsModule {
                     .show(ui);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if Button::primary("保存")
+                    if Button::primary(t!("保存"))
                         .enabled(!name.trim().is_empty())
                         .show(ui)
                         .clicked()
