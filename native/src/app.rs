@@ -4029,15 +4029,22 @@ impl NativeApp {
                 "查找并解释最近改动相关的核心代码",
                 "写一份简短的任务计划，再逐步实现",
             ];
-            for suggestion in suggestions {
-                if Button::new(suggestion)
-                    .variant(ButtonVariant::Secondary)
-                    .show(ui)
-                    .clicked()
-                {
-                    self.draft = suggestion.to_owned();
+            let mut picked: Option<&str> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for suggestion in suggestions {
+                    if Button::new(suggestion)
+                        .variant(ButtonVariant::Secondary)
+                        .show(ui)
+                        .clicked()
+                    {
+                        picked = Some(suggestion);
+                    }
                 }
-                ui.add_space(8.0);
+            });
+            if let Some(suggestion) = picked {
+                self.draft = suggestion.to_owned();
             }
             ui.add_space(12.0);
             ui.label(
