@@ -12,6 +12,7 @@ pub struct McpModule {
     selected: Option<String>,
     form: Option<McpServer>,
     market_tab: bool,
+    market: Remote<crate::api::MarketCatalogDto>,
 }
 
 impl McpModule {
@@ -134,7 +135,13 @@ impl McpModule {
                         }
                     });
             },
-            |ui| self.detail(ui, ctx),
+            |ui| {
+                if self.market_tab {
+                    super::market_pane(ui, ctx, &mut self.market, "connector");
+                } else {
+                    self.detail(ui, ctx);
+                }
+            },
         );
         self.market_tab = market;
         if new_request {

@@ -326,6 +326,53 @@ pub struct GitFileChangeDto {
     pub staged: bool,
 }
 
+/// Market catalog from `GET /market/catalog`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketCatalogDto {
+    #[serde(default)]
+    pub items: Vec<MarketListingDto>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketListingDto {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub source_id: String,
+    #[serde(default)]
+    pub source_name: String,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+/// Search config from `GET /search/config`.
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchConfigDto {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub timeout_ms: i64,
+    #[serde(default)]
+    pub max_results: i64,
+    #[serde(default)]
+    pub proxy: String,
+}
+
 /// Remotes from `GET /projects/:id/git-remotes`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -701,6 +748,31 @@ impl Api {
 
     pub fn git_delete_credential(&self, host: &str) -> Result<(), String> {
         self.delete_url(&format!("/git-credentials?host={}", encode_query(host)))
+    }
+
+    // ------------------------------------------------------------- market
+
+    pub fn market_catalog(&self) -> Result<MarketCatalogDto, String> {
+        self.get("/market/catalog")
+    }
+
+    pub fn install_market(&self, source_id: &str, kind: &str, id: &str) -> Result<(), String> {
+        self.post_action_value(
+            "/market/install",
+            serde_json::json!({ "sourceId": source_id, "kind": kind, "id": id }),
+        )
+    }
+
+    pub fn search_config(&self) -> Result<SearchConfigDto, String> {
+        self.get("/search/config")
+    }
+
+    pub fn put_search_config(&self, body: serde_json::Value) -> Result<(), String> {
+        self.put_action("/search/config", body)
+    }
+
+    pub fn app_config(&self) -> Result<serde_json::Value, String> {
+        self.get("/config")
     }
 
     // ------------------------------------------------------------- agents

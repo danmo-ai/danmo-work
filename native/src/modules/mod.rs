@@ -16,7 +16,7 @@ pub mod usage;
 use crate::t;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
-use danmo_ui::egui::{self, Context, RichText};
+use danmo_ui::egui::{self, Context, RichText, ScrollArea};
 use danmo_ui::prelude::*;
 
 use crate::api::Api;
@@ -421,5 +421,95 @@ pub fn truncate(text: &str, max: usize) -> String {
         let mut out: String = text.chars().take(max).collect();
         out.push('…');
         out
+    }
+}
+
+/// Shared market pane: catalog listings for one kind with install actions.
+pub fn market_pane(
+    ui: &mut egui::Ui,
+    ctx: &ModuleCtx,
+    remote: &mut Remote<crate::api::MarketCatalogDto>,
+    kind: &str,
+) {
+    ctx.load(remote, |api| api.market_catalog());
+    let theme = ctx.theme;
+    let catalog = remote.value().cloned().unwrap_or_default();
+    if let Some(error) = remote.error().cloned() {
+        error_block(ui, &error);
+        return;
+    }
+    let items: Vec<crate::api::MarketListingDto> = catalog
+        .items
+        .into_iter()
+        .filter(|item| item.kind == kind)
+        .collect();
+    if items.is_empty() {
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("市场暂无该类型条目")
+                    .size(13.0)
+                    .color(theme.palette.label_tertiary),
+            );
+        });
+        return;
+    }
+    let mut install: Option<(String, String, String)> = None;
+    ScrollArea::vertical()
+        .id_salt(("native-market", kind))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for item in &items {
+                egui::Frame::new()
+                    .fill(theme.palette.surface_inset)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            avatar(ui, theme, &item.name);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(item.name.as_str())
+                                        .size(12.0)
+                                        .color(theme.palette.label_primary),
+                                );
+                                ui.label(
+                                    RichText::new(truncate(&item.description, 40))
+                                        .size(10.0)
+                                        .color(theme.palette.label_quaternary),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if item.installed {
+                                        Badge::new("已安装")
+                                            .tone(Tone::Success)
+                                            .bordered(false)
+                                            .show(ui);
+                                    } else if Button::new("安装")
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        install = Some((
+                                            item.source_id.clone(),
+                                            item.kind.clone(),
+                                            item.id.clone(),
+                                        ));
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        });
+    if let Some((source, kind, id)) = install {
+        if ctx.network {
+            let _ = ctx.api.install_market(&source, &kind, &id);
+            remote.reset();
+        }
     }
 }

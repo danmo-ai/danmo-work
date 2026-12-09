@@ -12,6 +12,7 @@ pub struct SkillsModule {
     selected: Option<String>,
     form: Option<Skill>,
     market_tab: bool,
+    market: Remote<crate::api::MarketCatalogDto>,
     filter: String,
 }
 
@@ -86,45 +87,65 @@ impl SkillsModule {
                     .id_salt("native-skills-list")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for item in &items {
-                            let active = selected_id.as_deref() == Some(item.id.as_str());
-                            let response = egui::Frame::new()
-                                .fill(if active {
-                                    ctx.theme.palette.accent_surface
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(6, 5))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        avatar(ui, ctx.theme, &item.id);
-                                        ui.label(
-                                            RichText::new(item.id.as_str())
-                                                .size(12.0)
-                                                .color(ctx.theme.palette.label_primary),
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            let row_label = item.id.clone();
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    row_label.clone(),
-                                )
-                            });
-                            if response.clicked() {
-                                select = Some(item.id.clone());
+                        let builtin: Vec<&Skill> = items.iter().filter(|s| s.builtin).collect();
+                        let user: Vec<&Skill> = items.iter().filter(|s| !s.builtin).collect();
+                        for (label, group) in [("内置技能", builtin), ("用户技能", user)] {
+                            if group.is_empty() {
+                                continue;
                             }
-                            ui.add_space(2.0);
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(label)
+                                    .size(11.0)
+                                    .color(ctx.theme.palette.label_tertiary),
+                            );
+                            ui.add_space(4.0);
+                            for item in group {
+                                let active = selected_id.as_deref() == Some(item.id.as_str());
+                                let response = egui::Frame::new()
+                                    .fill(if active {
+                                        ctx.theme.palette.accent_surface
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(6, 5))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            avatar(ui, ctx.theme, &item.id);
+                                            ui.label(
+                                                RichText::new(item.id.as_str())
+                                                    .size(12.0)
+                                                    .color(ctx.theme.palette.label_primary),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
+                                let row_label = item.id.clone();
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        true,
+                                        row_label.clone(),
+                                    )
+                                });
+                                if response.clicked() {
+                                    select = Some(item.id.clone());
+                                }
+                                ui.add_space(2.0);
+                            }
                         }
                     });
             },
-            |ui| self.detail(ui, ctx),
+            |ui| {
+                if self.market_tab {
+                    super::market_pane(ui, ctx, &mut self.market, "skill");
+                } else {
+                    self.detail(ui, ctx);
+                }
+            },
         );
         self.market_tab = market;
         self.filter = filter_input;

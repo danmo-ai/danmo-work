@@ -207,6 +207,11 @@ pub struct NativeApp {
     provider_delete: Option<String>,
     provider_open: bool,
     provider_edit: Option<String>,
+    search_cfg: Remote<crate::api::SearchConfigDto>,
+    search_form: crate::api::SearchConfigDto,
+    app_cfg: Remote<serde_json::Value>,
+    channels_cfg: Remote<serde_json::Value>,
+    market_sources: Remote<serde_json::Value>,
     provider_form: (String, String, String, String),
     model_busy: HashSet<String>,
     traj_filter: String,
@@ -368,6 +373,11 @@ impl NativeApp {
             provider_delete: None,
             provider_open: false,
             provider_edit: None,
+            search_cfg: Remote::new(),
+            search_form: crate::api::SearchConfigDto::default(),
+            app_cfg: Remote::new(),
+            channels_cfg: Remote::new(),
+            market_sources: Remote::new(),
             provider_form: (
                 "openai".to_owned(),
                 String::new(),
@@ -2455,7 +2465,7 @@ impl NativeApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let mut mode = self.session_view;
-                    let options = [(0usize, t!("树")), (1usize, t!("看板"))];
+                    let options = [(0usize, t!("列表")), (1usize, t!("看板"))];
                     if Segmented::new("native-session-view", &mut mode, &options)
                         .show(ui)
                         .changed()
@@ -2555,11 +2565,6 @@ impl NativeApp {
                                     name,
                                     palette.label_secondary,
                                 );
-                                let count = ui.painter().layout_no_wrap(
-                                    group.sessions.len().to_string(),
-                                    theme.font_id(TextRole::Caption),
-                                    palette.label_quaternary,
-                                );
                                 let icon = if expanded {
                                     Icon::ChevronDown
                                 } else {
@@ -2571,14 +2576,6 @@ impl NativeApp {
                                         egui::Pos2::new(rect.right() - 8.0, rect.center().y),
                                         egui::Vec2::splat(12.0),
                                     ),
-                                    palette.label_quaternary,
-                                );
-                                ui.painter().galley(
-                                    egui::Pos2::new(
-                                        rect.right() - 20.0 - count.size().x,
-                                        rect.center().y - count.size().y / 2.0,
-                                    ),
-                                    count,
                                     palette.label_quaternary,
                                 );
                                 response.widget_info(|| {
@@ -2628,16 +2625,12 @@ impl NativeApp {
                                             let selected = self.selected.as_deref()
                                                 == Some(session.id.as_str());
                                             let time = relative_time(session.updated_at.as_deref());
-                                            let (tone, label) =
+                                            let (tone, _label) =
                                                 session_state(session, &self.activity);
-                                            let mut row =
-                                                ListRow::new(Self::session_title(session))
-                                                    .dot(tone)
-                                                    .trailing(time.as_str())
-                                                    .selected(selected);
-                                            if !label.is_empty() {
-                                                row = row.badge(label, tone);
-                                            }
+                                            let row = ListRow::new(Self::session_title(session))
+                                                .dot(tone)
+                                                .trailing(time.as_str())
+                                                .selected(selected);
                                             let response = row.show(ui);
                                             if response.clicked() {
                                                 clicked_session = Some(session.id.clone());
@@ -3736,14 +3729,28 @@ impl NativeApp {
                                                                 .unwrap_or(0)
                                                         })
                                                         .unwrap_or(0);
+                                                    let total: i64 = self
+                                                        .events
+                                                        .iter()
+                                                        .filter(|event| event.kind == "llm.usage")
+                                                        .map(|event| {
+                                                            event.payload["promptTokens"]
+                                                                .as_i64()
+                                                                .unwrap_or(0)
+                                                                + event.payload["completionTokens"]
+                                                                    .as_i64()
+                                                                    .unwrap_or(0)
+                                                        })
+                                                        .sum();
                                                     let pct = (prompt as f64 / 1_000_000.0 * 100.0)
                                                         .round()
                                                         as i64;
                                                     ui.label(
                                                         RichText::new(format!(
-                                                            "{}/1.0M  {}%",
+                                                            "{}/1.0M  {}%  Σ{}",
                                                             crate::modules::format_compact(prompt),
-                                                            pct
+                                                            pct,
+                                                            crate::modules::format_compact(total)
                                                         ))
                                                         .size(11.0)
                                                         .color(palette.label_quaternary),
@@ -4625,14 +4632,13 @@ impl NativeApp {
             }
         }
 
-        let last = groups.len().saturating_sub(1);
         for (index, (key, events)) in groups.iter().enumerate() {
             self.render_turn_group(
                 ui,
                 theme,
                 key,
                 events,
-                index == last,
+                index,
                 &latest_tool,
                 &child_links,
                 &attention,
@@ -4987,7 +4993,7 @@ impl NativeApp {
         theme: &Theme,
         key: &str,
         events: &[EventDto],
-        is_last: bool,
+        turn_index: usize,
         latest_tool: &HashMap<String, i64>,
         child_links: &HashMap<String, String>,
         attention: &HashSet<String>,
@@ -5041,17 +5047,6 @@ impl NativeApp {
                     .filter(|event| event.kind.starts_with("tool.") && !plan::is_plan_tool(event))
                     .map(|event| tool_key(event))
                     .collect();
-                let thinking = process
-                    .iter()
-                    .filter(|event| event.kind == "agent.thinking")
-                    .count();
-                let mut title = String::from("执行过程");
-                if !tool_ids.is_empty() {
-                    title.push_str(&format!(" · {} 个工具", tool_ids.len()));
-                }
-                if thinking > 0 {
-                    title.push_str(&format!(" · {thinking} 条思考"));
-                }
                 let has_pending_action = events.iter().any(|event| {
                     if event.kind == "permission.ask" {
                         let id = payload_str(event, "approvalId");
@@ -5070,8 +5065,22 @@ impl NativeApp {
                     event.kind == "tool.running"
                         && latest_tool.get(&tool_key(event)) == Some(&event.seq)
                 });
-                let open = has_pending_action || running || is_last;
+                let open = has_pending_action || running;
                 let id = format!("native-turn-process-{key}");
+                let turn_tokens: i64 = events
+                    .iter()
+                    .filter(|event| event.kind == "llm.usage")
+                    .map(|event| {
+                        event.payload["promptTokens"].as_i64().unwrap_or(0)
+                            + event.payload["completionTokens"].as_i64().unwrap_or(0)
+                    })
+                    .sum();
+                let title = format!(
+                    "TURN {}  ·  {} tools  ·  {}",
+                    turn_index + 1,
+                    tool_ids.len(),
+                    crate::modules::format_compact(turn_tokens)
+                );
                 Collapse::new(id.as_str(), title.as_str())
                     .open(open)
                     .show(ui, |ui| {
@@ -5313,6 +5322,10 @@ impl NativeApp {
                     (2, Icon::Sparkles, "Agents"),
                     (3, Icon::Palette, "外观"),
                     (4, Icon::Info, "关于"),
+                    (5, Icon::Search, "搜索"),
+                    (6, Icon::Sliders, "运行时"),
+                    (7, Icon::Terminal, "渠道"),
+                    (8, Icon::Grid, "市场"),
                 ];
                 for (index, icon, label) in items {
                     let active = tab == index;
@@ -5340,6 +5353,10 @@ impl NativeApp {
                             1 => self.settings_models(ui, theme),
                             2 => self.settings_agents(ui, theme),
                             3 => self.settings_general(ui, theme),
+                            5 => self.settings_search(ui, theme),
+                            6 => self.settings_runtime(ui, theme),
+                            7 => self.settings_channels(ui, theme),
+                            8 => self.settings_market(ui, theme),
                             _ => {
                                 crate::modules::field_label(ui, theme, "关于");
                                 ui.label(
@@ -5369,6 +5386,196 @@ impl NativeApp {
         if back {
             self.module = Module::Sessions;
         }
+    }
+
+    fn settings_search(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.label(
+            RichText::new("搜索")
+                .size(18.0)
+                .strong()
+                .color(theme.palette.label_primary),
+        );
+        ui.add_space(8.0);
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.search_cfg.ensure(&ctx, move || api.search_config());
+        if self.search_form.provider.is_empty() {
+            if let Some(cfg) = self.search_cfg.value() {
+                self.search_form = cfg.clone();
+            }
+        }
+        let mut save = false;
+        crate::modules::field_label(ui, theme, "Provider");
+        TextInput::new(&mut self.search_form.provider)
+            .accessible_name("Provider")
+            .show(ui);
+        ui.add_space(8.0);
+        crate::modules::field_label(ui, theme, "Base URL");
+        TextInput::new(&mut self.search_form.base_url)
+            .accessible_name("Base URL")
+            .show(ui);
+        ui.add_space(8.0);
+        crate::modules::field_label(ui, theme, "Max Results");
+        let mut max = self.search_form.max_results as f32;
+        if Slider::new(&mut max)
+            .range(1.0, 20.0)
+            .step(1.0)
+            .show(ui)
+            .changed()
+        {
+            self.search_form.max_results = max as i64;
+        }
+        crate::modules::bottom_bar(ui, theme, "⌘S 保存", |ui| {
+            if Button::primary("保存").show(ui).clicked() {
+                save = true;
+            }
+        });
+        if save {
+            let body = serde_json::to_value(&self.search_form).unwrap_or_default();
+            if self.network {
+                let api = self.api.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = api.put_search_config(body);
+                    ctx.request_repaint();
+                });
+            }
+            self.toasts.success(&self.ctx, "已保存搜索配置");
+        }
+    }
+
+    fn settings_runtime(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.label(
+            RichText::new("运行时")
+                .size(18.0)
+                .strong()
+                .color(theme.palette.label_primary),
+        );
+        ui.add_space(8.0);
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.app_cfg.ensure(&ctx, move || api.app_config());
+        let cfg = self.app_cfg.value().cloned().unwrap_or_default();
+        let runtime = &cfg["runtime"];
+        ScrollArea::vertical()
+            .id_salt("native-settings-runtime")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(obj) = runtime.as_object() {
+                    for (key, value) in obj {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(key.as_str())
+                                    .size(12.0)
+                                    .color(theme.palette.label_tertiary),
+                            );
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new(value.to_string())
+                                    .size(12.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                        });
+                        ui.add_space(4.0);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("无运行时配置")
+                            .size(12.0)
+                            .color(theme.palette.label_tertiary),
+                    );
+                }
+            });
+    }
+
+    fn settings_channels(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.label(
+            RichText::new("渠道")
+                .size(18.0)
+                .strong()
+                .color(theme.palette.label_primary),
+        );
+        ui.add_space(8.0);
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.channels_cfg.ensure(&ctx, move || {
+            let mut out = serde_json::Map::new();
+            for channel in ["weixin", "feishu", "wecom", "qq"] {
+                let value = api
+                    .get_json::<serde_json::Value>(&format!("/channels/{channel}/status"))
+                    .unwrap_or_default();
+                out.insert(channel.to_owned(), value);
+            }
+            Ok(serde_json::Value::Object(out))
+        });
+        let cfg = self.channels_cfg.value().cloned().unwrap_or_default();
+        ScrollArea::vertical()
+            .id_salt("native-settings-channels")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(obj) = cfg.as_object() {
+                    for (channel, value) in obj {
+                        let enabled = value["enabled"].as_bool().unwrap_or(false);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(channel.as_str())
+                                    .size(12.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                            Badge::new(if enabled { "已启用" } else { "未启用" })
+                                .tone(if enabled {
+                                    Tone::Success
+                                } else {
+                                    Tone::Neutral
+                                })
+                                .bordered(false)
+                                .show(ui);
+                        });
+                        ui.add_space(6.0);
+                    }
+                }
+            });
+    }
+
+    fn settings_market(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.label(
+            RichText::new("市场")
+                .size(18.0)
+                .strong()
+                .color(theme.palette.label_primary),
+        );
+        ui.add_space(8.0);
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        self.market_sources
+            .ensure(&ctx, move || api.get_json("/market/sources"));
+        let sources = self.market_sources.value().cloned().unwrap_or_default();
+        ScrollArea::vertical()
+            .id_salt("native-settings-market")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(items) = sources["sources"].as_array() {
+                    for source in items {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(source["name"].as_str().unwrap_or_default())
+                                    .size(12.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                            Badge::new(source["kind"].as_str().unwrap_or_default())
+                                .bordered(false)
+                                .show(ui);
+                        });
+                        ui.add_space(6.0);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("市场未配置")
+                            .size(12.0)
+                            .color(theme.palette.label_tertiary),
+                    );
+                }
+            });
     }
 
     fn settings_providers(&mut self, ui: &mut egui::Ui, theme: &Theme) {

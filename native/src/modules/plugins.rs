@@ -11,6 +11,7 @@ pub struct PluginsModule {
     plugins: Remote<Vec<Plugin>>,
     selected: Option<String>,
     market_tab: bool,
+    market: Remote<crate::api::MarketCatalogDto>,
 }
 
 impl PluginsModule {
@@ -96,6 +97,10 @@ impl PluginsModule {
                     });
             },
             |ui| {
+                if self.market_tab {
+                    super::market_pane(ui, ctx, &mut self.market, "plugin");
+                    return;
+                }
                 let theme = ctx.theme;
                 let Some(plugin) = items
                     .iter()
