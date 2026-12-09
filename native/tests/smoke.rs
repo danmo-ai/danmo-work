@@ -583,7 +583,10 @@ fn expert_card_drills_into_child_turn() {
         .get_by_role_and_label(egui::Role::Button, "reviewer · 等待处理")
         .click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("专家回合").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("专家回合")
+        .next()
+        .is_some());
     assert!(harness
         .query_all_by_label_contains("专家：布局与原版一致")
         .next()
@@ -591,5 +594,47 @@ fn expert_card_drills_into_child_turn() {
 
     harness.get_by_label("返回全部回合").click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("专家回合").next().is_none());
+    assert!(harness
+        .query_all_by_label_contains("专家回合")
+        .next()
+        .is_none());
+}
+
+#[test]
+fn settings_model_switch_toggles() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+
+    harness
+        .get_by_role_and_label(egui::Role::Switch, "claude-sonnet-4.6")
+        .click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("1 个可用模型")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn settings_provider_create_dialog() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+
+    harness.get_by_label("添加模型服务").click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("Demo Provider");
+    harness.run_steps(2);
+    harness.get_by_label("创建").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Demo Provider").next().is_some());
 }

@@ -13,6 +13,57 @@ use super::{empty_block, error_block, loading_block, page_header, ModuleCtx, Rem
 pub struct AutomationsModule {
     automations: Remote<Vec<Automation>>,
     busy: HashSet<String>,
+    editor: Option<AutomationForm>,
+    delete_confirm: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AutomationForm {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub trigger: String,
+    pub schedule: String,
+    pub event_type: String,
+    pub webhook_path: String,
+    pub agent_id: String,
+    pub prompt: String,
+    pub enabled: bool,
+}
+
+impl AutomationForm {
+    fn from(a: &Automation) -> Self {
+        Self {
+            id: Some(a.id.clone()),
+            name: a.name.clone(),
+            description: a.description.clone(),
+            trigger: if a.trigger.is_empty() {
+                "schedule".to_owned()
+            } else {
+                a.trigger.clone()
+            },
+            schedule: a.schedule.clone(),
+            event_type: a.event_type.clone(),
+            webhook_path: a.webhook_path.clone(),
+            agent_id: a.agent_id.clone(),
+            prompt: a.prompt.clone(),
+            enabled: a.enabled,
+        }
+    }
+
+    fn body(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "description": self.description,
+            "enabled": self.enabled,
+            "trigger": self.trigger,
+            "schedule": self.schedule,
+            "eventType": self.event_type,
+            "webhookPath": self.webhook_path,
+            "agentId": self.agent_id,
+            "prompt": self.prompt,
+        })
+    }
 }
 
 impl AutomationsModule {
@@ -26,6 +77,19 @@ impl AutomationsModule {
         if refresh {
             self.automations.reset();
         }
+        if Button::new("新建自动化")
+            .icon(Icon::Plus)
+            .size(ControlSize::Small)
+            .show(ui)
+            .clicked()
+        {
+            self.editor = Some(AutomationForm {
+                trigger: "schedule".to_owned(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        ui.add_space(8.0);
         if !ctx.network {
             self.seed_demo();
         }
@@ -124,6 +188,21 @@ impl AutomationsModule {
                                             {
                                                 action = Some((automation.id.clone(), true));
                                             }
+                                            if Button::new("编辑")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.editor =
+                                                    Some(AutomationForm::from(automation));
+                                            }
+                                            if IconButton::new(Icon::Trash, "删除自动化")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.delete_confirm = Some(automation.id.clone());
+                                            }
                                         }
                                     },
                                 );
@@ -178,7 +257,143 @@ impl AutomationsModule {
                     self.busy.remove(&id);
                     self.automations.reset();
                 }
+                if let Some(id) = self.delete_confirm.clone() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("删除该自动化？")
+                                .size(11.0)
+                                .color(ctx.theme.palette.label_secondary),
+                        );
+                        if Button::new("取消")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.delete_confirm = None;
+                        }
+                        if Button::danger("删除")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.delete_confirm = None;
+                            if ctx.network {
+                                let _ = ctx.api.delete_automation(&id);
+                                self.automations.reset();
+                            } else if let Some(items) = self.automations.value().cloned() {
+                                let kept: Vec<Automation> =
+                                    items.into_iter().filter(|a| a.id != id).collect();
+                                self.automations.set(kept);
+                            }
+                        }
+                    });
+                }
             });
+        self.editor_dialog(ui, ctx);
+    }
+
+    fn editor_dialog(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let Some(form) = self.editor.as_mut() else {
+            return;
+        };
+        let egui_ctx = ui.ctx().clone();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        danmo_ui::widgets::Dialog::new("native-automation-editor", "自动化")
+            .width(520.0)
+            .show(&egui_ctx, &mut open, |ui| {
+                TextInput::new(&mut form.name).label("名称").show(ui);
+                ui.add_space(6.0);
+                TextInput::new(&mut form.description).label("描述").show(ui);
+                ui.add_space(6.0);
+                let triggers = [
+                    ("schedule".to_owned(), "定时"),
+                    ("event".to_owned(), "事件"),
+                    ("webhook".to_owned(), "Webhook"),
+                ];
+                Select::new("native-automation-trigger", &mut form.trigger, &triggers)
+                    .width(160.0)
+                    .show(ui);
+                ui.add_space(6.0);
+                if form.trigger == "schedule" {
+                    TextInput::new(&mut form.schedule)
+                        .label("Cron")
+                        .hint("0 9 * * *")
+                        .show(ui);
+                } else if form.trigger == "event" {
+                    TextInput::new(&mut form.event_type)
+                        .label("事件类型")
+                        .show(ui);
+                } else {
+                    TextInput::new(&mut form.webhook_path)
+                        .label("Webhook 路径")
+                        .show(ui);
+                }
+                ui.add_space(6.0);
+                TextInput::new(&mut form.agent_id)
+                    .label("Agent ID")
+                    .hint("team")
+                    .show(ui);
+                ui.add_space(6.0);
+                TextInput::new(&mut form.prompt)
+                    .label("Prompt")
+                    .multiline(4)
+                    .show(ui);
+                ui.add_space(6.0);
+                let mut enabled = form.enabled;
+                if Switch::new(&mut enabled, "启用").show(ui).changed() {
+                    form.enabled = enabled;
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new("取消").show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary("保存")
+                        .enabled(!form.name.trim().is_empty() && !form.prompt.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.editor = None;
+        } else if save {
+            let form = self.editor.take().unwrap();
+            if ctx.network {
+                let _ = ctx.api.save_automation(form.id.as_deref(), form.body());
+                self.automations.reset();
+            } else if let Some(items) = self.automations.value().cloned() {
+                let mut kept = items;
+                match &form.id {
+                    Some(id) => {
+                        if let Some(item) = kept.iter_mut().find(|a| &a.id == id) {
+                            item.name = form.name.clone();
+                            item.description = form.description.clone();
+                            item.trigger = form.trigger.clone();
+                            item.schedule = form.schedule.clone();
+                            item.prompt = form.prompt.clone();
+                            item.enabled = form.enabled;
+                        }
+                    }
+                    None => kept.push(Automation {
+                        id: format!("auto-demo-{}", kept.len() + 1),
+                        name: form.name.clone(),
+                        description: form.description.clone(),
+                        trigger: form.trigger.clone(),
+                        schedule: form.schedule.clone(),
+                        prompt: form.prompt.clone(),
+                        enabled: form.enabled,
+                        ..Default::default()
+                    }),
+                }
+                self.automations.set(kept);
+            }
+        }
     }
 
     fn seed_demo(&mut self) {

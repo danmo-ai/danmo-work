@@ -141,3 +141,43 @@ fn usage_module_renders_overview_and_breakdowns() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("team").next().is_some());
 }
+
+#[test]
+fn automation_create_and_delete() {
+    let (mut harness, _app) = open(Module::Automations);
+    harness.get_by_label("新建自动化").click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text(" nightly");
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::MultilineTextInput, "Prompt")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::MultilineTextInput, "Prompt")
+        .type_text("summarize");
+    harness.run_steps(2);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label(" nightly").next().is_some());
+
+    harness
+        .get_all_by_label("删除自动化")
+        .last()
+        .expect("delete automation")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "删除")
+        .last()
+        .expect("confirm delete")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label(" nightly").next().is_none());
+}

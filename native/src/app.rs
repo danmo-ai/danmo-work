@@ -181,7 +181,11 @@ pub struct NativeApp {
     compose_busy: bool,
     send_agent: String,
     send_model: String,
-    drill_turn: Option<String>,
+    drill_stack: Vec<String>,
+    provider_delete: Option<String>,
+    provider_open: bool,
+    provider_form: (String, String, String, String),
+    model_busy: HashSet<String>,
     traj_filter: String,
     traj_fold_tools: bool,
     traj_expanded: HashSet<i64>,
@@ -308,7 +312,16 @@ impl NativeApp {
             compose_busy: false,
             send_agent: String::new(),
             send_model: String::new(),
-            drill_turn: None,
+            drill_stack: Vec::new(),
+            provider_delete: None,
+            provider_open: false,
+            provider_form: (
+                "openai".to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+            model_busy: HashSet::new(),
             traj_filter: String::new(),
             traj_fold_tools: false,
             traj_expanded: HashSet::new(),
@@ -989,10 +1002,12 @@ impl NativeApp {
     fn perform_action(&mut self, action: UiAction) {
         match action {
             UiAction::Drill { turn_id } => {
-                self.drill_turn = Some(turn_id);
+                if self.drill_stack.last() != Some(&turn_id) {
+                    self.drill_stack.push(turn_id);
+                }
             }
             UiAction::Undrill => {
-                self.drill_turn = None;
+                self.drill_stack.pop();
             }
             UiAction::Approval {
                 id,
@@ -1308,6 +1323,7 @@ impl NativeApp {
                 }
                 Loaded::Settings { configs } => {
                     self.settings_loading = false;
+                    self.model_busy.clear();
                     self.llm_configs = configs;
                     self.settings_error = None;
                 }
@@ -2782,7 +2798,9 @@ impl NativeApp {
                 });
         }
         if let Some(turn) = drill_request {
-            self.drill_turn = Some(turn);
+            if self.drill_stack.last() != Some(&turn) {
+                self.drill_stack.push(turn);
+            }
         }
         if submitted {
             self.send();
@@ -3162,7 +3180,8 @@ impl NativeApp {
         }
     }
 
-    fn timeline(&self, ui: &mut egui::Ui, theme: &Theme, actions: &mut Vec<UiAction>) {
+    fn timeline(&mut self, ui: &mut egui::Ui, theme: &Theme, actions: &mut Vec<UiAction>) {
+        self.load_session_extras();
         if self.loading_session && self.events.is_empty() {
             for _ in 0..4 {
                 Skeleton::new(ui.available_width() * 0.7, 14.0).show(ui);
@@ -3243,7 +3262,7 @@ impl NativeApp {
             }
         }
 
-        let mut groups: Vec<(String, Vec<&EventDto>)> = Vec::new();
+        let mut groups: Vec<(String, Vec<EventDto>)> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
         for event in &self.events {
             if is_noise(&event.kind) {
@@ -3258,12 +3277,14 @@ impl NativeApp {
                 groups.push((key, Vec::new()));
                 groups.len() - 1
             });
-            groups[index].1.push(event);
+            groups[index].1.push((*event).clone());
         }
 
-        if let Some(drill) = self.drill_turn.clone() {
+        if let Some(drill) = self.drill_stack.last().cloned() {
             ui.horizontal(|ui| {
-                Badge::new("专家回合").tone(Tone::Accent).show(ui);
+                Badge::new(format!("专家回合 · 第 {} 层", self.drill_stack.len()))
+                    .tone(Tone::Accent)
+                    .show(ui);
                 ui.label(
                     RichText::new(drill.as_str())
                         .size(11.0)
@@ -3275,6 +3296,14 @@ impl NativeApp {
                         .size(ControlSize::Small)
                         .show(ui)
                         .clicked()
+                    {
+                        self.drill_stack.clear();
+                    }
+                    if self.drill_stack.len() > 1
+                        && Button::new("上一层")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
                     {
                         actions.push(UiAction::Undrill);
                     }
@@ -3312,7 +3341,7 @@ impl NativeApp {
     /// file tools share a per-path card, identical repeats get a ×N badge.
     #[allow(clippy::too_many_arguments)]
     fn render_tool_runs(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         theme: &Theme,
         process: &[&EventDto],
@@ -3418,7 +3447,7 @@ impl NativeApp {
 
     #[allow(clippy::too_many_arguments)]
     fn flush_run(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         theme: &Theme,
         run: &mut Vec<&EventDto>,
@@ -3455,12 +3484,13 @@ impl NativeApp {
         run_repeat.clear();
     }
 
-    fn render_file_run(&self, ui: &mut egui::Ui, theme: &Theme, run: &[&EventDto]) {
+    fn render_file_run(&mut self, ui: &mut egui::Ui, theme: &Theme, run: &[&EventDto]) {
+        let changes = self.file_changes.value().cloned().unwrap_or_default();
         let mut paths: Vec<(String, String)> = Vec::new();
         for event in run {
             let path = tool_path(event);
             let op = match tool_name(event).as_str() {
-                "write" => "create",
+                "write" | "write_file" => "create",
                 "delete_file" => "delete",
                 _ => "update",
             };
@@ -3471,52 +3501,81 @@ impl NativeApp {
             }
         }
         let title = format!("文件变更 · {} 个文件", paths.len());
-        let id = format!("native-file-run-{}", run[0].seq);
-        Collapse::new(id.as_str(), title.as_str())
-            .open(false)
+        egui::Frame::new()
+            .fill(theme.palette.bg_base)
+            .stroke(Stroke::new(1.0, theme.palette.border_subtle))
+            .corner_radius(egui::CornerRadius::same(theme.radius.control))
+            .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
-                for (path, op) in &paths {
-                    ui.horizontal(|ui| {
-                        Badge::new(op.as_str())
-                            .tone(match op.as_str() {
-                                "create" => Tone::Success,
-                                "delete" => Tone::Danger,
-                                _ => Tone::Warning,
-                            })
-                            .bordered(false)
-                            .show(ui);
-                        ui.label(
-                            RichText::new(path.as_str())
-                                .size(12.0)
-                                .color(theme.palette.label_secondary),
-                        );
-                    });
-                }
-                ui.add_space(6.0);
-                for event in run {
-                    let output = payload_str(event, "output");
-                    let detail = if output.is_empty() {
-                        event
-                            .payload
-                            .get("input")
-                            .map(|value| serde_json::to_string_pretty(value).unwrap_or_default())
-                            .unwrap_or_default()
-                    } else {
-                        output
-                    };
-                    if detail.trim().is_empty() {
-                        continue;
-                    }
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(truncate(detail.as_str(), 600))
-                                .font(theme.font_id(TextRole::MonoSmall))
-                                .color(theme.palette.label_tertiary),
-                        )
-                        .selectable(true)
-                        .wrap(),
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    Icon::FileText.paint(
+                        ui.painter(),
+                        egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(13.0)),
+                        theme.palette.label_tertiary,
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new(title)
+                            .size(12.0)
+                            .color(theme.palette.label_secondary),
+                    );
+                });
+                ui.add_space(4.0);
+                for (path, op) in &paths {
+                    let mut patches: Vec<String> = changes
+                        .iter()
+                        .filter(|change| &change.path == path && !change.diff.is_empty())
+                        .map(|change| change.diff.clone())
+                        .collect();
+                    if patches.is_empty() {
+                        for event in run {
+                            if &tool_path(event) != path {
+                                continue;
+                            }
+                            let output = payload_str(event, "output");
+                            let detail = if output.is_empty() {
+                                event
+                                    .payload
+                                    .get("input")
+                                    .map(|value| {
+                                        serde_json::to_string_pretty(value).unwrap_or_default()
+                                    })
+                                    .unwrap_or_default()
+                            } else {
+                                output
+                            };
+                            if !detail.trim().is_empty() {
+                                patches.push(detail);
+                            }
+                        }
+                    }
+                    let joined = patches.join("\n");
+                    let (add, del) = diff_counts(&joined);
+                    let op_label = match op.as_str() {
+                        "create" => "新建",
+                        "delete" => "删除",
+                        _ => "修改",
+                    };
+                    let row_title = format!("{op_label} {path}  +{add} -{del}");
+                    let row_id = format!("native-file-row-{}-{path}", run[0].seq);
+                    Collapse::new(row_id.as_str(), row_title.as_str())
+                        .open(false)
+                        .show(ui, |ui| {
+                            if joined.trim().is_empty() {
+                                ui.label(
+                                    RichText::new("没有可显示的 diff。")
+                                        .size(11.0)
+                                        .color(theme.palette.label_quaternary),
+                                );
+                                return;
+                            }
+                            let diff = GitDiffDto {
+                                patch: joined.clone(),
+                                ..Default::default()
+                            };
+                            render_patch(ui, theme, &diff);
+                        });
                 }
             });
         ui.add_space(8.0);
@@ -3617,20 +3676,19 @@ impl NativeApp {
 
     #[allow(clippy::too_many_arguments)]
     fn render_turn_group(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         theme: &Theme,
         key: &str,
-        events: &[&EventDto],
+        events: &[EventDto],
         is_last: bool,
         latest_tool: &HashMap<String, i64>,
         child_links: &HashMap<String, String>,
         attention: &HashSet<String>,
         actions: &mut Vec<UiAction>,
     ) {
-        let process: Vec<_> = events
+        let process: Vec<&EventDto> = events
             .iter()
-            .copied()
             .filter(|event| is_process_kind(&event.kind) && event.kind != "report")
             .collect();
         let mut process_drawn = false;
@@ -3935,7 +3993,7 @@ impl NativeApp {
         });
     }
 
-    fn settings_models(&self, ui: &mut egui::Ui, theme: &Theme) {
+    fn settings_models(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         if self.settings_loading {
             for _ in 0..4 {
                 Skeleton::new(ui.available_width(), 14.0).show(ui);
@@ -3955,13 +4013,20 @@ impl NativeApp {
                 .show(ui);
             return;
         }
-        for config in &self.llm_configs {
-            let enabled: Vec<&str> = config
-                .models
-                .iter()
-                .filter(|model| model.enabled)
-                .map(|model| model.name.as_str())
-                .collect();
+        if Button::new("添加模型服务")
+            .icon(Icon::Plus)
+            .size(ControlSize::Small)
+            .show(ui)
+            .clicked()
+        {
+            self.provider_open = true;
+        }
+        ui.add_space(8.0);
+        let configs = self.llm_configs.clone();
+        for config in &configs {
+            let enabled_count = config.models.iter().filter(|model| model.enabled).count();
+            let mut delete_request = None;
+            let mut toggles: Vec<(String, bool)> = Vec::new();
             Card::new()
                 .title(config.name.as_str())
                 .subtitle(config.id.as_str())
@@ -3972,14 +4037,16 @@ impl NativeApp {
                                 .tone(Tone::Accent)
                                 .show(ui);
                         }
-                        if !config.default_protocol_dialect.is_empty()
-                            && config.default_protocol_dialect != config.provider
-                        {
-                            Badge::new(format!("协议 {}", config.default_protocol_dialect))
-                                .bordered(false)
-                                .show(ui);
-                        }
-                        Badge::new(format!("{} 个可用模型", enabled.len())).show(ui);
+                        Badge::new(format!("{enabled_count} 个可用模型")).show(ui);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if IconButton::new(Icon::Trash, "删除服务")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                delete_request = Some(config.id.clone());
+                            }
+                        });
                     });
                     if !config.base_url.is_empty() {
                         ui.add_space(4.0);
@@ -3989,21 +4056,190 @@ impl NativeApp {
                                 .color(theme.palette.label_quaternary),
                         );
                     }
-                    if !enabled.is_empty() {
+                    if self.provider_delete.as_deref() == Some(config.id.as_str()) {
                         ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for name in enabled.iter().take(8) {
-                                Badge::new(*name).bordered(false).show(ui);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("删除该模型服务？会话历史不受影响。")
+                                    .size(11.0)
+                                    .color(theme.palette.label_secondary),
+                            );
+                            if Button::new("取消")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.provider_delete = None;
                             }
-                            if enabled.len() > 8 {
-                                Badge::new(format!("+{}", enabled.len() - 8))
-                                    .bordered(false)
-                                    .show(ui);
+                            if Button::danger("删除")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.delete_provider(config.id.clone());
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+                    for model in &config.models {
+                        let busy = self.model_busy.contains(&model.name);
+                        let mut enabled = model.enabled;
+                        ui.horizontal(|ui| {
+                            if Switch::new(&mut enabled, model.name.as_str())
+                                .enabled(!busy)
+                                .show(ui)
+                                .changed()
+                            {
+                                toggles.push((model.name.clone(), enabled));
+                            }
+                            if busy {
+                                Spinner::new().show(ui);
                             }
                         });
                     }
                 });
             ui.add_space(10.0);
+            if let Some(id) = delete_request {
+                self.provider_delete = Some(id);
+            }
+            for (name, enabled) in toggles {
+                self.toggle_model(config.id.clone(), name, enabled);
+            }
+        }
+        self.provider_dialog(ui);
+    }
+
+    fn toggle_model(&mut self, config_id: String, model: String, enabled: bool) {
+        self.model_busy.insert(model.clone());
+        if !self.network {
+            if let Some(config) = self
+                .llm_configs
+                .iter_mut()
+                .find(|config| config.id == config_id)
+            {
+                if let Some(item) = config.models.iter_mut().find(|item| item.name == model) {
+                    item.enabled = enabled;
+                }
+            }
+            self.model_busy.remove(&model);
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = api.toggle_model(&config_id, &model, enabled);
+            let message = match result {
+                Ok(()) => Loaded::Settings {
+                    configs: api.llm_configs().unwrap_or_default(),
+                },
+                Err(error) => Loaded::SettingsFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn delete_provider(&mut self, id: String) {
+        self.provider_delete = None;
+        if !self.network {
+            self.llm_configs.retain(|config| config.id != id);
+            self.toasts.success(&self.ctx, "已删除模型服务（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let message = match api.delete_llm_config(&id) {
+                Ok(()) => Loaded::Settings {
+                    configs: api.llm_configs().unwrap_or_default(),
+                },
+                Err(error) => Loaded::SettingsFailed { error },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn provider_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.provider_open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut open = self.provider_open;
+        let mut create = false;
+        let mut cancel = false;
+        let (provider, name, base_url, api_key) = &mut self.provider_form;
+        danmo_ui::widgets::Dialog::new("native-new-provider", "添加模型服务")
+            .width(460.0)
+            .show(&ctx, &mut open, |ui| {
+                let providers = [
+                    ("openai".to_owned(), "OpenAI 兼容"),
+                    ("anthropic".to_owned(), "Anthropic"),
+                ];
+                Select::new("native-provider-kind", provider, &providers)
+                    .width(200.0)
+                    .show(ui);
+                ui.add_space(6.0);
+                TextInput::new(name)
+                    .label("名称")
+                    .hint("例如 DeepSeek")
+                    .show(ui);
+                ui.add_space(6.0);
+                TextInput::new(base_url)
+                    .label("Base URL")
+                    .hint("https://api.example.com/v1")
+                    .show(ui);
+                ui.add_space(6.0);
+                TextInput::new(api_key)
+                    .label("API Key")
+                    .hint("仅保存在后端配置")
+                    .show(ui);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if Button::new("取消").show(ui).clicked() {
+                        cancel = true;
+                    }
+                    if Button::primary("创建")
+                        .enabled(!name.trim().is_empty())
+                        .show(ui)
+                        .clicked()
+                    {
+                        create = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.provider_open = false;
+        } else if create {
+            let (provider, name, base_url, api_key) = self.provider_form.clone();
+            self.provider_open = false;
+            if !self.network {
+                self.llm_configs.push(LLMConfigDto {
+                    id: format!("llm-demo-{}", self.llm_configs.len() + 1),
+                    provider,
+                    name,
+                    base_url,
+                    models: Vec::new(),
+                    ..Default::default()
+                });
+                self.toasts.success(&self.ctx, "已添加模型服务（演示数据）");
+                return;
+            }
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let message = match api.create_llm_config(&provider, &name, &base_url, &api_key) {
+                    Ok(_) => Loaded::Settings {
+                        configs: api.llm_configs().unwrap_or_default(),
+                    },
+                    Err(error) => Loaded::SettingsFailed { error },
+                };
+                let _ = tx.send(message);
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -5489,7 +5725,7 @@ fn demo_events() -> Vec<EventDto> {
                 "name": "edit_file",
                 "status": "completed",
                 "input": { "path": "native/src/app.rs" },
-                "output": "+12 -3"
+                "output": "@@ -1,3 +1,4 @@\n line\n-old\n+new\n+extra\n"
             }),
             created_at: Some("2026-12-08T12:05:10Z".to_owned()),
             ..Default::default()
@@ -5503,7 +5739,7 @@ fn demo_events() -> Vec<EventDto> {
                 "name": "edit_file",
                 "status": "completed",
                 "input": { "path": "native/src/app.rs" },
-                "output": "+4 -1"
+                "output": "@@ -10,2 +10,3 @@\n a\n-b\n+c\n+d\n"
             }),
             created_at: Some("2026-12-08T12:05:20Z".to_owned()),
             ..Default::default()
@@ -6028,6 +6264,23 @@ fn plan_prefill(plan: &PlanDoc) -> String {
 
 /// File-mutating tools fold into one per-path card, as the reference session
 /// view's `CurrentFileToolGroup` does (`session-view/src/tools/files.rs`).
+/// `+N -M` from a unified patch, as the reference file rows show.
+fn diff_counts(patch: &str) -> (usize, usize) {
+    let mut add = 0;
+    let mut del = 0;
+    for line in patch.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            add += 1;
+        } else if line.starts_with('-') {
+            del += 1;
+        }
+    }
+    (add, del)
+}
+
 fn is_file_tool(name: &str) -> bool {
     matches!(
         name,

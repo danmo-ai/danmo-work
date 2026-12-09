@@ -579,6 +579,74 @@ impl Api {
         ))
     }
 
+    pub fn patch_action(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
+        self.patch_json(path, body)
+    }
+
+    pub fn put_action(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.put(&url).send_json(body) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
+    pub fn toggle_model(
+        &self,
+        config_id: &str,
+        model_name: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        self.patch_action(
+            &format!(
+                "/llm/configs/{}/models/{}",
+                encode_query(config_id),
+                encode_query(model_name)
+            ),
+            serde_json::json!({ "enabled": enabled }),
+        )
+    }
+
+    pub fn delete_llm_config(&self, config_id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/llm/configs/{}", encode_query(config_id)))
+    }
+
+    pub fn create_llm_config(
+        &self,
+        provider: &str,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
+    ) -> Result<LLMConfigDto, String> {
+        let mut body = serde_json::json!({ "provider": provider, "name": name });
+        if !base_url.trim().is_empty() {
+            body["baseUrl"] = serde_json::Value::String(base_url.trim().to_owned());
+        }
+        if !api_key.trim().is_empty() {
+            body["apiKey"] = serde_json::Value::String(api_key.trim().to_owned());
+        }
+        self.post_json_typed("/llm/configs", body)
+    }
+
+    pub fn save_automation(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+        match id {
+            Some(id) => self.put_action(&format!("/automations/{id}"), body),
+            None => self.post_action_value("/automations", body),
+        }
+    }
+
+    pub fn delete_automation(&self, id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/automations/{id}"))
+    }
+
+    fn post_action_value(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
+        self.post_json(path, body)
+    }
+
     pub fn llm_configs(&self) -> Result<Vec<LLMConfigDto>, String> {
         self.get("/llm/configs")
     }
