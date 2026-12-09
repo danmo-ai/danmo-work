@@ -299,6 +299,48 @@ fn workers_create_agent() {
 }
 
 #[test]
+fn workers_tools_binding_add_and_remove() {
+    let (mut harness, _app) = open(Module::Workers);
+    harness.get_by_label("工具").click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "工具 ID")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "工具 ID")
+        .type_text("read_file");
+    harness.run_steps(1);
+    harness.get_by_label("添加工具").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("read_file").next().is_some());
+    harness
+        .get_all_by_label("删除")
+        .next()
+        .expect("tool remove")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("read_file").next().is_none());
+}
+
+#[test]
+fn workers_skill_binding_toggle() {
+    let (mut harness, _app) = open(Module::Workers);
+    harness.get_by_label("技能").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Brainstorming").next().is_some());
+    harness.get_by_label("Brainstorming").click_accesskit();
+    harness.run_steps(2);
+    // bound skill shows in the overview capability summary after save
+    harness.get_by_label("概览").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("1 技能")
+        .next()
+        .is_some());
+}
+
+#[test]
 fn usage_drill_down_and_back() {
     let (mut harness, _app) = open(Module::Usage);
     harness.get_by_label("模型").click();

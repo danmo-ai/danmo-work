@@ -66,7 +66,19 @@ pub struct AgentDto {
     #[serde(default)]
     pub knowledge_ids: Vec<String>,
     #[serde(default)]
-    pub tools: Vec<serde_json::Value>,
+    pub tools: Vec<ToolBinding>,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+}
+
+/// A builtin tool bound to an agent, with its risk level.
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolBinding {
+    #[serde(default)]
+    pub tool_id: String,
+    #[serde(default)]
+    pub risk_level: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

@@ -216,6 +216,7 @@ pub struct NativeApp {
     model_busy: HashSet<String>,
     traj_filter: String,
     traj_fold_tools: bool,
+    traj_zoom: f32,
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
     session_view: usize,
@@ -387,6 +388,7 @@ impl NativeApp {
             model_busy: HashSet::new(),
             traj_filter: String::new(),
             traj_fold_tools: false,
+            traj_zoom: 1.0,
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
             session_view: 0,
@@ -4274,8 +4276,13 @@ impl NativeApp {
 
     fn session_board(&mut self, ui: &mut egui::Ui) {
         let filter = self.sidebar_filter.trim().to_lowercase();
-        let mut buckets: [Vec<&SessionDto>; 4] = Default::default();
+        let mut waiting: Vec<&SessionDto> = Vec::new();
+        let mut running: Vec<&SessionDto> = Vec::new();
+        let mut idle: Vec<&SessionDto> = Vec::new();
         for session in &self.sessions {
+            if session.status == "archived" {
+                continue;
+            }
             if !filter.is_empty() {
                 let title = Self::session_title(session).to_lowercase();
                 if !title.contains(&filter) && !session.content.to_lowercase().contains(&filter) {
@@ -4283,25 +4290,42 @@ impl NativeApp {
                 }
             }
             let (_, label) = session_state(session, &self.activity);
-            let index = match label {
-                "运行中" => 0,
-                "等待审批" | "等待回答" => 1,
-                _ => match session.status.as_str() {
-                    "completed" => 2,
-                    _ => 3,
-                },
-            };
-            buckets[index].push(session);
+            match label {
+                "等待审批" | "等待回答" => waiting.push(session),
+                "运行中" => running.push(session),
+                _ => {
+                    if session.status == "active" || session.status.is_empty() {
+                        idle.push(session);
+                    }
+                }
+            }
         }
-        let labels = ["运行中", "等待处理", "已完成", "其他"];
+        let by_updated = |a: &&SessionDto, b: &&SessionDto| {
+            let ta = a
+                .updated_at
+                .as_deref()
+                .unwrap_or(a.created_at.as_deref().unwrap_or(""));
+            let tb = b
+                .updated_at
+                .as_deref()
+                .unwrap_or(b.created_at.as_deref().unwrap_or(""));
+            tb.cmp(ta)
+        };
+        waiting.sort_by(by_updated);
+        running.sort_by(by_updated);
+        idle.sort_by(by_updated);
+        idle.truncate(40);
+        let groups = [("等待中", waiting), ("运行中", running), ("空闲", idle)];
         let mut clicked = None;
-        for (index, items) in buckets.iter().enumerate() {
+        let mut any = false;
+        for (label, items) in groups {
             if items.is_empty() {
                 continue;
             }
+            any = true;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(labels[index])
+                    RichText::new(label)
                         .size(11.0)
                         .color(ui.danmo_theme().palette.label_tertiary),
                 );
@@ -4311,19 +4335,29 @@ impl NativeApp {
             for session in items {
                 let selected = self.selected.as_deref() == Some(session.id.as_str());
                 let time = short_time(session.updated_at.as_deref());
-                let (tone, label) = session_state(session, &self.activity);
+                let (tone, state_label) = session_state(session, &self.activity);
                 let mut row = ListRow::new(Self::session_title(session))
                     .dot(tone)
                     .trailing(time.as_str())
                     .selected(selected);
-                if !label.is_empty() {
-                    row = row.badge(label, tone);
+                if !state_label.is_empty() {
+                    row = row.badge(state_label, tone);
                 }
                 if row.show(ui).clicked() {
                     clicked = Some(session.id.clone());
                 }
             }
             ui.add_space(8.0);
+        }
+        if !any {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(t!("暂无匹配会话"))
+                        .size(12.0)
+                        .color(ui.danmo_theme().palette.label_tertiary),
+                );
+            });
         }
         if let Some(id) = clicked {
             self.select_session(id);
@@ -6870,51 +6904,60 @@ impl NativeApp {
             .max();
         if let (Some(start), Some(end)) = (span_start, span_end) {
             let total = (end - start).max(1);
-            let width = ui.available_width();
-            let (rect, _) =
-                ui.allocate_exact_size(egui::Vec2::new(width, 26.0), egui::Sense::hover());
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(4),
-                theme.palette.surface_inset,
-            );
-            for (index, group) in groups.iter().enumerate() {
-                if group.start_ms == i64::MAX {
-                    continue;
-                }
-                let x0 =
-                    rect.left() + ((group.start_ms - start) as f32 / total as f32) * rect.width();
-                let x1 =
-                    rect.left() + ((group.end_ms - start) as f32 / total as f32) * rect.width();
-                let bar = egui::Rect::from_min_max(
-                    egui::Pos2::new(x0, rect.top() + 5.0),
-                    egui::Pos2::new(x1.max(x0 + 3.0), rect.bottom() - 5.0),
-                );
-                let color = match group.status.as_str() {
-                    "failed" | "error" => theme.palette.danger,
-                    "running" => theme.palette.accent,
-                    "cancelled" | "canceled" => theme.palette.warning,
-                    _ => theme.palette.success,
-                };
-                let response = ui.interact(
-                    bar,
-                    ui.scope_id().with(("native-traj-bar", index)),
-                    egui::Sense::click(),
-                );
-                ui.painter()
-                    .rect_filled(bar, egui::CornerRadius::same(2), color);
-                let seconds = (group.end_ms - group.start_ms).max(0) / 1000;
-                let clicked = response.clicked();
-                response.on_hover_text(format!(
-                    "{} · {}s · {} 行",
-                    group.turn_id,
-                    seconds,
-                    group.rows.len()
-                ));
-                if clicked {
-                    self.drill_stack.push(group.turn_id.clone());
-                }
-            }
+            let zoom = self.traj_zoom.clamp(1.0, 12.0);
+            let width = ui.available_width() * zoom;
+            let mut rect = egui::Rect::NOTHING;
+            egui::ScrollArea::horizontal()
+                .id_salt("native-traj-gantt")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::Vec2::new(width, 26.0), egui::Sense::hover());
+                    rect = r;
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(4),
+                        theme.palette.surface_inset,
+                    );
+                    for (index, group) in groups.iter().enumerate() {
+                        if group.start_ms == i64::MAX {
+                            continue;
+                        }
+                        let x0 = rect.left()
+                            + ((group.start_ms - start) as f32 / total as f32) * rect.width();
+                        let x1 = rect.left()
+                            + ((group.end_ms - start) as f32 / total as f32) * rect.width();
+                        let bar = egui::Rect::from_min_max(
+                            egui::Pos2::new(x0, rect.top() + 5.0),
+                            egui::Pos2::new(x1.max(x0 + 3.0), rect.bottom() - 5.0),
+                        );
+                        let color = match group.status.as_str() {
+                            "failed" | "error" => theme.palette.danger,
+                            "running" => theme.palette.accent,
+                            "cancelled" | "canceled" => theme.palette.warning,
+                            _ => theme.palette.success,
+                        };
+                        let response = ui.interact(
+                            bar,
+                            ui.scope_id().with(("native-traj-bar", index)),
+                            egui::Sense::click(),
+                        );
+                        ui.painter()
+                            .rect_filled(bar, egui::CornerRadius::same(2), color);
+                        let seconds = (group.end_ms - group.start_ms).max(0) / 1000;
+                        let clicked = response.clicked();
+                        response.on_hover_text(format!(
+                            "{} · {}s · {} 行",
+                            group.turn_id,
+                            seconds,
+                            group.rows.len()
+                        ));
+                        if clicked {
+                            self.drill_stack.push(group.turn_id.clone());
+                        }
+                    }
+                });
+            let _ = rect;
             ui.add_space(6.0);
         }
 
@@ -6935,6 +6978,20 @@ impl NativeApp {
                     .clicked()
                 {
                     self.traj_fold_tools = !self.traj_fold_tools;
+                }
+                if IconButton::new(Icon::Plus, "放大甘特")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.traj_zoom = (self.traj_zoom * 1.5).min(12.0);
+                }
+                if IconButton::new(Icon::Minus, "缩小甘特")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.traj_zoom = (self.traj_zoom / 1.5).max(1.0);
                 }
             });
         });

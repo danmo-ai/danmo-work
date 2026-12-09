@@ -4,8 +4,9 @@ use danmo_ui::egui::{self, Margin, RichText, ScrollArea};
 use danmo_ui::prelude::*;
 use danmo_ui::widgets::Spinner;
 
+use super::dto::{KnowledgeBase, Skill};
 use super::{avatar, bottom_bar, field_label, split_page, ModuleCtx, Remote};
-use crate::api::AgentDto;
+use crate::api::{AgentDto, ToolBinding};
 
 #[derive(Default)]
 pub struct AgentsModule {
@@ -14,6 +15,11 @@ pub struct AgentsModule {
     tab: usize,
     form: Option<AgentDto>,
     busy: bool,
+    skills: Remote<Vec<Skill>>,
+    bases: Remote<Vec<KnowledgeBase>>,
+    pending_tool_id: String,
+    pending_risk: String,
+    pending_mcp: String,
 }
 
 const CATEGORY_ORDER: [(&str, &str); 5] = [
@@ -30,6 +36,11 @@ impl AgentsModule {
             self.seed_demo();
         }
         ctx.load(&mut self.agents, |api| api.agents());
+        ctx.load(&mut self.skills, |api| api.get_json("/skills"));
+        ctx.load(&mut self.bases, |api| api.get_json("/knowledge/bases"));
+        if self.pending_risk.is_empty() {
+            self.pending_risk = "low".to_owned();
+        }
         let agents = self.agents.value().cloned().unwrap_or_default();
         if self.form.is_none() {
             if let Some(first) = agents.first() {
@@ -186,19 +197,42 @@ impl AgentsModule {
                             field_label(ui, theme, "系统提示词");
                             TextInput::new(&mut form.system_prompt)
                                 .accessible_name("系统提示词")
-                                .multiline(14)
+                                .multiline(18)
                                 .show(ui);
                         }
-                        2 => chip_list(ui, theme, "技能", &form.skill_ids),
-                        3 => {
-                            field_label(ui, theme, "工具");
-                            ui.label(
-                                RichText::new(format!("{} 个工具绑定", form.tools.len()))
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
+                        2 => {
+                            let skills = self.skills.value().cloned().unwrap_or_default();
+                            binding_list(
+                                ui,
+                                theme,
+                                &skills
+                                    .iter()
+                                    .map(|s| (s.id.clone(), s.name.clone(), s.description.clone()))
+                                    .collect::<Vec<_>>(),
+                                &mut form.skill_ids,
+                                "暂无技能",
                             );
                         }
-                        _ => chip_list(ui, theme, "知识库", &form.knowledge_ids),
+                        3 => self.tools_tab(ui, ctx, &mut form),
+                        _ => {
+                            let bases = self.bases.value().cloned().unwrap_or_default();
+                            binding_list(
+                                ui,
+                                theme,
+                                &bases
+                                    .iter()
+                                    .map(|b| {
+                                        (
+                                            b.id.clone(),
+                                            b.name.clone(),
+                                            format!("{} 篇文档", b.document_count),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>(),
+                                &mut form.knowledge_ids,
+                                "暂无知识库",
+                            );
+                        }
                     });
                 bottom_bar(ui, theme, "⌘S 保存", |ui| {
                     if Button::primary("保存").show(ui).clicked() {
@@ -275,13 +309,23 @@ impl AgentsModule {
             field_label(&mut cols[1], theme, "最大步数");
             let mut steps = form.steps as f32;
             if Slider::new(&mut steps)
-                .range(0.0, 64.0)
+                .range(0.0, 500.0)
                 .step(1.0)
                 .show(&mut cols[1])
                 .changed()
             {
                 form.steps = steps as i64;
             }
+            cols[1].add_space(2.0);
+            cols[1].label(
+                RichText::new(if form.steps <= 0 {
+                    "跟随全局默认".to_owned()
+                } else {
+                    format!("{} 步", form.steps)
+                })
+                .size(11.0)
+                .color(theme.palette.label_quaternary),
+            );
         });
         ui.add_space(10.0);
         field_label(ui, theme, "人设");
@@ -309,6 +353,194 @@ impl AgentsModule {
                     .color(theme.palette.label_quaternary),
             );
         });
+        if form.can_delegate && form.mode != "subagent" {
+            ui.add_space(12.0);
+            field_label(ui, theme, "可协作专家");
+            let experts: Vec<AgentDto> = self
+                .agents
+                .value()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.mode == "subagent" && a.id != form.id)
+                .collect();
+            if experts.is_empty() {
+                ui.label(
+                    RichText::new("暂无可协作专家")
+                        .size(12.0)
+                        .color(theme.palette.label_quaternary),
+                );
+            } else {
+                for expert in &experts {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if expert.name.is_empty() {
+                                expert.id.as_str()
+                            } else {
+                                expert.name.as_str()
+                            })
+                            .size(12.0)
+                            .color(theme.palette.label_primary),
+                        );
+                        ui.label(
+                            RichText::new(super::truncate(
+                                if expert.persona.is_empty() {
+                                    &expert.description
+                                } else {
+                                    &expert.persona
+                                },
+                                40,
+                            ))
+                            .size(11.0)
+                            .color(theme.palette.label_quaternary),
+                        );
+                    });
+                    ui.add_space(2.0);
+                }
+            }
+        }
+    }
+
+    fn tools_tab(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, form: &mut AgentDto) {
+        let theme = ctx.theme;
+        field_label(ui, theme, "内置工具");
+        ui.label(
+            RichText::new("为该专家绑定内置工具并设定风险级别。")
+                .size(11.0)
+                .color(theme.palette.label_quaternary),
+        );
+        ui.add_space(6.0);
+        let mut add_tool = false;
+        ui.horizontal(|ui| {
+            TextInput::new(&mut self.pending_tool_id)
+                .accessible_name("工具 ID")
+                .hint("read_file")
+                .width(200.0)
+                .show(ui);
+            let risks = [
+                ("low".to_owned(), "低"),
+                ("medium".to_owned(), "中"),
+                ("high".to_owned(), "高"),
+                ("external".to_owned(), "外部"),
+            ];
+            Select::new("native-tool-risk", &mut self.pending_risk, &risks)
+                .width(110.0)
+                .show(ui);
+            if Button::primary("添加工具").show(ui).clicked() {
+                add_tool = true;
+            }
+        });
+        ui.add_space(8.0);
+        if form.tools.is_empty() {
+            ui.label(
+                RichText::new("暂无工具")
+                    .size(12.0)
+                    .color(theme.palette.label_quaternary),
+            );
+        } else {
+            let mut remove: Option<usize> = None;
+            for (index, tool) in form.tools.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tool.tool_id.as_str())
+                            .size(12.0)
+                            .monospace()
+                            .color(theme.palette.label_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if Button::danger("删除")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                        let risks = [
+                            ("low".to_owned(), "低"),
+                            ("medium".to_owned(), "中"),
+                            ("high".to_owned(), "高"),
+                            ("external".to_owned(), "外部"),
+                        ];
+                        let salt = format!("native-tool-risk-{index}");
+                        Select::new(&salt, &mut tool.risk_level, &risks)
+                            .width(100.0)
+                            .show(ui);
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(index) = remove {
+                form.tools.remove(index);
+            }
+        }
+        if add_tool && !self.pending_tool_id.trim().is_empty() {
+            form.tools.push(ToolBinding {
+                tool_id: self.pending_tool_id.trim().to_owned(),
+                risk_level: self.pending_risk.clone(),
+            });
+            self.pending_tool_id.clear();
+        }
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+        field_label(ui, theme, "连接器（MCP）");
+        ui.label(
+            RichText::new("子专家可使用的 MCP 服务；主专家默认挂载全部 ambient 服务。")
+                .size(11.0)
+                .color(theme.palette.label_quaternary),
+        );
+        ui.add_space(6.0);
+        let mut add_mcp = false;
+        ui.horizontal(|ui| {
+            TextInput::new(&mut self.pending_mcp)
+                .accessible_name("连接器 ID")
+                .hint("blender")
+                .width(200.0)
+                .show(ui);
+            if Button::primary("添加连接器").show(ui).clicked() {
+                add_mcp = true;
+            }
+        });
+        ui.add_space(8.0);
+        if form.mcp_servers.is_empty() {
+            ui.label(
+                RichText::new("暂无连接器")
+                    .size(12.0)
+                    .color(theme.palette.label_quaternary),
+            );
+        } else {
+            let mut remove: Option<usize> = None;
+            for (index, sid) in form.mcp_servers.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(sid.as_str())
+                            .size(12.0)
+                            .monospace()
+                            .color(theme.palette.label_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if Button::danger("删除")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(index) = remove {
+                form.mcp_servers.remove(index);
+            }
+        }
+        if add_mcp && !self.pending_mcp.trim().is_empty() {
+            let id = self.pending_mcp.trim().to_owned();
+            if !form.mcp_servers.contains(&id) {
+                form.mcp_servers.push(id);
+            }
+            self.pending_mcp.clear();
+        }
     }
 
     fn save(&mut self, ctx: &ModuleCtx, form: AgentDto) {
@@ -353,6 +585,23 @@ impl AgentsModule {
     }
 
     fn seed_demo(&mut self) {
+        if self.skills.value().is_none() {
+            self.skills.set(vec![Skill {
+                id: "brainstorming".to_owned(),
+                name: "Brainstorming".to_owned(),
+                description: "Ideation".to_owned(),
+                builtin: true,
+                ..Default::default()
+            }]);
+        }
+        if self.bases.value().is_none() {
+            self.bases.set(vec![KnowledgeBase {
+                id: "kb-ui-test".to_owned(),
+                name: "Web UI 测试".to_owned(),
+                document_count: 1,
+                ..Default::default()
+            }]);
+        }
         if self.agents.value().is_some() {
             return;
         }
@@ -464,19 +713,49 @@ fn agent_row(
     ui.add_space(2.0);
 }
 
-fn chip_list(ui: &mut egui::Ui, theme: &danmo_ui::Theme, label: &str, ids: &[String]) {
-    field_label(ui, theme, label);
-    if ids.is_empty() {
+/// Interactive binding list: a checkbox row per catalog item toggling `ids`.
+fn binding_list(
+    ui: &mut egui::Ui,
+    theme: &danmo_ui::Theme,
+    items: &[(String, String, String)],
+    ids: &mut Vec<String>,
+    empty: &str,
+) {
+    if items.is_empty() {
         ui.label(
-            RichText::new("无绑定")
+            RichText::new(empty)
                 .size(12.0)
                 .color(theme.palette.label_quaternary),
         );
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        for id in ids {
-            Badge::new(id.as_str()).bordered(false).show(ui);
+    for (id, name, desc) in items {
+        let mut checked = ids.iter().any(|i| i == id);
+        egui::Frame::new()
+            .fill(if checked {
+                theme.palette.accent_surface
+            } else {
+                theme.palette.surface_inset
+            })
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    Checkbox::new(&mut checked, name.as_str()).show(ui);
+                    ui.label(
+                        RichText::new(super::truncate(desc, 48))
+                            .size(10.0)
+                            .color(theme.palette.label_quaternary),
+                    );
+                });
+            });
+        let present = ids.iter().any(|i| i == id);
+        if checked && !present {
+            ids.push(id.clone());
+        } else if !checked && present {
+            ids.retain(|i| i != id);
         }
-    });
+        ui.add_space(3.0);
+    }
 }
