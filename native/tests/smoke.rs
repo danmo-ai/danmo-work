@@ -523,13 +523,24 @@ fn tables_tab_lists_tables_and_rows() {
 }
 
 #[test]
-fn terminal_tab_points_to_web() {
+fn terminal_tab_renders_pty_output() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
     harness.get_by_label("终端").click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("终端尚未迁移").next().is_some());
-    assert!(harness.query_all_by_label("打开 Web 终端").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("test result: ok")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("重连").next().is_some());
+    assert!(harness.query_all_by_label("清屏").next().is_some());
+
+    harness.get_by_label("清屏").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("test result: ok")
+        .next()
+        .is_none());
 }
 
 #[test]

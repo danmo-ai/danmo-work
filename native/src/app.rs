@@ -25,6 +25,7 @@ use crate::api::{
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
 use crate::plan::{self, PlanDoc};
+use crate::terminal::Terminal;
 use crate::trajectory::{self, RowKind, RowState};
 use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
 
@@ -223,6 +224,8 @@ pub struct NativeApp {
     row_delete: Option<(TableInfoDto, String)>,
     row_error: Option<String>,
     ai_diff: Option<(String, GitDiffDto)>,
+    terminal: Terminal,
+    terminal_demo_seeded: bool,
     memory_confirm: Option<String>,
     attachments: Vec<Attachment>,
     attach_open: bool,
@@ -368,6 +371,8 @@ impl NativeApp {
             row_delete: None,
             row_error: None,
             ai_diff: None,
+            terminal: Terminal::new(),
+            terminal_demo_seeded: false,
             memory_confirm: None,
             attachments: Vec::new(),
             attach_open: false,
@@ -1892,10 +1897,24 @@ impl NativeApp {
             danmo_ui::widgets::Dialog::new("native-add-attachment", "添加图片附件")
                 .width(460.0)
                 .show(ctx, &mut open, |ui| {
-                    TextInput::new(&mut self.attach_path)
-                        .label("图片路径")
-                        .hint("/Users/me/Pictures/screenshot.png")
-                        .show(ui);
+                    ui.horizontal(|ui| {
+                        TextInput::new(&mut self.attach_path)
+                            .label("图片路径")
+                            .hint("/Users/me/Pictures/screenshot.png")
+                            .show(ui);
+                        if Button::new("选择文件…")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("images", &["png", "jpg", "jpeg", "webp", "gif"])
+                                .pick_file()
+                            {
+                                self.attach_path = file.to_string_lossy().to_string();
+                            }
+                        }
+                    });
                     if let Some(error) = &self.attach_error {
                         ui.add_space(6.0);
                         Notice::danger("无法添加附件").body(error.as_str()).show(ui);
@@ -1941,10 +1960,21 @@ impl NativeApp {
                         .hint("例如 danmo-work")
                         .show(ui);
                     ui.add_space(8.0);
-                    TextInput::new(&mut self.project_directory)
-                        .label("项目目录")
-                        .hint("留空则使用应用数据目录")
-                        .show(ui);
+                    ui.horizontal(|ui| {
+                        TextInput::new(&mut self.project_directory)
+                            .label("项目目录")
+                            .hint("留空则使用应用数据目录")
+                            .show(ui);
+                        if Button::new("浏览…")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                self.project_directory = dir.to_string_lossy().to_string();
+                            }
+                        }
+                    });
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("目录必须可读写；留空时由后端创建默认目录。")
@@ -5385,18 +5415,122 @@ impl NativeApp {
         }
     }
 
-    fn terminal_panel(&self, ui: &mut egui::Ui, _theme: &Theme) {
-        Notice::info("终端尚未迁移")
-            .body("项目终端依赖 WebSocket PTY 通道，原生壳先用 Web 终端。")
+    fn terminal_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let Some(project) = self.current_project() else {
+            Notice::info("终端需要项目")
+                .body("当前会话没有关联项目。")
+                .show(ui);
+            return;
+        };
+        if self.network {
+            if !self.terminal.connected && self.terminal.idle() {
+                let base = self
+                    .api
+                    .base()
+                    .replace("https://", "wss://")
+                    .replace("http://", "ws://");
+                self.terminal.connect(format!(
+                    "{base}/projects/{project}/terminal?cols=120&rows=32"
+                ));
+                self.terminal.resize(120, 32);
+            }
+            self.terminal.poll();
+        } else if !self.terminal_demo_seeded {
+            self.terminal_demo_seeded = true;
+            self.terminal
+                .feed("$ cargo test --workspace\r\n\x1b[32mtest result: ok\x1b[0m\r\n$ ");
+        }
+        let mut reconnect = false;
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            Badge::new(if self.terminal.connected {
+                "已连接"
+            } else {
+                "未连接"
+            })
+            .tone(if self.terminal.connected {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            })
+            .bordered(false)
             .show(ui);
-        ui.add_space(8.0);
-        if Button::new("打开 Web 终端")
-            .icon(Icon::ExternalLink)
-            .show(ui)
-            .clicked()
-        {
-            self.ctx
-                .open_url(egui::OpenUrl::new_tab("http://127.0.0.1:5801/app/"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::new("清屏")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    clear = true;
+                }
+                if Button::new("重连")
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    reconnect = true;
+                }
+            });
+        });
+        if clear {
+            self.terminal.clear();
+        }
+        if reconnect {
+            self.terminal.disconnect();
+        }
+        ui.add_space(6.0);
+        let lines = self.terminal.visible_lines();
+        ScrollArea::vertical()
+            .id_salt("native-terminal")
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for line in &lines {
+                    let mut job = egui::text::LayoutJob::default();
+                    for span in &line.spans {
+                        job.append(
+                            span.text.as_str(),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: theme.font_id(TextRole::MonoSmall),
+                                color: ansi_color(span.color, theme),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    if line.spans.is_empty() {
+                        job.append(
+                            " ",
+                            0.0,
+                            egui::TextFormat {
+                                font_id: theme.font_id(TextRole::MonoSmall),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    ui.add(egui::Label::new(job).selectable(true));
+                }
+            });
+        ui.add_space(6.0);
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            let response = TextInput::new(&mut self.terminal.input)
+                .hint("输入命令，Enter 发送")
+                .show(ui);
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submit = true;
+            }
+            if Button::primary("发送")
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                submit = true;
+            }
+        });
+        if submit {
+            let input = std::mem::take(&mut self.terminal.input);
+            self.terminal.send_input(&format!("{input}\r"));
         }
     }
 
@@ -6782,6 +6916,19 @@ fn demo_table_rows(table: &str) -> Vec<TableRowDto> {
             updated_at: "2026-12-08T11:40:00Z".to_owned(),
         },
     ]
+}
+
+fn ansi_color(code: Option<u8>, theme: &Theme) -> egui::Color32 {
+    match code {
+        Some(31 | 91) => theme.palette.danger,
+        Some(32 | 92) => theme.palette.success,
+        Some(33 | 93) => theme.palette.warning,
+        Some(34 | 94) => theme.palette.accent,
+        Some(36 | 96) => theme.palette.accent,
+        Some(30 | 90) => theme.palette.label_tertiary,
+        Some(37 | 97) => theme.palette.label_primary,
+        _ => theme.palette.label_secondary,
+    }
 }
 
 fn dirs_download() -> std::path::PathBuf {

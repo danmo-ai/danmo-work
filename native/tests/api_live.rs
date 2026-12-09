@@ -285,3 +285,39 @@ fn reads_git_branches() {
     }
     println!("no project with branches; skipped");
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn terminal_pty_echoes_input() {
+    let api = Api::from_env();
+    let sessions = api.sessions().expect("sessions");
+    let project = sessions
+        .iter()
+        .find_map(|session| session.project_id.clone())
+        .expect("project");
+    let url = format!("ws://127.0.0.1:7801/api/v1/projects/{project}/terminal?cols=80&rows=24");
+    let (mut socket, _) = tungstenite::connect(&url).expect("ws connect");
+    socket
+        .send(tungstenite::Message::Binary(
+            b"echo native-pty-ok\r".to_vec().into(),
+        ))
+        .expect("send");
+    let mut seen = String::new();
+    for _ in 0..200 {
+        match socket.read() {
+            Ok(tungstenite::Message::Binary(bytes)) => {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+                if seen.contains("native-pty-ok") && seen.matches("native-pty-ok").count() >= 2 {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(error) => panic!("ws read: {error}"),
+        }
+    }
+    let _ = socket.close(None);
+    assert!(
+        seen.matches("native-pty-ok").count() >= 2,
+        "echo not observed: {seen:?}"
+    );
+}
