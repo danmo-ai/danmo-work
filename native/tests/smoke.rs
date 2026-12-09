@@ -410,11 +410,6 @@ fn settings_page_lists_models_and_agents() {
     assert!(harness.query_all_by_label("Anthropic").next().is_some());
     assert!(harness.query_all_by_label("DeepSeek").next().is_some());
 
-    harness.get_by_label("Agents").click();
-    harness.run_steps(3);
-    assert!(harness.query_all_by_label("Team Lead").next().is_some());
-    assert!(harness.query_all_by_label("Reviewer").next().is_some());
-
     harness.get_by_label("外观").click();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("版本").next().is_some());

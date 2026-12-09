@@ -275,6 +275,7 @@ impl AgentsModule {
                 ui.horizontal_wrapped(|ui| {
                     Badge::new(format!("{} 技能", form.skill_ids.len())).show(ui);
                     Badge::new(format!("{} 工具", form.tools.len())).show(ui);
+                    Badge::new(format!("{} 连接器", form.mcp_servers.len())).show(ui);
                     Badge::new(format!("{} 知识库", form.knowledge_ids.len())).show(ui);
                     Badge::new(if form.can_delegate {
                         "协作"
@@ -308,23 +309,26 @@ impl AgentsModule {
                 .show(&mut cols[0]);
             field_label(&mut cols[1], theme, "最大步数");
             let mut steps = form.steps as f32;
-            if Slider::new(&mut steps)
-                .range(0.0, 500.0)
-                .step(1.0)
-                .show(&mut cols[1])
-                .changed()
-            {
-                form.steps = steps as i64;
-            }
+            cols[1].horizontal(|ui| {
+                if Slider::new(&mut steps)
+                    .range(0.0, 500.0)
+                    .step(1.0)
+                    .show(ui)
+                    .changed()
+                {
+                    form.steps = steps as i64;
+                }
+                ui.label(
+                    RichText::new(form.steps.to_string())
+                        .size(12.0)
+                        .color(theme.palette.label_secondary),
+                );
+            });
             cols[1].add_space(2.0);
             cols[1].label(
-                RichText::new(if form.steps <= 0 {
-                    "跟随全局默认".to_owned()
-                } else {
-                    format!("{} 步", form.steps)
-                })
-                .size(11.0)
-                .color(theme.palette.label_quaternary),
+                RichText::new("设为 0 时跟随设置里的「默认最大步数」；仅在需要单独限流时再覆盖。")
+                    .size(11.0)
+                    .color(theme.palette.label_quaternary),
             );
         });
         ui.add_space(10.0);
@@ -340,18 +344,23 @@ impl AgentsModule {
             .show(ui);
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let mut delegate = form.can_delegate;
-            if Switch::new(&mut delegate, "启用专家协作")
-                .show(ui)
-                .changed()
-            {
-                form.can_delegate = delegate;
-            }
+            ui.label(
+                RichText::new("启用专家协作")
+                    .size(12.0)
+                    .strong()
+                    .color(theme.palette.label_primary),
+            );
             ui.label(
                 RichText::new("开启后，主专家可在任务中按需召集专家团中的其他专家。")
                     .size(11.0)
                     .color(theme.palette.label_quaternary),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut delegate = form.can_delegate;
+                if Switch::new(&mut delegate, "").show(ui).changed() {
+                    form.can_delegate = delegate;
+                }
+            });
         });
         if form.can_delegate && form.mode != "subagent" {
             ui.add_space(12.0);

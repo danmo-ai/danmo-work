@@ -5353,13 +5353,16 @@ impl NativeApp {
                 let items = [
                     (0usize, Icon::Sliders, "提供商"),
                     (1, Icon::Code, "模型参数"),
-                    (2, Icon::Sparkles, "Agents"),
-                    (3, Icon::Palette, "外观"),
-                    (4, Icon::Info, "关于"),
-                    (5, Icon::Search, "搜索"),
-                    (6, Icon::Sliders, "运行时"),
-                    (7, Icon::Terminal, "渠道"),
-                    (8, Icon::Grid, "市场"),
+                    (2, Icon::Search, "搜索"),
+                    (3, Icon::Sliders, "运行时"),
+                    (4, Icon::Terminal, "微信"),
+                    (5, Icon::Terminal, "飞书"),
+                    (6, Icon::Terminal, "企业微信"),
+                    (7, Icon::Terminal, "QQ"),
+                    (8, Icon::Terminal, "Hub"),
+                    (9, Icon::Grid, "市场"),
+                    (10, Icon::Palette, "外观"),
+                    (11, Icon::Info, "关于"),
                 ];
                 for (index, icon, label) in items {
                     let active = tab == index;
@@ -5385,12 +5388,15 @@ impl NativeApp {
                         match current {
                             0 => self.settings_providers(ui, theme),
                             1 => self.settings_models(ui, theme),
-                            2 => self.settings_agents(ui, theme),
-                            3 => self.settings_general(ui, theme),
-                            5 => self.settings_search(ui, theme),
-                            6 => self.settings_runtime(ui, theme),
-                            7 => self.settings_channels(ui, theme),
-                            8 => self.settings_market(ui, theme),
+                            2 => self.settings_search(ui, theme),
+                            3 => self.settings_runtime(ui, theme),
+                            4 => self.settings_channel(ui, theme, "weixin", "微信"),
+                            5 => self.settings_channel(ui, theme, "feishu", "飞书"),
+                            6 => self.settings_channel(ui, theme, "wecom", "企业微信"),
+                            7 => self.settings_channel(ui, theme, "qq", "QQ"),
+                            8 => self.settings_channel(ui, theme, "hub", "Hub"),
+                            9 => self.settings_market(ui, theme),
+                            10 => self.settings_general(ui, theme),
                             _ => {
                                 crate::modules::field_label(ui, theme, "关于");
                                 ui.label(
@@ -5522,51 +5528,77 @@ impl NativeApp {
             });
     }
 
-    fn settings_channels(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+    fn settings_channel(&mut self, ui: &mut egui::Ui, theme: &Theme, channel: &str, title: &str) {
         ui.label(
-            RichText::new("渠道")
+            RichText::new(title)
                 .size(18.0)
                 .strong()
                 .color(theme.palette.label_primary),
         );
-        ui.add_space(8.0);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("配置该渠道的接入与消息转发。")
+                .size(12.0)
+                .color(theme.palette.label_tertiary),
+        );
+        ui.add_space(12.0);
         let api = self.api.clone();
         let ctx = self.ctx.clone();
         self.channels_cfg.ensure(&ctx, move || {
             let mut out = serde_json::Map::new();
-            for channel in ["weixin", "feishu", "wecom", "qq"] {
+            for ch in ["weixin", "feishu", "wecom", "qq", "hub"] {
                 let value = api
-                    .get_json::<serde_json::Value>(&format!("/channels/{channel}/status"))
+                    .get_json::<serde_json::Value>(&format!("/channels/{ch}/status"))
                     .unwrap_or_default();
-                out.insert(channel.to_owned(), value);
+                out.insert(ch.to_owned(), value);
             }
             Ok(serde_json::Value::Object(out))
         });
         let cfg = self.channels_cfg.value().cloned().unwrap_or_default();
+        let value = &cfg[channel];
+        let enabled = value["enabled"].as_bool().unwrap_or(false);
+        ui.horizontal(|ui| {
+            crate::modules::field_label(ui, theme, "状态");
+            Badge::new(if enabled { "已启用" } else { "未启用" })
+                .tone(if enabled {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                })
+                .bordered(false)
+                .show(ui);
+        });
+        ui.add_space(10.0);
         ScrollArea::vertical()
-            .id_salt("native-settings-channels")
+            .id_salt(("native-settings-channel", channel))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let Some(obj) = cfg.as_object() {
-                    for (channel, value) in obj {
-                        let enabled = value["enabled"].as_bool().unwrap_or(false);
+                if let Some(obj) = value.as_object() {
+                    for (key, val) in obj {
+                        if key == "enabled" {
+                            continue;
+                        }
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(channel.as_str())
+                                RichText::new(key.as_str())
+                                    .size(12.0)
+                                    .color(theme.palette.label_tertiary),
+                            );
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new(val.to_string())
                                     .size(12.0)
                                     .color(theme.palette.label_secondary),
                             );
-                            Badge::new(if enabled { "已启用" } else { "未启用" })
-                                .tone(if enabled {
-                                    Tone::Success
-                                } else {
-                                    Tone::Neutral
-                                })
-                                .bordered(false)
-                                .show(ui);
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                     }
+                } else {
+                    ui.label(
+                        RichText::new("未配置")
+                            .size(12.0)
+                            .color(theme.palette.label_tertiary),
+                    );
                 }
             });
     }
@@ -5645,7 +5677,7 @@ impl NativeApp {
                                     .color(theme.palette.label_primary),
                             );
                             ui.label(
-                                RichText::new(config.provider.as_str())
+                                RichText::new(protocol_label(&config.default_protocol_dialect))
                                     .size(11.0)
                                     .color(theme.palette.label_quaternary),
                             );
@@ -5971,48 +6003,6 @@ impl NativeApp {
                 let _ = tx.send(message);
                 ctx.request_repaint();
             });
-        }
-    }
-
-    fn settings_agents(&self, ui: &mut egui::Ui, theme: &Theme) {
-        if self.agents.is_empty() {
-            EmptyState::new(Icon::Sparkles, t!("还没有 Agent"))
-                .description(t!("启动后端后刷新，或在 Web 中创建专家。"))
-                .show(ui);
-            return;
-        }
-        let primaries: Vec<&AgentDto> = self
-            .agents
-            .iter()
-            .filter(|agent| agent.mode != "subagent")
-            .collect();
-        let experts: Vec<&AgentDto> = self
-            .agents
-            .iter()
-            .filter(|agent| agent.mode == "subagent")
-            .collect();
-        if !primaries.is_empty() {
-            ui.label(
-                RichText::new("主 Agent")
-                    .size(12.0)
-                    .color(theme.palette.label_tertiary),
-            );
-            ui.add_space(6.0);
-            for agent in &primaries {
-                settings_agent_row(ui, theme, agent);
-            }
-            ui.add_space(10.0);
-        }
-        if !experts.is_empty() {
-            ui.label(
-                RichText::new("专家（子 Agent）")
-                    .size(12.0)
-                    .color(theme.palette.label_tertiary),
-            );
-            ui.add_space(6.0);
-            for agent in &experts {
-                settings_agent_row(ui, theme, agent);
-            }
         }
     }
 
@@ -8687,40 +8677,14 @@ fn right_tab_label(tab: usize) -> &'static str {
     }
 }
 
-fn settings_agent_row(ui: &mut egui::Ui, theme: &Theme, agent: &AgentDto) {
-    egui::Frame::new()
-        .fill(theme.palette.surface_inset)
-        .corner_radius(egui::CornerRadius::same(theme.radius.button))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if agent.name.is_empty() {
-                        agent.id.as_str()
-                    } else {
-                        agent.name.as_str()
-                    })
-                    .size(13.0)
-                    .color(theme.palette.label_primary),
-                );
-                Badge::new(agent.id.as_str()).bordered(false).show(ui);
-                if !agent.mode.is_empty() {
-                    Badge::new(agent.mode.as_str())
-                        .tone(Tone::Neutral)
-                        .bordered(false)
-                        .show(ui);
-                }
-            });
-            if !agent.description.is_empty() {
-                ui.label(
-                    RichText::new(agent.description.as_str())
-                        .size(11.0)
-                        .color(theme.palette.label_tertiary),
-                );
-            }
-        });
-    ui.add_space(6.0);
+fn protocol_label(dialect: &str) -> &'static str {
+    match dialect {
+        "anthropic" => "Anthropic Messages",
+        "openai" | "openai-chat" => "OpenAI Chat Completions",
+        "openai-responses" => "OpenAI Responses",
+        "gemini" => "Gemini GenerateContent",
+        _ => "OpenAI Chat Completions",
+    }
 }
 
 fn demo_llm_configs() -> Vec<LLMConfigDto> {
