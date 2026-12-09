@@ -237,6 +237,11 @@ pub struct NativeApp {
     prefs_loaded: bool,
     attach_thumbs: HashMap<String, egui::TextureHandle>,
     summon_experts: HashSet<String>,
+    tabs: Vec<String>,
+    effort: String,
+    plan_mode: bool,
+    show_experts: bool,
+    session_rename: Option<(String, String)>,
     skills: Remote<Vec<crate::modules::dto::Skill>>,
     memory_confirm: Option<String>,
     attachments: Vec<Attachment>,
@@ -397,6 +402,11 @@ impl NativeApp {
             prefs_loaded: false,
             attach_thumbs: HashMap::new(),
             summon_experts: HashSet::new(),
+            tabs: Vec::new(),
+            effort: "off".to_owned(),
+            plan_mode: false,
+            show_experts: false,
+            session_rename: None,
             skills: Remote::new(),
             memory_confirm: None,
             attachments: Vec::new(),
@@ -570,6 +580,7 @@ impl NativeApp {
         app.expanded_projects.insert("proj-novel".to_owned());
         app.expanded_projects.insert("__none__".to_owned());
         app.selected = Some("demo-1".to_owned());
+        app.tabs = vec!["demo-1".to_owned()];
         app.turns = vec![
             TurnDto {
                 id: "turn-child".to_owned(),
@@ -661,6 +672,10 @@ impl NativeApp {
         self.attachments.len()
     }
 
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     pub fn session_count(&self) -> usize {
         self.sessions.len()
     }
@@ -741,9 +756,13 @@ impl NativeApp {
             return;
         }
         self.selected = Some(id.clone());
+        if !self.tabs.contains(&id) {
+            self.tabs.push(id.clone());
+        }
         if let Some(session) = self.sessions.iter().find(|session| session.id == id) {
             self.send_agent = session.agent_id.clone().unwrap_or_default();
             self.send_model = session.model_id.clone().unwrap_or_default();
+            self.plan_mode = session.plan_mode;
         }
         if let Some(project) = self
             .sessions
@@ -1325,7 +1344,11 @@ impl NativeApp {
         let text = format!("{}{}", self.summon_prefix(), text);
         self.summon_experts.clear();
         let agent_id = self.compose_agent.clone();
-        let model_id = self.compose_model.clone();
+        let model_id = if self.effort == "off" {
+            self.compose_model.clone()
+        } else {
+            format!("{}/{}", self.compose_model, self.effort)
+        };
         let project_id = self.compose_project.clone();
         let attachments = self.attachment_payloads();
         self.draft.clear();
@@ -1348,6 +1371,7 @@ impl NativeApp {
                     model_id: Some(model_id),
                     content: text,
                     status: "running".to_owned(),
+                    plan_mode: false,
                     created_at: Some("2026-12-08T12:30:00Z".to_owned()),
                     updated_at: Some("2026-12-08T12:30:00Z".to_owned()),
                 },
@@ -1392,7 +1416,7 @@ impl NativeApp {
         self.draft.clear();
         let attachments = self.attachment_payloads();
         let agent_id = self.send_agent.clone();
-        let model_id = self.send_model.clone();
+        let model_id = self.effective_model();
         if !self.network {
             self.attachments.clear();
             self.events.push(EventDto {
@@ -1836,6 +1860,25 @@ impl NativeApp {
         });
     }
 
+    fn effective_model(&self) -> String {
+        let base = self
+            .send_model
+            .rsplit_once('/')
+            .map(|(head, tail)| {
+                if matches!(tail, "off" | "low" | "medium" | "high" | "xhigh") {
+                    head.to_owned()
+                } else {
+                    self.send_model.clone()
+                }
+            })
+            .unwrap_or_else(|| self.send_model.clone());
+        if self.effort == "off" || base.is_empty() {
+            base
+        } else {
+            format!("{base}/{}", self.effort)
+        }
+    }
+
     fn summon_prefix(&self) -> String {
         if self.summon_experts.is_empty() {
             return String::new();
@@ -1981,6 +2024,59 @@ impl NativeApp {
     }
 
     fn show_sidebar_dialogs(&mut self, ctx: &Context) {
+        if let Some((_id, name)) = self.session_rename.as_mut() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            danmo_ui::widgets::Dialog::new("native-session-rename", "重命名会话")
+                .width(380.0)
+                .show(ctx, &mut open, |ui| {
+                    TextInput::new(name).label(t!("名称")).show(ui);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if Button::new(t!("取消")).show(ui).clicked() {
+                            cancel = true;
+                        }
+                        if Button::primary(t!("保存"))
+                            .enabled(!name.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
+                });
+            if cancel || !open {
+                self.session_rename = None;
+            } else if save {
+                let (id, name) = self.session_rename.take().unwrap();
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    session.title = name.clone();
+                }
+                if self.network {
+                    let api = self.api.clone();
+                    let tx = self.tx.clone();
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        let result = api.patch_session(&id, serde_json::json!({ "title": name }));
+                        let message = match result {
+                            Ok(()) => Loaded::Toast {
+                                success: true,
+                                message: "已重命名".to_owned(),
+                            },
+                            Err(error) => Loaded::Toast {
+                                success: false,
+                                message: error,
+                            },
+                        };
+                        let _ = tx.send(message);
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.toasts.success(&self.ctx, "已重命名（演示数据）");
+                }
+            }
+        }
         if self.attach_open {
             let mut open = self.attach_open;
             let mut add = false;
@@ -2418,6 +2514,7 @@ impl NativeApp {
                             let mut rename_request: Option<(String, String)> = None;
                             let mut delete_project_request: Option<(String, String)> = None;
                             let mut archive_request: Option<String> = None;
+                            let mut session_rename_request: Option<(String, String)> = None;
                             let mut delete_session_request: Option<(String, String)> = None;
                             for group in &groups {
                                 let expanded = self.expanded_projects.contains(&group.id);
@@ -2525,7 +2622,7 @@ impl NativeApp {
                                         for session in &group.sessions[..limit] {
                                             let selected = self.selected.as_deref()
                                                 == Some(session.id.as_str());
-                                            let time = short_time(session.updated_at.as_deref());
+                                            let time = relative_time(session.updated_at.as_deref());
                                             let (tone, label) =
                                                 session_state(session, &self.activity);
                                             let mut row =
@@ -2544,6 +2641,14 @@ impl NativeApp {
                                             let session_title =
                                                 Self::session_title(session).to_owned();
                                             response.context_menu(|ui| {
+                                                if menu_item(ui, "重命名会话", None, None, true)
+                                                    .clicked()
+                                                {
+                                                    session_rename_request = Some((
+                                                        session_id.clone(),
+                                                        session_title.clone(),
+                                                    ));
+                                                }
                                                 if menu_item(ui, "归档会话", None, None, true)
                                                     .clicked()
                                                 {
@@ -2617,6 +2722,9 @@ impl NativeApp {
                             if let Some((id, name)) = delete_project_request {
                                 self.delete_target = Some(DeleteTarget::Project { id, name });
                                 self.delete_open = true;
+                            }
+                            if let Some((id, title)) = session_rename_request {
+                                self.session_rename = Some((id, title));
                             }
                             if let Some(id) = archive_request {
                                 self.archive_session(id);
@@ -2996,6 +3104,103 @@ impl NativeApp {
             self.mutate_pending(action);
         }
 
+        if self.module == Module::Sessions {
+            egui::Panel::top("native-session-tabs")
+                .exact_size(44.0)
+                .frame(egui::Frame::new().fill(palette.bg_page))
+                .show(root, |ui| {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let tabs = self.tabs.clone();
+                        let mut close_tab: Option<String> = None;
+                        let mut activate: Option<String> = None;
+                        for id in &tabs {
+                            let title = self
+                                .sessions
+                                .iter()
+                                .find(|session| &session.id == id)
+                                .map(|session| Self::session_title(session).to_owned())
+                                .unwrap_or_else(|| id.clone());
+                            let active =
+                                self.selected.as_deref() == Some(id.as_str()) && !self.compose_open;
+                            egui::Frame::new()
+                                .fill(if active {
+                                    palette.surface_inset
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(10, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let dot = if active {
+                                            palette.accent
+                                        } else {
+                                            palette.label_quaternary
+                                        };
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::Vec2::splat(6.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(rect.center(), 3.0, dot);
+                                        let label = truncate(title.as_str(), 22);
+                                        if Button::new(label.as_str())
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            activate = Some(id.clone());
+                                        }
+                                        if IconButton::new(Icon::Close, "关闭标签")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            close_tab = Some(id.clone());
+                                        }
+                                    });
+                                });
+                        }
+                        if self.compose_open {
+                            egui::Frame::new()
+                                .fill(palette.surface_inset)
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(10, 5))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(t!("新会话"))
+                                            .size(12.0)
+                                            .color(palette.label_primary),
+                                    );
+                                });
+                        }
+                        if IconButton::new(Icon::Plus, "新建标签")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.new_session(None);
+                        }
+                        if let Some(id) = close_tab {
+                            self.tabs.retain(|tab| tab != &id);
+                            if self.selected.as_deref() == Some(id.as_str()) {
+                                if let Some(next) = self.tabs.last().cloned() {
+                                    self.selected = None;
+                                    self.select_session(next);
+                                } else {
+                                    self.selected = None;
+                                    self.new_session(None);
+                                }
+                            }
+                        }
+                        if let Some(id) = activate {
+                            self.select_session(id);
+                        }
+                    });
+                });
+        }
         let mut submitted = false;
         let mut queued = false;
         let mut drill_request: Option<String> = None;
@@ -3273,7 +3478,7 @@ impl NativeApp {
                             )
                         })
                         .collect();
-                    if !experts.is_empty() {
+                    if self.show_experts && !experts.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.add_space(18.0);
                             ui.label(
@@ -3359,30 +3564,198 @@ impl NativeApp {
                     ui.horizontal_top(|ui| {
                         ui.add_space(18.0);
                         ui.vertical(|ui| {
-                            ui.set_max_width((ui.available_width() - 18.0).min(860.0));
-                            let hint = if self.sending {
-                                "发送中…"
-                            } else if self.compose_open {
-                                "发送后创建会话并启动第一轮"
-                            } else if self.selected.is_some() {
-                                "通过现有 /turns 接口发送；引擎未改动"
-                            } else {
-                                "先选择一个会话或新建会话"
-                            };
+                            ui.set_max_width((ui.available_width() - 18.0).min(980.0));
+                            let mut slash_request = false;
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
-                                    .placeholder(t!("给 Danmo 发消息，⌘Enter 发送"))
-                                    .hint(hint)
+                                    .placeholder(if self.compose_open {
+                                        "输入会话目标，或键入 / 打开命令..."
+                                    } else {
+                                        "继续输入，或键入 / 打开命令..."
+                                    })
+                                    .rows(3)
                                     .enabled(
                                         !self.sending
                                             && (self.selected.is_some() || self.compose_open),
-                                    );
+                                    )
+                                    .toolbar_left(|ui| {
+                                        if IconButton::new(Icon::Plus, "添加附件")
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.attach_open = true;
+                                            self.attach_error = None;
+                                        }
+                                        if IconButton::new(Icon::Sparkles, "技能命令")
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            slash_request = true;
+                                        }
+                                        if IconButton::new(Icon::Grid, t!("专家"))
+                                            .selected(self.show_experts)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.show_experts = !self.show_experts;
+                                        }
+                                    })
+                                    .toolbar_right(|ui| {
+                                        let efforts = [
+                                            ("off".to_owned(), "off"),
+                                            ("low".to_owned(), "low"),
+                                            ("medium".to_owned(), "medium"),
+                                            ("high".to_owned(), "high"),
+                                        ];
+                                        Select::new("native-effort", &mut self.effort, &efforts)
+                                            .width(90.0)
+                                            .show(ui);
+                                        let models: Vec<(String, String)> = self
+                                            .models
+                                            .iter()
+                                            .map(|model| (model.id.clone(), model.id.clone()))
+                                            .collect();
+                                        if !models.is_empty() {
+                                            if self.send_model.is_empty() {
+                                                self.send_model = models[0].0.clone();
+                                            }
+                                            let options: Vec<(String, &str)> = models
+                                                .iter()
+                                                .map(|(id, _)| (id.clone(), id.as_str()))
+                                                .collect();
+                                            Select::new(
+                                                "native-send-model",
+                                                &mut self.send_model,
+                                                &options,
+                                            )
+                                            .width(220.0)
+                                            .show(ui);
+                                        }
+                                    })
+                                    .footer(|ui| {
+                                        ui.horizontal(|ui| {
+                                            let primaries: Vec<(String, String)> = self
+                                                .agents
+                                                .iter()
+                                                .filter(|agent| agent.mode != "subagent")
+                                                .map(|agent| {
+                                                    (
+                                                        agent.id.clone(),
+                                                        if agent.name.is_empty() {
+                                                            agent.id.clone()
+                                                        } else {
+                                                            agent.name.clone()
+                                                        },
+                                                    )
+                                                })
+                                                .collect();
+                                            if !primaries.is_empty() {
+                                                if self.send_agent.is_empty() {
+                                                    self.send_agent = primaries[0].0.clone();
+                                                }
+                                                let options: Vec<(String, &str)> = primaries
+                                                    .iter()
+                                                    .map(|(id, name)| (id.clone(), name.as_str()))
+                                                    .collect();
+                                                let mut agent = self.send_agent.clone();
+                                                if Select::new(
+                                                    "native-send-agent",
+                                                    &mut agent,
+                                                    &options,
+                                                )
+                                                .width(120.0)
+                                                .show(ui)
+                                                .changed()
+                                                {
+                                                    self.send_agent = agent.clone();
+                                                    if let Some(id) = self.selected.clone() {
+                                                        if self.network {
+                                                            let api = self.api.clone();
+                                                            let ctx = self.ctx.clone();
+                                                            std::thread::spawn(move || {
+                                                                let _ = api.patch_session(
+                                                            &id,
+                                                            serde_json::json!({ "agentId": agent }),
+                                                        );
+                                                                ctx.request_repaint();
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            let mut plan = self.plan_mode;
+                                            if Switch::new(&mut plan, t!("计划")).show(ui).changed()
+                                            {
+                                                self.plan_mode = plan;
+                                                if let Some(id) = self.selected.clone() {
+                                                    if self.network {
+                                                        let api = self.api.clone();
+                                                        let ctx = self.ctx.clone();
+                                                        std::thread::spawn(move || {
+                                                            let _ = api.patch_session(
+                                                        &id,
+                                                        serde_json::json!({ "planMode": plan }),
+                                                    );
+                                                            ctx.request_repaint();
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                            let branch = self
+                                                .git_branches
+                                                .value()
+                                                .map(|branches| branches.current.clone())
+                                                .filter(|branch| !branch.is_empty())
+                                                .or_else(|| {
+                                                    self.changes
+                                                        .as_ref()
+                                                        .map(|changes| changes.branch.clone())
+                                                })
+                                                .unwrap_or_default();
+                                            if !branch.is_empty() {
+                                                Badge::new(format!("⌥ {branch}"))
+                                                    .bordered(false)
+                                                    .show(ui);
+                                            }
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let prompt = self
+                                                        .events
+                                                        .iter()
+                                                        .rev()
+                                                        .find(|event| event.kind == "llm.usage")
+                                                        .map(|event| {
+                                                            event.payload["promptTokens"]
+                                                                .as_i64()
+                                                                .unwrap_or(0)
+                                                        })
+                                                        .unwrap_or(0);
+                                                    let pct = (prompt as f64 / 1_000_000.0 * 100.0)
+                                                        .round()
+                                                        as i64;
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{}/1.0M  {}%",
+                                                            crate::modules::format_compact(prompt),
+                                                            pct
+                                                        ))
+                                                        .size(11.0)
+                                                        .color(palette.label_quaternary),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
                             if !self.compose_open {
-                                composer = composer.queue_label("加入队列");
+                                composer = composer.queue_label(t!("加入队列"));
                             }
                             let result = composer.show(ui);
                             submitted = result.submitted;
                             queued = result.queued;
+                            if slash_request && !self.draft.starts_with('/') {
+                                self.draft = format!("/{}", self.draft);
+                            }
                         });
                         ui.add_space(18.0);
                     });
@@ -3614,33 +3987,51 @@ impl NativeApp {
         cancel
     }
 
-    fn compose_welcome(&self, ui: &mut egui::Ui, theme: &Theme) {
-        let project = self.compose_project_label();
-        let description = match project {
-            Some(project) => format!("第一条消息会在「{project}」下创建会话。"),
-            None => "第一条消息会创建会话，不归属任何项目。".to_owned(),
-        };
-        EmptyState::new(Icon::Sparkles, t!("开始一个新会话"))
-            .description(description.as_str())
-            .show(ui);
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(format!(
-                "Agent：{} · 模型：{}",
-                if self.compose_agent.is_empty() {
-                    "默认"
-                } else {
-                    self.compose_agent.as_str()
-                },
-                if self.compose_model.is_empty() {
-                    "默认"
-                } else {
-                    self.compose_model.as_str()
+    fn compose_welcome(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("开始新会话")
+                    .size(20.0)
+                    .strong()
+                    .color(theme.palette.label_primary),
+            );
+            ui.add_space(8.0);
+            let project = self.compose_project_label();
+            let description = match project {
+                Some(project) => {
+                    format!("选择项目与模型，描述目标，Agent 会在「{project}」执行并展示 Trace。")
                 }
-            ))
-            .size(12.0)
-            .color(theme.palette.label_tertiary),
-        );
+                None => "选择项目与模型，描述目标，Agent 会在工作区执行并展示 Trace。".to_owned(),
+            };
+            ui.label(
+                RichText::new(description)
+                    .size(13.0)
+                    .color(theme.palette.label_secondary),
+            );
+            ui.add_space(20.0);
+            let suggestions = [
+                "梳理当前项目结构并给出改进建议",
+                "查找并解释最近改动相关的核心代码",
+                "写一份简短的任务计划，再逐步实现",
+            ];
+            for suggestion in suggestions {
+                if Button::new(suggestion)
+                    .variant(ButtonVariant::Secondary)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.draft = suggestion.to_owned();
+                }
+                ui.add_space(8.0);
+            }
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("准备就绪 — 在下方 Composer 输入并发送。")
+                    .size(12.0)
+                    .color(theme.palette.label_tertiary),
+            );
+        });
     }
 
     fn ai_show_diff(&mut self, turn_id: String, path: String) {
@@ -4052,26 +4443,32 @@ impl NativeApp {
             (TAB_INSPECTOR, Icon::Sliders, "检查器", 0),
         ];
         let mut toggle_tab = None;
-        ui.horizontal_wrapped(|ui| {
-            for (index, icon, label, count) in toolbar {
-                let active = self.inspector_open && self.right_tab == index;
-                let text = if count > 0 {
-                    format!("{label} {count}")
-                } else {
-                    label.to_owned()
-                };
-                if Button::new(text.as_str())
-                    .icon(icon)
-                    .size(ControlSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .selected(active)
-                    .show(ui)
-                    .clicked()
-                {
-                    toggle_tab = Some(index);
-                }
-            }
-        });
+        egui::Frame::new()
+            .fill(theme.palette.surface_inset)
+            .corner_radius(egui::CornerRadius::same(theme.radius.pill))
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, icon, label, count) in toolbar {
+                        let active = self.inspector_open && self.right_tab == index;
+                        let text = if count > 0 {
+                            format!("{label} {count}")
+                        } else {
+                            label.to_owned()
+                        };
+                        if Button::new(text.as_str())
+                            .icon(icon)
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .selected(active)
+                            .show(ui)
+                            .clicked()
+                        {
+                            toggle_tab = Some(index);
+                        }
+                    }
+                });
+            });
         ui.add_space(14.0);
         if let Some(index) = toggle_tab {
             self.toggle_right_drawer(index);
@@ -7811,6 +8208,31 @@ fn split_hunks(patch: &str) -> Vec<String> {
         }
     }
     hunks
+}
+
+fn relative_time(timestamp: Option<&str>) -> String {
+    let Some(ts) = timestamp.and_then(crate::trajectory::parse_ms) else {
+        return String::new();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(ts);
+    let delta = (now - ts).max(0);
+    let minutes = delta / 60_000;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if days >= 30 {
+        format!("{}个月", days / 30)
+    } else if days >= 1 {
+        format!("{days}天")
+    } else if hours >= 1 {
+        format!("{hours}小时")
+    } else if minutes >= 1 {
+        format!("{minutes}分钟")
+    } else {
+        "刚刚".to_owned()
+    }
 }
 
 fn count_hunks(patch: &str) -> usize {

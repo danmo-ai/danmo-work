@@ -150,11 +150,7 @@ fn plan_panel_renders_plan_and_todos() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness
-        .query_all_by_label_contains("计划")
-        .next()
-        .expect("plan toolbar button")
-        .click();
+    harness.get_by_label("计划 4").click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("Native 迁移计划")
@@ -297,10 +293,7 @@ fn new_session_from_sidebar_creates_session() {
     harness.get_by_label("新会话").click();
     harness.run_steps(3);
     assert!(app.borrow().as_ref().unwrap().compose_open());
-    assert!(harness
-        .query_all_by_label("开始一个新会话")
-        .next()
-        .is_some());
+    assert!(harness.query_all_by_label("开始新会话").next().is_some());
 
     harness.get_by_role(egui::Role::MultilineTextInput).focus();
     harness.run_steps(1);
@@ -830,6 +823,8 @@ fn slash_picker_inserts_skill() {
 fn expert_chip_toggle_and_send() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("专家").click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("Reviewer").click();
     harness.run_steps(2);
     harness.get_by_role(egui::Role::MultilineTextInput).focus();
@@ -1027,4 +1022,62 @@ fn attachment_thumbnail_renders() {
         .query_all_by_role(egui::Role::Image)
         .next()
         .is_some());
+}
+
+#[test]
+fn session_tabs_open_and_close() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("PDF 文本层回归").click();
+    harness.run_steps(3);
+    assert_eq!(app.borrow().as_ref().unwrap().tab_count(), 2);
+
+    harness
+        .get_all_by_label("关闭标签")
+        .last()
+        .expect("close tab")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert_eq!(app.borrow().as_ref().unwrap().tab_count(), 1);
+}
+
+#[test]
+fn session_rename_dialog() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("浏览器回归").click_secondary();
+    harness.run_steps(2);
+    harness.get_by_label("重命名会话").click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text(" renamed");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("renamed")
+        .next()
+        .is_some());
+    let _ = app;
+}
+
+#[test]
+fn compose_suggestion_fills_draft() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("新会话").click();
+    harness.run_steps(3);
+    harness
+        .get_by_label("梳理当前项目结构并给出改进建议")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert_eq!(
+        app.borrow().as_ref().unwrap().draft(),
+        "梳理当前项目结构并给出改进建议"
+    );
 }

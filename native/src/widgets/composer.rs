@@ -7,6 +7,9 @@ use egui::{
 use danmo_ui::core::{Icon, TextRole};
 use danmo_ui::widgets::{rich_text, Button, ControlSize, IconButton, ThemeExt};
 
+/// A one-shot composer slot (toolbar / footer content).
+pub type ComposerSlot<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+
 /// Outcome of one composer frame.
 pub struct ComposerResult {
     pub response: Response,
@@ -25,6 +28,9 @@ pub struct Composer<'a> {
     hint: Option<&'a str>,
     enabled: bool,
     rows: usize,
+    toolbar_left: Option<ComposerSlot<'a>>,
+    toolbar_right: Option<ComposerSlot<'a>>,
+    footer: Option<ComposerSlot<'a>>,
 }
 
 impl<'a> Composer<'a> {
@@ -38,6 +44,9 @@ impl<'a> Composer<'a> {
             hint: None,
             enabled: true,
             rows: 2,
+            toolbar_left: None,
+            toolbar_right: None,
+            footer: None,
         }
     }
 
@@ -72,6 +81,24 @@ impl<'a> Composer<'a> {
         self
     }
 
+    /// Extra controls at the left of the action row (attach / skills / experts).
+    pub fn toolbar_left(mut self, content: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.toolbar_left = Some(Box::new(content));
+        self
+    }
+
+    /// Extra controls at the right of the action row, before send (model / effort).
+    pub fn toolbar_right(mut self, content: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.toolbar_right = Some(Box::new(content));
+        self
+    }
+
+    /// A row rendered under the card (project / agent / plan / context).
+    pub fn footer(mut self, content: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.footer = Some(Box::new(content));
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> ComposerResult {
         let theme = ui.danmo_theme();
         let palette = theme.palette;
@@ -99,10 +126,14 @@ impl<'a> Composer<'a> {
             let changed = edit.changed();
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                IconButton::new(Icon::Plus, "添加附件")
-                    .size(ControlSize::Small)
-                    .enabled(self.enabled)
-                    .show(ui);
+                if let Some(content) = self.toolbar_left {
+                    content(ui);
+                } else {
+                    IconButton::new(Icon::Plus, "添加附件")
+                        .size(ControlSize::Small)
+                        .enabled(self.enabled)
+                        .show(ui);
+                }
                 if let Some(hint) = self.hint {
                     ui.label(rich_text(
                         &theme,
@@ -138,11 +169,18 @@ impl<'a> Composer<'a> {
                         palette.label_quaternary,
                         "⌘Enter",
                     ));
+                    if let Some(content) = self.toolbar_right {
+                        content(ui);
+                    }
                 });
             });
             (edit, changed)
         });
         let (edit, changed) = inner.inner;
+        if let Some(content) = self.footer {
+            ui.add_space(6.0);
+            content(ui);
+        }
         if edit.has_focus() {
             ui.painter().rect_stroke(
                 inner.response.rect,

@@ -27,6 +27,8 @@ pub struct SessionDto {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
@@ -943,6 +945,10 @@ impl Api {
 
     pub fn git_branches(&self, project_id: &str) -> Result<GitBranchesDto, String> {
         self.get(&format!("/projects/{project_id}/git-branches"))
+    }
+
+    pub fn patch_session(&self, session_id: &str, body: serde_json::Value) -> Result<(), String> {
+        self.patch_action(&format!("/sessions/{session_id}"), body)
     }
 
     pub fn patch_action(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
