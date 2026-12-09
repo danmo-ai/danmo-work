@@ -181,6 +181,7 @@ pub struct NativeApp {
     compose_busy: bool,
     send_agent: String,
     send_model: String,
+    drill_turn: Option<String>,
     traj_filter: String,
     traj_fold_tools: bool,
     traj_expanded: HashSet<i64>,
@@ -257,6 +258,10 @@ pub struct NativeApp {
 }
 
 enum UiAction {
+    Drill {
+        turn_id: String,
+    },
+    Undrill,
     Approval {
         id: String,
         approved: bool,
@@ -303,6 +308,7 @@ impl NativeApp {
             compose_busy: false,
             send_agent: String::new(),
             send_model: String::new(),
+            drill_turn: None,
             traj_filter: String::new(),
             traj_fold_tools: false,
             traj_expanded: HashSet::new(),
@@ -481,15 +487,30 @@ impl NativeApp {
         app.expanded_projects.insert("proj-novel".to_owned());
         app.expanded_projects.insert("__none__".to_owned());
         app.selected = Some("demo-1".to_owned());
-        app.turns = vec![TurnDto {
-            id: "turn-1".to_owned(),
-            session_id: "demo-1".to_owned(),
-            status: "completed".to_owned(),
-            agent_id: "lead".to_owned(),
-            goal: "梳理剩余工作".to_owned(),
-            nested: false,
-        }];
+        app.turns = vec![
+            TurnDto {
+                id: "turn-child".to_owned(),
+                session_id: "demo-1".to_owned(),
+                status: "running".to_owned(),
+                agent_id: "reviewer".to_owned(),
+                goal: "审查 native 布局改动".to_owned(),
+                nested: true,
+            },
+            TurnDto {
+                id: "turn-1".to_owned(),
+                session_id: "demo-1".to_owned(),
+                status: "completed".to_owned(),
+                agent_id: "lead".to_owned(),
+                goal: "梳理剩余工作".to_owned(),
+                nested: false,
+            },
+        ];
         app.events = demo_events();
+        for event in &mut app.events {
+            if event.turn_id.is_none() {
+                event.turn_id = Some("turn-1".to_owned());
+            }
+        }
         app.files = demo_files("");
         app.changes = Some(demo_changes());
         app.pending = vec![
@@ -967,6 +988,12 @@ impl NativeApp {
 
     fn perform_action(&mut self, action: UiAction) {
         match action {
+            UiAction::Drill { turn_id } => {
+                self.drill_turn = Some(turn_id);
+            }
+            UiAction::Undrill => {
+                self.drill_turn = None;
+            }
             UiAction::Approval {
                 id,
                 approved,
@@ -2593,11 +2620,58 @@ impl NativeApp {
 
         let mut submitted = false;
         let mut queued = false;
+        let mut drill_request: Option<String> = None;
         if self.module == Module::Sessions {
             egui::Panel::bottom("native-composer")
                 .frame(egui::Frame::new().fill(palette.bg_page))
                 .show(root, |ui| {
                     ui.add_space(8.0);
+                    let experts: Vec<(String, String, bool)> = self
+                        .events
+                        .iter()
+                        .filter(|event| event.kind == "delegate.started")
+                        .filter_map(|event| {
+                            let child = payload_str(event, "childTurnId");
+                            if child.is_empty() {
+                                return None;
+                            }
+                            let agent = payload_str(event, "agentId");
+                            let waiting = self.events.iter().any(|other| {
+                                other.turn_id.as_deref() == Some(child.as_str())
+                                    && ((other.kind == "permission.ask"
+                                        && !self
+                                            .decided_approvals
+                                            .contains(&payload_str(other, "approvalId")))
+                                        || (other.kind == "ask_user.pending"
+                                            && !self
+                                                .answered_asks
+                                                .contains(&payload_str(other, "askId"))))
+                            });
+                            Some((agent, child, waiting))
+                        })
+                        .collect();
+                    if !experts.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(18.0);
+                            for (agent, child, waiting) in &experts {
+                                let label = if *waiting {
+                                    format!("{agent} · 等待处理")
+                                } else {
+                                    format!("{agent} · 专家回合")
+                                };
+                                if Button::new(label.as_str())
+                                    .icon(Icon::ArrowRight)
+                                    .size(ControlSize::Small)
+                                    .variant(ButtonVariant::Ghost)
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    drill_request = Some(child.clone());
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
                     let mut remove_attachment = None;
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(18.0);
@@ -2706,6 +2780,9 @@ impl NativeApp {
                     });
                     ui.add_space(10.0);
                 });
+        }
+        if let Some(turn) = drill_request {
+            self.drill_turn = Some(turn);
         }
         if submitted {
             self.send();
@@ -3132,6 +3209,40 @@ impl NativeApp {
             }
         }
 
+        let mut child_links: HashMap<String, String> = HashMap::new();
+        let mut attention: HashSet<String> = HashSet::new();
+        for event in &self.events {
+            match event.kind.as_str() {
+                "delegate.started" => {
+                    let call = payload_str(event, "callId");
+                    let child = payload_str(event, "childTurnId");
+                    if !call.is_empty() && !child.is_empty() {
+                        child_links.insert(call, child);
+                    }
+                }
+                "permission.ask" => {
+                    let id = payload_str(event, "approvalId");
+                    if !id.is_empty() && !self.decided_approvals.contains(&id) {
+                        if let Some(turn) = &event.turn_id {
+                            attention.insert(turn.clone());
+                        }
+                    }
+                }
+                "ask_user.pending" => {
+                    let mut id = payload_str(event, "askId");
+                    if id.is_empty() {
+                        id = payload_str(event, "callId");
+                    }
+                    if !id.is_empty() && !self.answered_asks.contains(&id) {
+                        if let Some(turn) = &event.turn_id {
+                            attention.insert(turn.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let mut groups: Vec<(String, Vec<&EventDto>)> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
         for event in &self.events {
@@ -3150,11 +3261,358 @@ impl NativeApp {
             groups[index].1.push(event);
         }
 
+        if let Some(drill) = self.drill_turn.clone() {
+            ui.horizontal(|ui| {
+                Badge::new("专家回合").tone(Tone::Accent).show(ui);
+                ui.label(
+                    RichText::new(drill.as_str())
+                        .size(11.0)
+                        .color(theme.palette.label_quaternary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Button::new("返回全部回合")
+                        .icon(Icon::ChevronLeft)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(UiAction::Undrill);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            groups.retain(|(key, _)| key == &drill);
+            if groups.is_empty() {
+                EmptyState::new(Icon::Sparkles, "该专家回合还没有事件")
+                    .description("返回全部回合查看上下文。")
+                    .show(ui);
+                return;
+            }
+        }
+
         let last = groups.len().saturating_sub(1);
         for (index, (key, events)) in groups.iter().enumerate() {
-            self.render_turn_group(ui, theme, key, events, index == last, &latest_tool, actions);
+            self.render_turn_group(
+                ui,
+                theme,
+                key,
+                events,
+                index == last,
+                &latest_tool,
+                &child_links,
+                &attention,
+                actions,
+            );
             ui.add_space(16.0);
         }
+    }
+
+    /// Consecutive same-kind tool calls fold into one card, as the reference
+    /// session view does (`session-view/src/tools/files.rs`, `tools/codemode.rs`):
+    /// file tools share a per-path card, identical repeats get a ×N badge.
+    #[allow(clippy::too_many_arguments)]
+    fn render_tool_runs(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        process: &[&EventDto],
+        latest_tool: &HashMap<String, i64>,
+        child_links: &HashMap<String, String>,
+        attention: &HashSet<String>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let mut run: Vec<&EventDto> = Vec::new();
+        let mut run_kind = String::new();
+        let mut run_repeat = String::new();
+        for event in process {
+            if !event.kind.starts_with("tool.") || plan::is_plan_tool(event) {
+                self.flush_run(
+                    ui,
+                    theme,
+                    &mut run,
+                    &mut run_kind,
+                    &mut run_repeat,
+                    child_links,
+                    attention,
+                    actions,
+                );
+                self.render_event(ui, theme, event, child_links, attention, actions);
+                continue;
+            }
+            if latest_tool.get(&tool_key(event)) != Some(&event.seq) {
+                continue;
+            }
+            let name = tool_name(event);
+            let repeat_key = format!(
+                "{}|{}",
+                name,
+                event
+                    .payload
+                    .get("input")
+                    .map(|value| value.to_string())
+                    .unwrap_or_default()
+            );
+            if is_file_tool(&name) {
+                if run_kind != "files" {
+                    self.flush_run(
+                        ui,
+                        theme,
+                        &mut run,
+                        &mut run_kind,
+                        &mut run_repeat,
+                        child_links,
+                        attention,
+                        actions,
+                    );
+                    run_kind = "files".to_owned();
+                }
+                run.push(event);
+            } else if run_kind == "repeat" && run_repeat == repeat_key {
+                run.push(event);
+            } else if run_kind.is_empty() || run_kind == "single" {
+                if run_kind == "single" && run_repeat == repeat_key {
+                    run_kind = "repeat".to_owned();
+                    run.push(event);
+                } else {
+                    self.flush_run(
+                        ui,
+                        theme,
+                        &mut run,
+                        &mut run_kind,
+                        &mut run_repeat,
+                        child_links,
+                        attention,
+                        actions,
+                    );
+                    run_kind = "single".to_owned();
+                    run_repeat = repeat_key;
+                    run.push(event);
+                }
+            } else {
+                self.flush_run(
+                    ui,
+                    theme,
+                    &mut run,
+                    &mut run_kind,
+                    &mut run_repeat,
+                    child_links,
+                    attention,
+                    actions,
+                );
+                run_kind = "single".to_owned();
+                run_repeat = repeat_key;
+                run.push(event);
+            }
+        }
+        self.flush_run(
+            ui,
+            theme,
+            &mut run,
+            &mut run_kind,
+            &mut run_repeat,
+            child_links,
+            attention,
+            actions,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_run(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        run: &mut Vec<&EventDto>,
+        run_kind: &mut String,
+        run_repeat: &mut String,
+        child_links: &HashMap<String, String>,
+        attention: &HashSet<String>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        if run_kind == "files" {
+            self.render_file_run(ui, theme, run);
+        } else if run.len() > 1 && run_kind == "repeat" {
+            let last = run[run.len() - 1];
+            let summary = format!("{} ×{}", tool_summary(last), run.len());
+            self.render_tool_card(
+                ui,
+                theme,
+                last,
+                summary.as_str(),
+                child_links,
+                attention,
+                actions,
+            );
+        } else {
+            for event in run.iter() {
+                self.render_tool_card(ui, theme, event, "", child_links, attention, actions);
+            }
+        }
+        run.clear();
+        run_kind.clear();
+        run_repeat.clear();
+    }
+
+    fn render_file_run(&self, ui: &mut egui::Ui, theme: &Theme, run: &[&EventDto]) {
+        let mut paths: Vec<(String, String)> = Vec::new();
+        for event in run {
+            let path = tool_path(event);
+            let op = match tool_name(event).as_str() {
+                "write" => "create",
+                "delete_file" => "delete",
+                _ => "update",
+            };
+            if let Some(existing) = paths.iter_mut().find(|(p, _)| p == &path) {
+                existing.1 = op.to_owned();
+            } else {
+                paths.push((path, op.to_owned()));
+            }
+        }
+        let title = format!("文件变更 · {} 个文件", paths.len());
+        let id = format!("native-file-run-{}", run[0].seq);
+        Collapse::new(id.as_str(), title.as_str())
+            .open(false)
+            .show(ui, |ui| {
+                for (path, op) in &paths {
+                    ui.horizontal(|ui| {
+                        Badge::new(op.as_str())
+                            .tone(match op.as_str() {
+                                "create" => Tone::Success,
+                                "delete" => Tone::Danger,
+                                _ => Tone::Warning,
+                            })
+                            .bordered(false)
+                            .show(ui);
+                        ui.label(
+                            RichText::new(path.as_str())
+                                .size(12.0)
+                                .color(theme.palette.label_secondary),
+                        );
+                    });
+                }
+                ui.add_space(6.0);
+                for event in run {
+                    let output = payload_str(event, "output");
+                    let detail = if output.is_empty() {
+                        event
+                            .payload
+                            .get("input")
+                            .map(|value| serde_json::to_string_pretty(value).unwrap_or_default())
+                            .unwrap_or_default()
+                    } else {
+                        output
+                    };
+                    if detail.trim().is_empty() {
+                        continue;
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(truncate(detail.as_str(), 600))
+                                .font(theme.font_id(TextRole::MonoSmall))
+                                .color(theme.palette.label_tertiary),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                }
+            });
+        ui.add_space(8.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_tool_card(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        event: &EventDto,
+        summary_override: &str,
+        child_links: &HashMap<String, String>,
+        attention: &HashSet<String>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let name = tool_name(event);
+        let status = tool_status(event);
+        let summary = if summary_override.is_empty() {
+            tool_summary(event)
+        } else {
+            summary_override.to_owned()
+        };
+        let id = format!("native-tool-{}", event.seq);
+        let output = payload_str(event, "output");
+        let detail = if !output.is_empty() {
+            output
+        } else if let Some(input) = event.payload.get("input") {
+            serde_json::to_string_pretty(input).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let preview = detail
+            .lines()
+            .next()
+            .map(|line| truncate(line, 90))
+            .unwrap_or_default();
+        let child = payload_str(event, "callId");
+        let child_turn = child_links.get(&child).cloned();
+        let awaiting = child_turn
+            .as_deref()
+            .is_some_and(|turn| attention.contains(turn));
+        let mut card = ToolCard::new(&id, name.as_str())
+            .status(status)
+            .summary(summary.as_str())
+            .preview(preview.as_str());
+        if name == "delegate_agent" {
+            card = card.awaiting(awaiting).awaiting_label("等待处理");
+            if child_turn.is_some() {
+                card = card.link("查看专家工作").default_open(true);
+            }
+        }
+        let result = card.show(ui, |ui| {
+            if name == "delegate_agent" {
+                let agent = payload_str(event, "agentId");
+                let goal = payload_str(event, "goal");
+                ui.horizontal_wrapped(|ui| {
+                    if !agent.is_empty() {
+                        Badge::new(agent.as_str()).tone(Tone::Accent).show(ui);
+                    }
+                    if !goal.is_empty() {
+                        ui.label(
+                            RichText::new(truncate(goal.as_str(), 80))
+                                .size(11.0)
+                                .color(theme.palette.label_tertiary),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                if let Some(turn) = child_turn.clone() {
+                    if Button::new("查看专家工作")
+                        .icon(Icon::ArrowRight)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(UiAction::Drill { turn_id: turn });
+                    }
+                    ui.add_space(4.0);
+                }
+            }
+            if !detail.is_empty() {
+                ui.label(
+                    RichText::new(detail.as_str())
+                        .font(theme.font_id(TextRole::MonoSmall))
+                        .size(11.0)
+                        .color(theme.palette.label_secondary),
+                );
+            }
+        });
+        if result.link_clicked {
+            if let Some(turn) = child_turn {
+                actions.push(UiAction::Drill { turn_id: turn });
+            }
+        }
+        ui.add_space(8.0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3166,6 +3624,8 @@ impl NativeApp {
         events: &[&EventDto],
         is_last: bool,
         latest_tool: &HashMap<String, i64>,
+        child_links: &HashMap<String, String>,
+        attention: &HashSet<String>,
         actions: &mut Vec<UiAction>,
     ) {
         let process: Vec<_> = events
@@ -3214,26 +3674,24 @@ impl NativeApp {
                     event.kind == "tool.running"
                         && latest_tool.get(&tool_key(event)) == Some(&event.seq)
                 });
-                let open = is_last && (has_pending_action || running);
+                let open = has_pending_action || running || is_last;
                 let id = format!("native-turn-process-{key}");
                 Collapse::new(id.as_str(), title.as_str())
                     .open(open)
                     .show(ui, |ui| {
-                        for event in &process {
-                            if event.kind.starts_with("tool.") && plan::is_plan_tool(event) {
-                                continue;
-                            }
-                            if event.kind.starts_with("tool.")
-                                && latest_tool.get(&tool_key(event)) != Some(&event.seq)
-                            {
-                                continue;
-                            }
-                            self.render_event(ui, theme, event, actions);
-                        }
+                        self.render_tool_runs(
+                            ui,
+                            theme,
+                            &process,
+                            latest_tool,
+                            child_links,
+                            attention,
+                            actions,
+                        );
                     });
                 ui.add_space(10.0);
             } else {
-                self.render_event(ui, theme, event, actions);
+                self.render_event(ui, theme, event, child_links, attention, actions);
             }
         }
     }
@@ -3243,6 +3701,8 @@ impl NativeApp {
         ui: &mut egui::Ui,
         theme: &Theme,
         event: &EventDto,
+        _child_links: &HashMap<String, String>,
+        _attention: &HashSet<String>,
         actions: &mut Vec<UiAction>,
     ) {
         let kind = event.kind.as_str();
@@ -5021,6 +5481,125 @@ fn demo_events() -> Vec<EventDto> {
             ..Default::default()
         },
         EventDto {
+            seq: 9,
+            kind: "tool.completed".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-3",
+                "name": "edit_file",
+                "status": "completed",
+                "input": { "path": "native/src/app.rs" },
+                "output": "+12 -3"
+            }),
+            created_at: Some("2026-12-08T12:05:10Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 10,
+            kind: "tool.completed".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-4",
+                "name": "edit_file",
+                "status": "completed",
+                "input": { "path": "native/src/app.rs" },
+                "output": "+4 -1"
+            }),
+            created_at: Some("2026-12-08T12:05:20Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 11,
+            kind: "tool.completed".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-5",
+                "name": "write_file",
+                "status": "completed",
+                "input": { "path": "native/src/plan.rs" },
+                "output": "created"
+            }),
+            created_at: Some("2026-12-08T12:05:30Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 12,
+            kind: "tool.completed".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-6",
+                "name": "delegate_agent",
+                "status": "completed",
+                "agentId": "reviewer",
+                "goal": "审查 native 布局改动",
+                "output": "LGTM"
+            }),
+            created_at: Some("2026-12-08T12:05:40Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 13,
+            kind: "delegate.started".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-6",
+                "childTurnId": "turn-child",
+                "agentId": "reviewer",
+                "goal": "审查 native 布局改动"
+            }),
+            created_at: Some("2026-12-08T12:05:41Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 14,
+            kind: "agent.message".to_owned(),
+            turn_id: Some("turn-child".to_owned()),
+            payload: serde_json::json!({ "text": "专家：布局与原版一致，建议补看板视图。" }),
+            created_at: Some("2026-12-08T12:05:50Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 15,
+            kind: "permission.ask".to_owned(),
+            turn_id: Some("turn-child".to_owned()),
+            payload: serde_json::json!({
+                "approvalId": "demo-approval-2",
+                "tool": "shell",
+                "description": "专家请求运行 cargo clippy",
+                "scopeOptions": ["once"]
+            }),
+            created_at: Some("2026-12-08T12:05:55Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 16,
+            kind: "tool.completed".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-7",
+                "name": "exec_shell",
+                "status": "completed",
+                "input": { "command": "cargo fmt --check" },
+                "output": "ok"
+            }),
+            created_at: Some("2026-12-08T12:06:00Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 17,
+            kind: "tool.completed".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-8",
+                "name": "exec_shell",
+                "status": "completed",
+                "input": { "command": "cargo fmt --check" },
+                "output": "ok"
+            }),
+            created_at: Some("2026-12-08T12:06:10Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
             seq: 8,
             kind: "tool.completed".to_owned(),
             payload: serde_json::json!({
@@ -5445,6 +6024,32 @@ fn plan_prefill(plan: &PlanDoc) -> String {
         }
     }
     text
+}
+
+/// File-mutating tools fold into one per-path card, as the reference session
+/// view's `CurrentFileToolGroup` does (`session-view/src/tools/files.rs`).
+fn is_file_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "edit" | "edit_file" | "multiedit" | "write" | "write_file" | "patch" | "apply_patch"
+    )
+}
+
+fn tool_path(event: &EventDto) -> String {
+    for key in ["path", "filePath", "file"] {
+        if let Some(value) = event.payload.get("input").and_then(|input| input.get(key)) {
+            if let Some(text) = value.as_str() {
+                if !text.is_empty() {
+                    return text.to_owned();
+                }
+            }
+        }
+        let value = payload_str(event, key);
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    tool_summary(event)
 }
 
 fn is_process_kind(kind: &str) -> bool {

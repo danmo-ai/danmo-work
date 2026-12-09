@@ -26,12 +26,16 @@ fn demo_renders_session_and_events() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    for label in ["新会话", "重构方案讨论", "read_file", "发送"] {
+    for label in ["新会话", "重构方案讨论", "发送"] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "missing label: {label}"
         );
     }
+    assert!(harness
+        .query_all_by_label_contains("read_file")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -86,7 +90,11 @@ fn approval_and_ask_actions_work() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("允许一次").click();
+    harness
+        .get_all_by_label("允许一次")
+        .next()
+        .expect("approval button")
+        .click();
     harness.run_steps(3);
     assert!(app
         .borrow()
@@ -549,4 +557,39 @@ fn inspector_shows_usage_and_file_changes() {
         .query_all_by_label_contains("native/src/app.rs")
         .next()
         .is_some());
+}
+
+#[test]
+fn file_tools_aggregate_into_one_card() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(5);
+    assert!(harness
+        .query_all_by_label_contains("文件变更 · 2 个文件")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label_contains("×2").next().is_some());
+}
+
+#[test]
+fn expert_card_drills_into_child_turn() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(5);
+    assert!(harness
+        .query_all_by_label_contains("等待处理")
+        .next()
+        .is_some());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "reviewer · 等待处理")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("专家回合").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("专家：布局与原版一致")
+        .next()
+        .is_some());
+
+    harness.get_by_label("返回全部回合").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("专家回合").next().is_none());
 }

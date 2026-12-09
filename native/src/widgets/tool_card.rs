@@ -214,7 +214,15 @@ impl<'a> ToolCard<'a> {
                 egui::Pos2::new(header_right, row_rect.bottom()),
             );
             let header = ui.interact(header_rect, id.with("header"), Sense::click());
-            header.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, self.name));
+            let header_label = match self.summary {
+                Some(summary) if !summary.is_empty() => {
+                    format!("{} {} {}", self.name, summary, status_text)
+                }
+                _ => format!("{} {}", self.name, status_text),
+            };
+            header.widget_info(|| {
+                WidgetInfo::selected(egui::Role::Button, true, open, header_label.clone())
+            });
 
             if header.hovered() {
                 painter.rect_filled(
