@@ -447,7 +447,7 @@ pub fn market_pane(
         ui.add_space(40.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("市场暂无该类型条目")
+                RichText::new(crate::i18n::tr("市场暂无该类型条目"))
                     .size(13.0)
                     .color(theme.palette.label_tertiary),
             );
@@ -484,11 +484,11 @@ pub fn market_pane(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if item.installed {
-                                        Badge::new("已安装")
+                                        Badge::new(crate::i18n::tr("已安装"))
                                             .tone(Tone::Success)
                                             .bordered(false)
                                             .show(ui);
-                                    } else if Button::new("安装")
+                                    } else if Button::new(crate::i18n::tr("安装"))
                                         .size(ControlSize::Small)
                                         .show(ui)
                                         .clicked()

@@ -45,7 +45,7 @@ impl UsageModule {
         ctx.load(&mut self.agents, |api| api.get_json("/usage/agents"));
 
         let tabs = [
-            TabItem::new("概览"),
+            TabItem::new(crate::i18n::tr("概览")),
             TabItem::new("模型"),
             TabItem::new("Agents"),
         ];

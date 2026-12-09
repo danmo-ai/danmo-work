@@ -46,7 +46,7 @@ impl AutomationsModule {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("自动化")
+                        RichText::new(crate::i18n::tr("自动化"))
                             .size(14.0)
                             .strong()
                             .color(ctx.theme.palette.label_primary),
@@ -154,7 +154,7 @@ impl AutomationsModule {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    RichText::new("选择或新建自动化")
+                    RichText::new(crate::i18n::tr("选择或新建自动化"))
                         .size(13.0)
                         .color(theme.palette.label_tertiary),
                 );
@@ -185,12 +185,12 @@ impl AutomationsModule {
                     .auto_shrink([false, false])
                     .max_height(ui.available_height() - 60.0)
                     .show(ui, |ui| {
-                        field_label(ui, theme, "名称");
+                        field_label(ui, theme, crate::i18n::tr("名称"));
                         TextInput::new(&mut form.name)
                             .accessible_name("名称")
                             .show(ui);
                         ui.add_space(10.0);
-                        field_label(ui, theme, "描述");
+                        field_label(ui, theme, crate::i18n::tr("描述"));
                         TextInput::new(&mut form.description)
                             .accessible_name("描述")
                             .multiline(2)
@@ -246,10 +246,10 @@ impl AutomationsModule {
                         }
                     });
                 bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                    if Button::primary("保存").show(ui).clicked() {
+                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
                         save = true;
                     }
-                    if Button::danger("删除").show(ui).clicked() {
+                    if Button::danger(crate::i18n::tr("删除")).show(ui).clicked() {
                         delete = true;
                     }
                     if Button::new("立即运行").show(ui).clicked() {

@@ -57,7 +57,7 @@ impl AgentsModule {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("专家团")
+                        RichText::new(crate::i18n::tr("专家团"))
                             .size(14.0)
                             .strong()
                             .color(ctx.theme.palette.label_primary),
@@ -150,7 +150,7 @@ impl AgentsModule {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    RichText::new("选择专家")
+                    RichText::new(crate::i18n::tr("选择专家"))
                         .size(13.0)
                         .color(theme.palette.label_tertiary),
                 );
@@ -179,11 +179,11 @@ impl AgentsModule {
                 Badge::new(form.id.as_str()).bordered(false).show(ui);
                 ui.add_space(10.0);
                 let tabs = [
-                    TabItem::new("概览"),
-                    TabItem::new("提示词"),
-                    TabItem::new("技能"),
-                    TabItem::new("工具"),
-                    TabItem::new("知识库"),
+                    TabItem::new(crate::i18n::tr("概览")),
+                    TabItem::new(crate::i18n::tr("提示词")),
+                    TabItem::new(crate::i18n::tr("技能")),
+                    TabItem::new(crate::i18n::tr("工具")),
+                    TabItem::new(crate::i18n::tr("知识库")),
                 ];
                 PillTabs::new("native-agent-tabs", &mut self.tab, &tabs).show(ui);
                 ui.add_space(12.0);
@@ -194,7 +194,7 @@ impl AgentsModule {
                     .show(ui, |ui| match self.tab {
                         0 => self.overview(ui, ctx, &mut form),
                         1 => {
-                            field_label(ui, theme, "系统提示词");
+                            field_label(ui, theme, crate::i18n::tr("系统提示词"));
                             TextInput::new(&mut form.system_prompt)
                                 .accessible_name("系统提示词")
                                 .multiline(18)
@@ -235,13 +235,13 @@ impl AgentsModule {
                         }
                     });
                 bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                    if Button::primary("保存").show(ui).clicked() {
+                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
                         save = true;
                     }
-                    if Button::new("重置").show(ui).clicked() {
+                    if Button::new(crate::i18n::tr("重置")).show(ui).clicked() {
                         reset = true;
                     }
-                    if Button::danger("删除").show(ui).clicked() {
+                    if Button::danger(crate::i18n::tr("删除")).show(ui).clicked() {
                         delete = true;
                     }
                     if self.busy {
@@ -271,7 +271,7 @@ impl AgentsModule {
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                field_label(ui, theme, "能力摘要");
+                field_label(ui, theme, crate::i18n::tr("能力摘要"));
                 ui.horizontal_wrapped(|ui| {
                     Badge::new(format!("{} 技能", form.skill_ids.len())).show(ui);
                     Badge::new(format!("{} 工具", form.tools.len())).show(ui);
@@ -288,18 +288,18 @@ impl AgentsModule {
             });
         ui.add_space(12.0);
         ui.columns(2, |cols| {
-            field_label(&mut cols[0], theme, "专家 ID");
+            field_label(&mut cols[0], theme, crate::i18n::tr("专家 ID"));
             TextInput::new(&mut form.id)
                 .accessible_name("专家 ID")
                 .show(&mut cols[0]);
-            field_label(&mut cols[1], theme, "显示名称");
+            field_label(&mut cols[1], theme, crate::i18n::tr("显示名称"));
             TextInput::new(&mut form.name)
                 .accessible_name("显示名称")
                 .show(&mut cols[1]);
         });
         ui.add_space(10.0);
         ui.columns(2, |cols| {
-            field_label(&mut cols[0], theme, "模式");
+            field_label(&mut cols[0], theme, crate::i18n::tr("模式"));
             let modes = [
                 ("primary".to_owned(), "主专家"),
                 ("subagent".to_owned(), "专家"),
@@ -307,7 +307,7 @@ impl AgentsModule {
             Select::new("native-agent-mode", &mut form.mode, &modes)
                 .width(240.0)
                 .show(&mut cols[0]);
-            field_label(&mut cols[1], theme, "最大步数");
+            field_label(&mut cols[1], theme, crate::i18n::tr("最大步数"));
             let mut steps = form.steps as f32;
             cols[1].horizontal(|ui| {
                 if Slider::new(&mut steps)
@@ -332,12 +332,12 @@ impl AgentsModule {
             );
         });
         ui.add_space(10.0);
-        field_label(ui, theme, "人设");
+        field_label(ui, theme, crate::i18n::tr("人设"));
         TextInput::new(&mut form.persona)
             .accessible_name("人设")
             .show(ui);
         ui.add_space(10.0);
-        field_label(ui, theme, "描述");
+        field_label(ui, theme, crate::i18n::tr("描述"));
         TextInput::new(&mut form.description)
             .accessible_name("描述")
             .multiline(4)
@@ -345,7 +345,7 @@ impl AgentsModule {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("启用专家协作")
+                RichText::new(crate::i18n::tr("启用专家协作"))
                     .size(12.0)
                     .strong()
                     .color(theme.palette.label_primary),
@@ -364,7 +364,7 @@ impl AgentsModule {
         });
         if form.can_delegate && form.mode != "subagent" {
             ui.add_space(12.0);
-            field_label(ui, theme, "可协作专家");
+            field_label(ui, theme, crate::i18n::tr("可协作专家"));
             let experts: Vec<AgentDto> = self
                 .agents
                 .value()
@@ -375,7 +375,7 @@ impl AgentsModule {
                 .collect();
             if experts.is_empty() {
                 ui.label(
-                    RichText::new("暂无可协作专家")
+                    RichText::new(crate::i18n::tr("暂无可协作专家"))
                         .size(12.0)
                         .color(theme.palette.label_quaternary),
                 );
@@ -412,7 +412,7 @@ impl AgentsModule {
 
     fn tools_tab(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, form: &mut AgentDto) {
         let theme = ctx.theme;
-        field_label(ui, theme, "内置工具");
+        field_label(ui, theme, crate::i18n::tr("内置工具"));
         ui.label(
             RichText::new("为该专家绑定内置工具并设定风险级别。")
                 .size(11.0)
@@ -435,14 +435,17 @@ impl AgentsModule {
             Select::new("native-tool-risk", &mut self.pending_risk, &risks)
                 .width(110.0)
                 .show(ui);
-            if Button::primary("添加工具").show(ui).clicked() {
+            if Button::primary(crate::i18n::tr("添加工具"))
+                .show(ui)
+                .clicked()
+            {
                 add_tool = true;
             }
         });
         ui.add_space(8.0);
         if form.tools.is_empty() {
             ui.label(
-                RichText::new("暂无工具")
+                RichText::new(crate::i18n::tr("暂无工具"))
                     .size(12.0)
                     .color(theme.palette.label_quaternary),
             );
@@ -457,7 +460,7 @@ impl AgentsModule {
                             .color(theme.palette.label_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Button::danger("删除")
+                        if Button::danger(crate::i18n::tr("删除"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -492,7 +495,7 @@ impl AgentsModule {
         ui.add_space(14.0);
         ui.separator();
         ui.add_space(10.0);
-        field_label(ui, theme, "连接器（MCP）");
+        field_label(ui, theme, crate::i18n::tr("连接器（MCP）"));
         ui.label(
             RichText::new("子专家可使用的 MCP 服务；主专家默认挂载全部 ambient 服务。")
                 .size(11.0)
@@ -506,14 +509,17 @@ impl AgentsModule {
                 .hint("blender")
                 .width(200.0)
                 .show(ui);
-            if Button::primary("添加连接器").show(ui).clicked() {
+            if Button::primary(crate::i18n::tr("添加连接器"))
+                .show(ui)
+                .clicked()
+            {
                 add_mcp = true;
             }
         });
         ui.add_space(8.0);
         if form.mcp_servers.is_empty() {
             ui.label(
-                RichText::new("暂无连接器")
+                RichText::new(crate::i18n::tr("暂无连接器"))
                     .size(12.0)
                     .color(theme.palette.label_quaternary),
             );
@@ -528,7 +534,7 @@ impl AgentsModule {
                             .color(theme.palette.label_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Button::danger("删除")
+                        if Button::danger(crate::i18n::tr("删除"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()

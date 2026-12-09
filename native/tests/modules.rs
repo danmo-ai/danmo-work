@@ -392,6 +392,17 @@ fn knowledge_search_and_doc_toc() {
 }
 
 #[test]
+fn locale_translates_module_chrome() {
+    let (mut harness, _app) = open(Module::Workers);
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::En);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("Experts").next().is_some());
+    assert!(harness.query_all_by_label("Overview").next().is_some());
+    assert!(harness.query_all_by_label("Save").next().is_some());
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
+}
+
+#[test]
 fn locale_translates_empty_states() {
     let (mut harness, _app) = open(Module::Automations);
     danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::En);

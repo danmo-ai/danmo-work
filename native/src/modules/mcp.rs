@@ -38,7 +38,7 @@ impl McpModule {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("连接器")
+                        RichText::new(crate::i18n::tr("连接器"))
                             .size(14.0)
                             .strong()
                             .color(ctx.theme.palette.label_primary),
@@ -164,7 +164,7 @@ impl McpModule {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    RichText::new("选择连接器")
+                    RichText::new(crate::i18n::tr("选择连接器"))
                         .size(13.0)
                         .color(theme.palette.label_tertiary),
                 );
@@ -207,7 +207,7 @@ impl McpModule {
                     .max_height(ui.available_height() - 60.0)
                     .show(ui, |ui| {
                         ui.columns(2, |cols| {
-                            field_label(&mut cols[0], theme, "名称");
+                            field_label(&mut cols[0], theme, crate::i18n::tr("名称"));
                             TextInput::new(&mut form.name)
                                 .accessible_name("名称")
                                 .show(&mut cols[0]);
@@ -222,7 +222,7 @@ impl McpModule {
                                 .show(&mut cols[1]);
                         });
                         ui.add_space(10.0);
-                        field_label(ui, theme, "描述");
+                        field_label(ui, theme, crate::i18n::tr("描述"));
                         TextInput::new(&mut form.description)
                             .accessible_name("描述")
                             .multiline(3)
@@ -306,10 +306,10 @@ impl McpModule {
                         });
                     });
                 bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                    if Button::primary("保存").show(ui).clicked() {
+                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
                         save = true;
                     }
-                    if Button::danger("删除").show(ui).clicked() {
+                    if Button::danger(crate::i18n::tr("删除")).show(ui).clicked() {
                         delete = true;
                     }
                     if Button::new(if form.enabled { "禁用" } else { "启用" })

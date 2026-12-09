@@ -32,7 +32,7 @@ impl PluginsModule {
             "native-plugins-split",
             |ui| {
                 ui.label(
-                    RichText::new("插件")
+                    RichText::new(crate::i18n::tr("插件"))
                         .size(14.0)
                         .strong()
                         .color(ctx.theme.palette.label_primary),
@@ -109,7 +109,7 @@ impl PluginsModule {
                     ui.add_space(80.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("选择插件")
+                            RichText::new(crate::i18n::tr("选择插件"))
                                 .size(13.0)
                                 .color(theme.palette.label_tertiary),
                         );
@@ -150,7 +150,7 @@ impl PluginsModule {
                                     }
                                 });
                                 ui.add_space(8.0);
-                                field_label(ui, theme, "组件");
+                                field_label(ui, theme, crate::i18n::tr("组件"));
                                 ui.label(
                                     RichText::new(format!(
                                         "Skills: {}",

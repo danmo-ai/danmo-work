@@ -49,7 +49,7 @@ impl SkillsModule {
             "native-skills-split",
             |ui| {
                 ui.label(
-                    RichText::new("技能库")
+                    RichText::new(crate::i18n::tr("技能库"))
                         .size(14.0)
                         .strong()
                         .color(ctx.theme.palette.label_primary),
@@ -62,7 +62,7 @@ impl SkillsModule {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("技能")
+                        RichText::new(crate::i18n::tr("技能"))
                             .size(11.0)
                             .color(ctx.theme.palette.label_tertiary),
                     );
@@ -168,7 +168,7 @@ impl SkillsModule {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    RichText::new("选择技能")
+                    RichText::new(crate::i18n::tr("选择技能"))
                         .size(13.0)
                         .color(theme.palette.label_tertiary),
                 );
@@ -207,13 +207,13 @@ impl SkillsModule {
                             TextInput::new(&mut form.id)
                                 .accessible_name("ID")
                                 .show(&mut cols[0]);
-                            field_label(&mut cols[1], theme, "名称");
+                            field_label(&mut cols[1], theme, crate::i18n::tr("名称"));
                             TextInput::new(&mut form.name)
                                 .accessible_name("名称")
                                 .show(&mut cols[1]);
                         });
                         ui.add_space(10.0);
-                        field_label(ui, theme, "描述");
+                        field_label(ui, theme, crate::i18n::tr("描述"));
                         TextInput::new(&mut form.description)
                             .accessible_name("描述")
                             .multiline(3)
@@ -226,10 +226,10 @@ impl SkillsModule {
                             .show(ui);
                     });
                 bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                    if Button::primary("保存").show(ui).clicked() {
+                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
                         save = true;
                     }
-                    if Button::danger("删除").show(ui).clicked() {
+                    if Button::danger(crate::i18n::tr("删除")).show(ui).clicked() {
                         delete = true;
                     }
                 });

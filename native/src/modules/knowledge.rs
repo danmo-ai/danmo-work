@@ -76,7 +76,7 @@ impl KnowledgeModule {
             "native-knowledge-split",
             |ui| {
                 ui.label(
-                    RichText::new("知识库")
+                    RichText::new(crate::i18n::tr("知识库"))
                         .size(14.0)
                         .strong()
                         .color(ctx.theme.palette.label_primary),
@@ -103,7 +103,7 @@ impl KnowledgeModule {
                     {
                         new_base = true;
                     }
-                    MenuButton::new("知识库设置")
+                    MenuButton::new(crate::i18n::tr("知识库设置"))
                         .icon(Icon::MoreHorizontal)
                         .icon_only(true)
                         .show(ui, |ui| {
@@ -118,7 +118,7 @@ impl KnowledgeModule {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("文档")
+                        RichText::new(crate::i18n::tr("文档"))
                             .size(11.0)
                             .color(ctx.theme.palette.label_tertiary),
                     );
@@ -236,7 +236,7 @@ impl KnowledgeModule {
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width() - 32.0);
-                    field_label(ui, theme, "标题");
+                    field_label(ui, theme, crate::i18n::tr("标题"));
                     TextInput::new(&mut self.edit_title)
                         .accessible_name("标题")
                         .show(ui);
@@ -246,10 +246,10 @@ impl KnowledgeModule {
                         .multiline(18)
                         .show(ui);
                     bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                        if Button::primary("保存").show(ui).clicked() {
+                        if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
                             save = true;
                         }
-                        if Button::new("取消").show(ui).clicked() {
+                        if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
                             cancel = true;
                         }
                     });
@@ -284,7 +284,7 @@ impl KnowledgeModule {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    RichText::new("选择或新建文档")
+                    RichText::new(crate::i18n::tr("选择或新建文档"))
                         .size(13.0)
                         .color(theme.palette.label_tertiary),
                 );
@@ -306,14 +306,14 @@ impl KnowledgeModule {
                             .color(theme.palette.label_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Button::new("编辑")
+                        if Button::new(crate::i18n::tr("编辑"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                         {
                             edit = true;
                         }
-                        if Button::danger("删除")
+                        if Button::danger(crate::i18n::tr("删除"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -352,7 +352,7 @@ impl KnowledgeModule {
                     Badge::new(format!("{hits} 处匹配"))
                         .bordered(false)
                         .show(ui);
-                    if Button::new("上一处")
+                    if Button::new(crate::i18n::tr("上一处"))
                         .size(ControlSize::Small)
                         .enabled(hits > 0)
                         .show(ui)
@@ -360,7 +360,7 @@ impl KnowledgeModule {
                     {
                         markdown.search_prev();
                     }
-                    if Button::new("下一处")
+                    if Button::new(crate::i18n::tr("下一处"))
                         .size(ControlSize::Small)
                         .enabled(hits > 0)
                         .show(ui)
@@ -384,7 +384,7 @@ impl KnowledgeModule {
                         .show(ui, |ui| {
                             ui.set_max_width(320.0);
                             ui.label(
-                                RichText::new("章节")
+                                RichText::new(crate::i18n::tr("章节"))
                                     .size(11.0)
                                     .color(theme.palette.label_tertiary),
                             );
@@ -449,10 +449,10 @@ impl KnowledgeModule {
                     .show(ui);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if Button::new("取消").show(ui).clicked() {
+                    if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if Button::primary("保存")
+                    if Button::primary(crate::i18n::tr("保存"))
                         .enabled(!name.trim().is_empty())
                         .show(ui)
                         .clicked()
