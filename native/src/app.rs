@@ -3586,13 +3586,13 @@ impl NativeApp {
                                             self.attach_open = true;
                                             self.attach_error = None;
                                         }
-                                        if IconButton::new(Icon::Sparkles, "技能命令")
+                                        if IconButton::new(Icon::Star, "技能命令")
                                             .show(ui)
                                             .clicked()
                                         {
                                             slash_request = true;
                                         }
-                                        if IconButton::new(Icon::Grid, t!("专家"))
+                                        if IconButton::new(Icon::Users, t!("专家"))
                                             .selected(self.show_experts)
                                             .show(ui)
                                             .clicked()
@@ -5675,7 +5675,7 @@ impl NativeApp {
             .show(ui, |ui| {
                 for config in &configs {
                     ui.horizontal(|ui| {
-                        crate::modules::avatar(ui, theme, &config.name);
+                        crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
                         ui.vertical(|ui| {
                             ui.label(
                                 RichText::new(config.name.as_str())

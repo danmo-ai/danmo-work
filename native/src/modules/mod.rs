@@ -336,6 +336,122 @@ pub fn source_tone(source: &str) -> Tone {
     }
 }
 
+/// Brand badge (abbr + color) ported from the Web `provider-icon.ts`.
+pub fn provider_badge(theme: &Theme, id: &str, name: &str) -> (String, egui::Color32) {
+    const KNOWN: &[(&str, &str, usize)] = &[
+        ("openai", "OA", 1),
+        ("anthropic", "AN", 3),
+        ("deepseek", "DS", 0),
+        ("google", "G", 2),
+        ("zhipu", "GLM", 6),
+        ("qwen", "QW", 4),
+        ("moonshot", "K", 5),
+        ("minimax", "MM", 4),
+        ("ollama", "OL", 5),
+        ("siliconflow", "SF", 0),
+        ("openrouter", "OR", 2),
+        ("together", "TG", 1),
+        ("fireworks", "FW", 4),
+        ("groq", "GQ", 3),
+        ("deepinfra", "DI", 6),
+        ("xai", "X", 0),
+    ];
+    let palette = [
+        theme.palette.accent,
+        theme.palette.success,
+        egui::Color32::from_rgb(0x3b, 0x82, 0xf6),
+        theme.palette.warning,
+        egui::Color32::from_rgb(0xf5, 0x9e, 0x0b),
+        egui::Color32::from_rgb(0x0e, 0xa5, 0xe9),
+        theme.palette.danger,
+    ];
+    fn normalize(raw: &str) -> String {
+        let lower = raw.trim().to_lowercase();
+        let lower = lower.strip_prefix("llm-").unwrap_or(&lower);
+        lower
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '_')
+            .collect()
+    }
+    fn hash_hue(s: &str) -> u32 {
+        let mut h: u32 = 0;
+        for c in s.chars() {
+            h = h.wrapping_mul(31).wrapping_add(c as u32);
+        }
+        h
+    }
+    fn initials(raw: &str) -> String {
+        let s = raw.trim();
+        if s.is_empty() {
+            return "?".to_owned();
+        }
+        let cleaned = s.trim_start_matches("llm-");
+        let parts: Vec<&str> = cleaned
+            .split(|c: char| c.is_whitespace() || c == '-' || c == '_' || c == '/')
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            let a = parts[0].chars().next().unwrap_or('?');
+            let b = parts[1].chars().next().unwrap_or('?');
+            return format!("{a}{b}").to_uppercase();
+        }
+        let alnum: String = cleaned
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(c))
+            .collect();
+        if alnum.is_empty() {
+            return "?".to_owned();
+        }
+        if alnum
+            .chars()
+            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+        {
+            return alnum.chars().take(1).collect();
+        }
+        alnum.chars().take(3).collect::<String>().to_uppercase()
+    }
+    fn resolve_known(key: &str) -> Option<(&'static str, usize)> {
+        for (id, abbr, idx) in KNOWN {
+            if key == *id {
+                return Some((abbr, *idx));
+            }
+        }
+        for (id, abbr, idx) in KNOWN {
+            if key.contains(id) || id.contains(key) {
+                return Some((abbr, *idx));
+            }
+        }
+        None
+    }
+    let key = normalize(if id.is_empty() { name } else { id });
+    if let Some((abbr, idx)) = resolve_known(&key).or_else(|| resolve_known(&normalize(name))) {
+        return (abbr.to_owned(), palette[idx % palette.len()]);
+    }
+    let seed = normalize(if id.is_empty() { name } else { id });
+    let idx = (hash_hue(&seed) as usize) % palette.len();
+    (
+        initials(if name.is_empty() { id } else { name }),
+        palette[idx],
+    )
+}
+
+/// Colored provider badge square with white abbreviation text.
+pub fn provider_avatar(ui: &mut egui::Ui, theme: &Theme, id: &str, name: &str) {
+    let (abbr, color) = provider_badge(theme, id, name);
+    egui::Frame::new()
+        .fill(color)
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(6, 5))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(abbr)
+                    .size(11.0)
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            );
+        });
+}
+
 /// Rounded square avatar with the first character, as the Web module lists.
 pub fn avatar(ui: &mut egui::Ui, theme: &Theme, label: &str) {
     let initial: String = label.chars().next().unwrap_or('?').to_uppercase().collect();

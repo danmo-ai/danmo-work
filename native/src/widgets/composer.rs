@@ -4,7 +4,7 @@ use egui::{
     Align, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Response, Stroke, TextEdit, Ui,
 };
 
-use danmo_ui::core::{Icon, TextRole};
+use danmo_ui::core::{Icon, Keybinding, TextRole};
 use danmo_ui::widgets::{rich_text, Button, ControlSize, IconButton, ThemeExt};
 
 /// A one-shot composer slot (toolbar / footer content).
@@ -145,7 +145,7 @@ impl<'a> Composer<'a> {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_send = self.enabled && !self.text.trim().is_empty();
                     if Button::primary(self.submit_label)
-                        .icon(Icon::Send)
+                        .shortcut(Keybinding::key(Key::Enter).command())
                         .size(ControlSize::Small)
                         .enabled(can_send)
                         .show(ui)
@@ -163,12 +163,6 @@ impl<'a> Composer<'a> {
                             queued = true;
                         }
                     }
-                    ui.label(rich_text(
-                        &theme,
-                        TextRole::Caption,
-                        palette.label_quaternary,
-                        "⌘Enter",
-                    ));
                     if let Some(content) = self.toolbar_right {
                         content(ui);
                     }
