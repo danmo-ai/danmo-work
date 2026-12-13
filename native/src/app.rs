@@ -239,6 +239,8 @@ enum Loaded {
         text: String,
         error: String,
     },
+    UpdateChecked(Result<Option<crate::updater::Update>, String>),
+    UpdateFailed(String),
     Error(String),
 }
 
@@ -434,6 +436,7 @@ pub struct NativeApp {
     popup_open_last_frame: bool,
     answers: HashMap<String, String>,
     busy_actions: HashSet<String>,
+    update: crate::updater::State,
 }
 
 enum UiAction {
@@ -470,6 +473,11 @@ impl NativeApp {
         app.network = true;
         app.auto_poll = true;
         app.refresh_sessions();
+        // Release builds check once on launch; dev builds only on demand
+        // (their version is not a release, so an "update" is always offered).
+        if !cfg!(debug_assertions) {
+            app.check_updates();
+        }
         app
     }
 
@@ -663,6 +671,7 @@ impl NativeApp {
             popup_open_last_frame: false,
             answers: HashMap::new(),
             busy_actions: HashSet::new(),
+            update: crate::updater::State::default(),
         };
         app.build_commands();
         app
@@ -841,6 +850,7 @@ impl NativeApp {
     fn build_commands(&mut self) {
         self.commands
             .register(Command::new("native.refresh", "刷新会话").category("连接"))
+            .register(Command::new("updater.check", "检查更新").category("连接"))
             .register(Command::new("native.inspector", "切换检查器").category("视图"))
             .register(Command::new("native.web", "打开 Web UI").category("视图"))
             .register(Command::new("theme.toggle", "切换深色 / 浅色主题").category("外观"))
@@ -1229,6 +1239,41 @@ impl NativeApp {
             ThemeMode::Light
         };
         apply_theme(&self.ctx, &Theme::named(id, mode));
+    }
+
+    /// Check the release manifest (Tauri-compatible latest.json) in the background.
+    fn check_updates(&mut self) {
+        if matches!(
+            self.update,
+            crate::updater::State::Checking
+                | crate::updater::State::Downloading
+                | crate::updater::State::Installing
+        ) {
+            return;
+        }
+        self.update = crate::updater::State::Checking;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Loaded::UpdateChecked(crate::updater::check()));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Download, verify and hand off to the platform installer, then restart.
+    fn install_update(&mut self, update: crate::updater::Update) {
+        self.update = crate::updater::State::Downloading;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            // Success exits the process (helper swaps the bundle and relaunches).
+            let result =
+                crate::updater::download(&update).and_then(|path| crate::updater::apply(&path));
+            if let Err(error) = result {
+                let _ = tx.send(Loaded::UpdateFailed(error));
+                ctx.request_repaint();
+            }
+        });
     }
 
     fn refresh_sessions(&mut self) {
@@ -2258,6 +2303,21 @@ impl NativeApp {
                     self.settings_loading = false;
                     self.settings_error = Some(error);
                 }
+                Loaded::UpdateChecked(Ok(Some(update))) => {
+                    let version = update.version.clone();
+                    self.update = crate::updater::State::Available(update);
+                    self.toasts.info(&self.ctx, format!("发现新版本 {version}"));
+                }
+                Loaded::UpdateChecked(Ok(None)) => {
+                    self.update = crate::updater::State::UpToDate;
+                }
+                Loaded::UpdateChecked(Err(error)) => {
+                    self.update = crate::updater::State::Failed(error);
+                }
+                Loaded::UpdateFailed(error) => {
+                    self.update = crate::updater::State::Failed(error.clone());
+                    self.toasts.danger(&self.ctx, error);
+                }
                 Loaded::Toast { success, message } => {
                     if success {
                         self.toasts.success(&self.ctx, message);
@@ -2564,6 +2624,7 @@ impl NativeApp {
     fn handle_command(&mut self, id: &str) {
         match id {
             "native.refresh" => self.refresh_sessions(),
+            "updater.check" => self.check_updates(),
             "native.inspector" => {
                 if self.inspector_open && self.right_tab == TAB_INSPECTOR {
                     self.inspector_open = false;
@@ -4060,7 +4121,7 @@ impl NativeApp {
                                     .color(palette.label_secondary),
                             );
                         });
-                    Badge::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    Badge::new(format!("v{}", crate::updater::APP_VERSION))
                         .bordered(false)
                         .show(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -7836,33 +7897,7 @@ impl NativeApp {
                                 8 => self.settings_channel(ui, theme, "hub", "Hub"),
                                 9 => self.settings_market(ui, theme),
                                 10 => self.settings_general(ui, theme),
-                                _ => {
-                                    crate::modules::pane_title(ui, theme, t!("关于"), "");
-                                    crate::modules::section(ui, theme, "Danmo Work", "", |ui| {
-                                        crate::modules::info_row(
-                                            ui,
-                                            theme,
-                                            t!("版本"),
-                                            env!("CARGO_PKG_VERSION"),
-                                        );
-                                        ui.add_space(10.0);
-                                        crate::modules::info_row(
-                                            ui,
-                                            theme,
-                                            t!("后端"),
-                                            self.api.base(),
-                                        );
-                                    });
-                                    ui.add_space(12.0);
-                                    ui.label(
-                                        RichText::new("原生壳复用现有 /api/v1；引擎未改动。")
-                                            .font(
-                                                danmo_ui::theme(ui.ctx())
-                                                    .font_id(TextRole::Caption),
-                                            )
-                                            .color(theme.palette.label_tertiary),
-                                    );
-                                }
+                                _ => self.settings_about(ui, theme),
                             });
                     },
                 );
@@ -7877,6 +7912,98 @@ impl NativeApp {
             self.module = Module::Sessions;
         }
     }
+    fn settings_about(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        crate::modules::pane_title(ui, theme, t!("关于"), "");
+        let version = crate::updater::APP_VERSION;
+        crate::modules::section(ui, theme, "Danmo Work", "", |ui| {
+            crate::modules::info_row(ui, theme, t!("版本"), version);
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("后端"), self.api.base());
+        });
+        ui.add_space(12.0);
+
+        let state = self.update.clone();
+        let mut check = false;
+        let mut install: Option<crate::updater::Update> = None;
+        crate::modules::section(ui, theme, t!("自动更新"), "", |ui| {
+            let caption = |ui: &mut egui::Ui, text: &str, color: egui::Color32| {
+                ui.label(
+                    RichText::new(text)
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(color),
+                );
+            };
+            match &state {
+                crate::updater::State::Idle => caption(
+                    ui,
+                    t!("与发布清单比对，升级包使用 minisign 校验。"),
+                    theme.palette.label_tertiary,
+                ),
+                crate::updater::State::Checking => {
+                    caption(ui, t!("正在检查更新…"), theme.palette.label_secondary)
+                }
+                crate::updater::State::Downloading => {
+                    caption(ui, t!("正在下载更新…"), theme.palette.label_secondary)
+                }
+                crate::updater::State::Installing => caption(
+                    ui,
+                    t!("正在安装更新，应用即将重启…"),
+                    theme.palette.label_secondary,
+                ),
+                crate::updater::State::UpToDate => {
+                    caption(ui, t!("已是最新版本"), theme.palette.label_secondary)
+                }
+                crate::updater::State::Failed(error) => {
+                    caption(ui, t!("更新失败"), theme.palette.danger);
+                    caption(ui, error, theme.palette.label_tertiary);
+                }
+                crate::updater::State::Available(update) => {
+                    caption(
+                        ui,
+                        &format!("{} {}", t!("发现新版本"), update.version),
+                        theme.palette.label_secondary,
+                    );
+                    let notes = update.notes.trim();
+                    if !notes.is_empty() {
+                        ui.add_space(6.0);
+                        caption(ui, notes, theme.palette.label_tertiary);
+                    }
+                }
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| match &state {
+                crate::updater::State::Available(update) => {
+                    if Button::primary(t!("下载并安装")).show(ui).clicked() {
+                        install = Some(update.clone());
+                    }
+                }
+                crate::updater::State::Checking
+                | crate::updater::State::Downloading
+                | crate::updater::State::Installing => {
+                    ui.add_enabled(false, egui::Label::new(RichText::new(t!("检查更新"))));
+                }
+                _ => {
+                    if Button::new(t!("检查更新")).show(ui).clicked() {
+                        check = true;
+                    }
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("原生壳复用现有 /api/v1；引擎未改动。")
+                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                .color(theme.palette.label_tertiary),
+        );
+
+        if check {
+            self.check_updates();
+        }
+        if let Some(update) = install {
+            self.install_update(update);
+        }
+    }
+
     fn settings_search(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         crate::modules::pane_title(ui, theme, t!("搜索"), t!("联网搜索服务；留空则不启用。"));
         let api = self.api.clone();
@@ -8476,7 +8603,7 @@ impl NativeApp {
                 },
             );
             ui.add_space(10.0);
-            crate::modules::info_row(ui, theme, t!("版本"), env!("CARGO_PKG_VERSION"));
+            crate::modules::info_row(ui, theme, t!("版本"), crate::updater::APP_VERSION);
             ui.add_space(10.0);
             crate::modules::info_row(ui, theme, t!("会话"), &self.sessions.len().to_string());
             ui.add_space(10.0);

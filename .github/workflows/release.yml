@@ -1,5 +1,9 @@
 name: Build Release Artifacts
 
+# Desktop releases are built from the native Rust/egui shell (native/) with the
+# Go backend bundled as its sidecar. The Vue Web UI + Tauri shell (frontend/,
+# desktop/) are kept in the repo as the reference implementation only — they no
+# longer ship in CI, and there is no Tauri updater artifact / latest.json.
 on:
   push:
     tags:
@@ -23,10 +27,10 @@ env:
   APP_NAME: danmo-work
 
 jobs:
-  macos-desktop:
-    name: macOS desktop
+  macos-native:
+    name: macOS desktop (native)
     runs-on: macos-latest
-    # 正常 10 分钟；Apple 公证队列偶尔要 30 分钟以上（danmo-novel 实测一次 33 分钟），
+    # 正常 10 分钟；Apple 公证队列偶尔要 30 分钟以上（实测一次 33 分钟），
     # 给足余量但别用默认的 6 小时——真卡住时占着 runner 白烧配额。
     timeout-minutes: 90
     steps:
@@ -35,11 +39,12 @@ jobs:
         with:
           path: ${{ env.REPO_DIR }}
 
-      - name: Checkout dq-ui
+      - name: Checkout danmo-ui (native shared UI crate)
         uses: actions/checkout@v6
         with:
-          repository: danmo-ai/dq-ui
-          path: dq-ui
+          repository: danmo-ai/danmo-ui
+          ref: ${{ vars.DANMO_UI_REF || 'feat/ui-layer-foundation' }}
+          path: danmo-ui
 
       - name: Setup Go
         uses: actions/setup-go@v6
@@ -47,24 +52,18 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: ${{ env.REPO_DIR }}/go.sum
 
-      - name: Setup Node.js
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Only for `tauri signer sign`: updater payloads keep the Tauri signature
+      # format so existing Tauri installs verify and migrate to the native app.
+      - name: Setup Node.js (updater signing)
         uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install & build dq-ui workspace
-        working-directory: dq-ui
-        run: npm install --no-audit --no-fund
-      - name: Build dq-ui packages
-        run: npm run build
-        working-directory: dq-ui/packages/tokens
-      - run: npm run build
-        working-directory: dq-ui/packages/ui
-      - run: npm run build
-        working-directory: dq-ui/packages/shell
+      - name: Install Tauri CLI (updater signing)
+        run: npm install -g @tauri-apps/cli@2
 
       - name: Set release version
         working-directory: ${{ env.REPO_DIR }}
@@ -76,23 +75,6 @@ jobs:
           else
             echo "RELEASE_VERSION=$(git describe --tags --always --dirty)" >> "$GITHUB_ENV"
           fi
-
-      - name: Inject version into config files
-        working-directory: ${{ env.REPO_DIR }}
-        run: |
-          V="$RELEASE_VERSION"
-          sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$V\"/" desktop/src-tauri/tauri.conf.json
-          sed -i.bak "s/^version = \"[^\"]*\"/version = \"$V\"/" desktop/src-tauri/Cargo.toml
-          sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$V\"/" frontend/package.json
-          rm -f desktop/src-tauri/tauri.conf.json.bak desktop/src-tauri/Cargo.toml.bak frontend/package.json.bak
-          echo "Version set to $V"
-
-      - name: Prepare Tauri signing key
-        env:
-          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
-          ${{ env.REPO_DIR }}/scripts/ci_prepare_tauri_signing_key.sh
 
       # 导入 Apple 证书到临时 keychain，并把 APPLE_* 传给后续步骤。
       # 没设 APPLE_CERTIFICATE 时脚本直接跳过，产物走 ad-hoc 签名（可打包，不可分发）。
@@ -108,26 +90,57 @@ jobs:
           chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
           ${{ env.REPO_DIR }}/scripts/ci_import_apple_cert.sh
 
-      - name: Build macOS desktop
+      - name: Prepare updater signing key
+        env:
+          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
+          ${{ env.REPO_DIR }}/scripts/ci_prepare_tauri_signing_key.sh
+
+      - name: Build macOS native package
         working-directory: ${{ env.REPO_DIR }}
         env:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           chmod +x scripts/*.sh
-          make pack-macos-desktop RELEASE_VERSION="$RELEASE_VERSION"
+          make pack-native-macos RELEASE_VERSION="$RELEASE_VERSION"
+
+      - name: Verify bundle contents
+        working-directory: ${{ env.REPO_DIR }}
+        run: |
+          APP="out/desktop/native/Danmo Work.app"
+          test -d "$APP" || { echo "ERROR: $APP missing" >&2; exit 1; }
+          for f in "Contents/MacOS/danmo-work-native" \
+                   "Contents/MacOS/danmo-work-backend" \
+                   "Contents/MacOS/dq-darwin-input" \
+                   "Contents/Resources/rg/rg" \
+                   "Contents/Resources/first_launch/post-install.sh"; do
+            test -f "$APP/$f" || { echo "ERROR: missing $f in bundle" >&2; exit 1; }
+          done
+          plutil -lint "$APP/Contents/Info.plist"
+          test "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" = "$RELEASE_VERSION"
+          # Updater payload: existing Tauri installs migrate through this archive.
+          if compgen -G "out/desktop/native/updater/*.app.tar.gz" >/dev/null; then
+            TAR="$(find out/desktop/native/updater -name '*.app.tar.gz' | head -1)"
+            test -f "$TAR.sig" || { echo "ERROR: missing $TAR.sig" >&2; exit 1; }
+          elif [[ "${HAS_TAURI_SIGNING_KEY:-}" == "true" ]]; then
+            echo "ERROR: updater signing key present but no .app.tar.gz produced" >&2; exit 1
+          else
+            echo "WARNING: no updater payload (TAURI_SIGNING_PRIVATE_KEY unset)"
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: danmo-work-desktop-macos
+          name: danmo-work-native-macos
           path: |
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.dmg
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.app.tar.gz
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.app.tar.gz.sig
+            ${{ env.REPO_DIR }}/out/desktop/native/dmg/*.dmg
+            ${{ env.REPO_DIR }}/out/desktop/native/updater/*.app.tar.gz
+            ${{ env.REPO_DIR }}/out/desktop/native/updater/*.app.tar.gz.sig
           if-no-files-found: error
 
-  linux-desktop:
-    name: Linux desktop
+  linux-native:
+    name: Linux desktop (native)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -135,11 +148,12 @@ jobs:
         with:
           path: ${{ env.REPO_DIR }}
 
-      - name: Checkout dq-ui
+      - name: Checkout danmo-ui (native shared UI crate)
         uses: actions/checkout@v6
         with:
-          repository: danmo-ai/dq-ui
-          path: dq-ui
+          repository: danmo-ai/danmo-ui
+          ref: ${{ vars.DANMO_UI_REF || 'feat/ui-layer-foundation' }}
+          path: danmo-ui
 
       - name: Setup Go
         uses: actions/setup-go@v6
@@ -147,15 +161,21 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: ${{ env.REPO_DIR }}/go.sum
 
-      - name: Setup Node.js
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Only for `tauri signer sign`: updater payloads keep the Tauri signature
+      # format so existing Tauri installs verify and migrate to the native app.
+      - name: Setup Node.js (updater signing)
         uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri CLI (updater signing)
+        run: npm install -g @tauri-apps/cli@2
 
-      - name: Install Linux Tauri dependencies
+      # eframe/winit + the embedded webview (wry) + AppImage tooling.
+      - name: Install Linux build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -163,25 +183,23 @@ jobs:
             curl \
             wget \
             file \
-            libxdo-dev \
             libssl-dev \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev \
             librsvg2-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libxinerama-dev \
             patchelf \
-            libfuse2
-
-      - name: Install & build dq-ui workspace
-        working-directory: dq-ui
-        run: npm install --no-audit --no-fund
-      - name: Build dq-ui packages
-        run: npm run build
-        working-directory: dq-ui/packages/tokens
-      - run: npm run build
-        working-directory: dq-ui/packages/ui
-      - run: npm run build
-        working-directory: dq-ui/packages/shell
+            libfuse2 \
+            xz-utils \
+            dpkg-dev
 
       - name: Set release version
         working-directory: ${{ env.REPO_DIR }}
@@ -194,41 +212,42 @@ jobs:
             echo "RELEASE_VERSION=$(git describe --tags --always --dirty)" >> "$GITHUB_ENV"
           fi
 
-      - name: Inject version into config files
-        working-directory: ${{ env.REPO_DIR }}
-        run: |
-          V="$RELEASE_VERSION"
-          sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$V\"/" desktop/src-tauri/tauri.conf.json
-          sed -i.bak "s/^version = \"[^\"]*\"/version = \"$V\"/" desktop/src-tauri/Cargo.toml
-          sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$V\"/" frontend/package.json
-          rm -f desktop/src-tauri/tauri.conf.json.bak desktop/src-tauri/Cargo.toml.bak frontend/package.json.bak
-          echo "Version set to $V"
-
-      - name: Prepare Tauri signing key
+      - name: Prepare updater signing key
         env:
           RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
           ${{ env.REPO_DIR }}/scripts/ci_prepare_tauri_signing_key.sh
 
-      - name: Build Linux desktop
+      - name: Build Linux native package
         working-directory: ${{ env.REPO_DIR }}
         env:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           chmod +x scripts/*.sh
-          make pack-linux-desktop RELEASE_VERSION="$RELEASE_VERSION"
+          make pack-native-linux RELEASE_VERSION="$RELEASE_VERSION"
+
+      - name: Verify packages
+        working-directory: ${{ env.REPO_DIR }}
+        run: |
+          ls -la out/desktop/native
+          test -x "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.AppImage"
+          test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.deb"
+          dpkg-deb -c "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.deb" | grep -q 'opt/danmo-work/danmo-work-backend'
+          if [[ "${HAS_TAURI_SIGNING_KEY:-}" == "true" ]]; then
+            test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.AppImage.sig"
+          else
+            echo "WARNING: no updater signature (TAURI_SIGNING_PRIVATE_KEY unset)"
+          fi
 
       - name: Upload Linux desktop artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: danmo-work-desktop-linux
+          name: danmo-work-native-linux
           path: |
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.AppImage
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.AppImage.sig
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.AppImage.tar.gz
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.AppImage.tar.gz.sig
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.deb
+            ${{ env.REPO_DIR }}/out/desktop/native/*.AppImage
+            ${{ env.REPO_DIR }}/out/desktop/native/*.AppImage.sig
+            ${{ env.REPO_DIR }}/out/desktop/native/*.deb
           if-no-files-found: error
 
   # Optional OCI env images — separate Release assets (amd64 + arm64), NOT in app packages.
@@ -281,8 +300,8 @@ jobs:
           path: ${{ env.REPO_DIR }}/out/env/danmo-work-env-desktop-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
-  windows-desktop:
-    name: Windows desktop
+  windows-native:
+    name: Windows desktop (native)
     runs-on: windows-latest
     defaults:
       run:
@@ -293,11 +312,12 @@ jobs:
         with:
           path: ${{ env.REPO_DIR }}
 
-      - name: Checkout dq-ui
+      - name: Checkout danmo-ui (native shared UI crate)
         uses: actions/checkout@v6
         with:
-          repository: danmo-ai/dq-ui
-          path: dq-ui
+          repository: danmo-ai/danmo-ui
+          ref: ${{ vars.DANMO_UI_REF || 'feat/ui-layer-foundation' }}
+          path: danmo-ui
 
       - name: Setup Go
         uses: actions/setup-go@v6
@@ -305,34 +325,25 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: ${{ env.REPO_DIR }}/go.sum
 
-      - name: Setup Node.js
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Only for `tauri signer sign`: updater payloads keep the Tauri signature
+      # format so existing Tauri installs verify and migrate to the native app.
+      - name: Setup Node.js (updater signing)
         uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri CLI (updater signing)
+        run: npm install -g @tauri-apps/cli@2
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Install Make
-        run: choco install make -y --no-progress
+      - name: Install Make and NSIS
+        run: |
+          choco install make nsis -y --no-progress
         shell: pwsh
-
-      - name: Install & build dq-ui workspace
-        working-directory: dq-ui
-        run: npm install --no-audit --no-fund
-      - name: Build dq-ui packages
-        run: npm run build
-        working-directory: dq-ui/packages/tokens
-      - run: npm run build
-        working-directory: dq-ui/packages/ui
-      - run: npm run build
-        working-directory: dq-ui/packages/shell
-
-      - name: Verify dq-ui checkout
-        run: test -f dq-ui/packages/ui/package.json
-        shell: bash
 
       - name: Set release version
         working-directory: ${{ env.REPO_DIR }}
@@ -345,33 +356,36 @@ jobs:
             echo "RELEASE_VERSION=$(git describe --tags --always --dirty)" >> "$GITHUB_ENV"
           fi
 
-      - name: Inject version into config files
-        working-directory: ${{ env.REPO_DIR }}
-        run: |
-          V="$RELEASE_VERSION"
-          sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$V\"/" desktop/src-tauri/tauri.conf.json
-          sed -i.bak "s/^version = \"[^\"]*\"/version = \"$V\"/" desktop/src-tauri/Cargo.toml
-          sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$V\"/" frontend/package.json
-          rm -f desktop/src-tauri/tauri.conf.json.bak desktop/src-tauri/Cargo.toml.bak frontend/package.json.bak
-          echo "Version set to $V"
-
-      - name: Prepare Tauri signing key
+      - name: Prepare updater signing key
         env:
           RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
           ${{ env.REPO_DIR }}/scripts/ci_prepare_tauri_signing_key.sh
 
-      - name: Build Windows desktop
+      - name: Build Windows native package
         working-directory: ${{ env.REPO_DIR }}
         env:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           chmod +x scripts/*.sh
-          make pack-windows-desktop RELEASE_VERSION="$RELEASE_VERSION"
+          make pack-native-windows RELEASE_VERSION="$RELEASE_VERSION"
 
-      # Authenticode via SignPath (optional). Rewrites PE bytes — must run BEFORE
-      # final updater .sig / latest.json. Skips cleanly when SIGNPATH_* unset.
+      - name: Verify installer
+        working-directory: ${{ env.REPO_DIR }}
+        run: |
+          ls -la out/desktop/native
+          test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64-setup.exe"
+          test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64-portable.zip"
+          if [[ "${HAS_TAURI_SIGNING_KEY:-}" == "true" ]]; then
+            test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64.nsis.zip"
+            test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64.nsis.zip.sig"
+          else
+            echo "WARNING: no updater package (TAURI_SIGNING_PRIVATE_KEY unset)"
+          fi
+
+      # Authenticode via SignPath (optional). Rewrites PE bytes, so it runs
+      # before upload. Skips cleanly when SIGNPATH_* is unset.
       - name: Detect SignPath
         id: signpath
         env:
@@ -396,14 +410,14 @@ jobs:
         working-directory: ${{ env.REPO_DIR }}
         shell: bash
         run: |
-          mkdir -p out/desktop/signpath-upload
-          SRC="$(find out/desktop/bundle -type f -name '*x64-setup.exe' | head -1)"
+          mkdir -p out/desktop/native/signpath-upload
+          SRC="$(find out/desktop/native -maxdepth 1 -type f -name '*x64-setup.exe' | head -1)"
           if [[ -z "$SRC" || ! -f "$SRC" ]]; then
-            echo "ERROR: no *x64-setup.exe under out/desktop/bundle" >&2
+            echo "ERROR: no *x64-setup.exe under out/desktop/native" >&2
             exit 1
           fi
-          cp -f "$SRC" "out/desktop/signpath-upload/$(basename "$SRC")"
-          ls -la out/desktop/signpath-upload/
+          cp -f "$SRC" "out/desktop/native/signpath-upload/$(basename "$SRC")"
+          ls -la out/desktop/native/signpath-upload/
 
       - name: Upload unsigned installer for SignPath
         if: steps.signpath.outputs.enabled == 'true'
@@ -412,7 +426,7 @@ jobs:
         with:
           name: danmo-work-windows-unsigned-installer
           # Flat layout so SignPath zip root matches Danmo.Work_*_x64-setup.exe
-          path: ${{ env.REPO_DIR }}/out/desktop/signpath-upload/*
+          path: ${{ env.REPO_DIR }}/out/desktop/native/signpath-upload/*
           if-no-files-found: error
           retention-days: 1
 
@@ -427,46 +441,38 @@ jobs:
           artifact-configuration-slug: windows-installer
           github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
           wait-for-completion: true
-          output-artifact-directory: ${{ env.REPO_DIR }}/out/desktop/signed-installer
+          output-artifact-directory: ${{ env.REPO_DIR }}/out/desktop/native/signed-installer
 
-      - name: Apply signed installer + resign updater
+      - name: Apply signed installer
         if: steps.signpath.outputs.enabled == 'true'
         working-directory: ${{ env.REPO_DIR }}
-        env:
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
-          chmod +x scripts/*.sh
-          SIGNED="$(find out/desktop/signed-installer -type f -name '*x64-setup.exe' | head -1 || true)"
+          SIGNED="$(find out/desktop/native/signed-installer -type f -name '*x64-setup.exe' | head -1 || true)"
           if [[ -z "$SIGNED" || ! -f "$SIGNED" ]]; then
-            echo "ERROR: SignPath output missing *x64-setup.exe under out/desktop/signed-installer" >&2
-            find out/desktop/signed-installer -type f 2>/dev/null || true
+            echo "ERROR: SignPath output missing *x64-setup.exe under out/desktop/native/signed-installer" >&2
+            find out/desktop/native/signed-installer -type f 2>/dev/null || true
             exit 1
           fi
-          DEST="$(find out/desktop/bundle -type f -name '*x64-setup.exe' | head -1)"
-          if [[ -z "$DEST" || ! -f "$DEST" ]]; then
-            echo "ERROR: no setup.exe under out/desktop/bundle to replace" >&2
-            exit 1
-          fi
+          DEST="$(find out/desktop/native -maxdepth 1 -type f -name '*x64-setup.exe' | head -1)"
           cp -f "$SIGNED" "$DEST"
           echo "Replaced $DEST with Authenticode-signed installer"
-          scripts/ci_resign_windows_updater.sh out/desktop/bundle
 
       - name: Upload Windows desktop artifact
         uses: actions/upload-artifact@v6
         with:
-          name: danmo-work-desktop-windows
+          name: danmo-work-native-windows
           path: |
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.exe
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.nsis.zip
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.nsis.zip.sig
-            ${{ env.REPO_DIR }}/out/desktop/bundle/**/*.sig
+            ${{ env.REPO_DIR }}/out/desktop/native/*x64-setup.exe
+            ${{ env.REPO_DIR }}/out/desktop/native/*x64-portable.zip
+            ${{ env.REPO_DIR }}/out/desktop/native/*x64.nsis.zip
+            ${{ env.REPO_DIR }}/out/desktop/native/*x64.nsis.zip.sig
           if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [macos-desktop, linux-desktop, linux-env-tar, windows-desktop]
+    needs: [macos-native, linux-native, linux-env-tar, windows-native]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -478,13 +484,13 @@ jobs:
       - name: Download macOS artifact
         uses: actions/download-artifact@v7
         with:
-          name: danmo-work-desktop-macos
+          name: danmo-work-native-macos
           path: release-assets/macos
 
       - name: Download Linux desktop artifact
         uses: actions/download-artifact@v7
         with:
-          name: danmo-work-desktop-linux
+          name: danmo-work-native-linux
           path: release-assets/linux
 
       - name: Download env image tar (cli amd64)
@@ -514,17 +520,19 @@ jobs:
       - name: Download Windows desktop artifact
         uses: actions/download-artifact@v7
         with:
-          name: danmo-work-desktop-windows
+          name: danmo-work-native-windows
           path: release-assets/windows
 
       - name: Set release version
         run: echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: Generate GitHub latest.json
+      # Same manifest the Tauri updater used: old Tauri installs keep updating and
+      # land on the native app; the native shell verifies the same signatures.
+      - name: Generate updater manifest (Tauri-compatible)
         id: updater_manifest
         run: |
           chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
-          if find release-assets \( -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.AppImage.tar.gz' -o -name '*.nsis.zip' \) | grep -q .; then
+          if find release-assets \( -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.nsis.zip' \) | grep -q .; then
             ${{ env.REPO_DIR }}/scripts/generate_updater_latest_json.sh \
               --version "$RELEASE_VERSION" \
               --base-url "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" \
@@ -562,13 +570,12 @@ jobs:
             release-assets/macos/**/*.app.tar.gz.sig
             release-assets/linux/**/*.AppImage
             release-assets/linux/**/*.AppImage.sig
-            release-assets/linux/**/*.AppImage.tar.gz
-            release-assets/linux/**/*.AppImage.tar.gz.sig
             release-assets/linux/**/*.deb
             release-assets/env/**/*.tar.gz
-            release-assets/windows/**/*.exe
+            release-assets/windows/**/*setup.exe
+            release-assets/windows/**/*portable.zip
             release-assets/windows/**/*.nsis.zip
-            release-assets/windows/**/*.sig
+            release-assets/windows/**/*.nsis.zip.sig
             release-assets/latest.json
           fail_on_unmatched_files: false
 

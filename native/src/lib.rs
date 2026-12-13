@@ -6,6 +6,7 @@
 pub mod api;
 pub mod app;
 pub mod attach;
+pub mod backend;
 pub mod browser_live;
 pub mod i18n;
 pub mod modules;
@@ -13,12 +14,40 @@ pub mod plan;
 pub mod prefs;
 pub mod terminal;
 pub mod trajectory;
+pub mod updater;
 pub mod widgets;
 
 pub use app::NativeApp;
 
 /// Run the native desktop shell.
 pub fn run() -> eframe::Result {
+    // Support path: apply an already-downloaded update archive and restart.
+    // Restricted to the temp dir (where the updater stages downloads) so this
+    // is not a general "install any bundle" switch.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("--apply-update") {
+        let Some(path) = argv.get(2).map(std::path::PathBuf::from) else {
+            eprintln!("usage: danmo-work-native --apply-update <artifact>");
+            std::process::exit(2);
+        };
+        // Temp on macOS is /var/folders/…/T; /tmp is the usual hand-off spot.
+        let allowed = path.starts_with(std::env::temp_dir()) || path.starts_with("/tmp");
+        if !allowed {
+            eprintln!(
+                "refusing to apply an update outside the temp directory: {}",
+                path.display()
+            );
+            std::process::exit(2);
+        }
+        if let Err(error) = updater::apply(&path) {
+            eprintln!("update failed: {error}");
+            std::process::exit(1);
+        }
+    }
+
+    // A packaged build ships its own Go backend; dev builds usually already have
+    // one on :7801 (BACKEND_URL / WORK_EXTERNAL_BACKEND skip the spawn).
+    backend::start();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([980.0, 640.0])
@@ -38,9 +67,12 @@ pub fn run() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Danmo Work · Native",
         options,
         Box::new(|cc| Ok(Box::new(NativeApp::new(&cc.egui_ctx)))),
-    )
+    );
+    // Stop the sidecar (process group + pidfile) once the window is gone.
+    backend::shutdown();
+    result
 }

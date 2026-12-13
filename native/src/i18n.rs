@@ -537,6 +537,22 @@ const EN: &[(&str, &str)] = &[
     ("低", "Low"),
     ("作者", "Author"),
     ("关于", "About"),
+    ("自动更新", "Updates"),
+    ("检查更新", "Check for updates"),
+    ("下载并安装", "Download and install"),
+    ("正在检查更新…", "Checking for updates…"),
+    ("正在下载更新…", "Downloading update…"),
+    (
+        "正在安装更新，应用即将重启…",
+        "Installing update — the app will restart…",
+    ),
+    ("已是最新版本", "You are on the latest version"),
+    ("发现新版本", "Update available"),
+    ("更新失败", "Update failed"),
+    (
+        "与发布清单比对，升级包使用 minisign 校验。",
+        "Compares against the release manifest; packages are verified with minisign.",
+    ),
     (
         "关闭后 Agent 不会看到这个连接器。",
         "When off, agents cannot see this connector.",

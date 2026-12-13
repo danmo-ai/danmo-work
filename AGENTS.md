@@ -23,7 +23,8 @@
 | Optional OCI env | `environments/agent-base/` (cli) + `environments/agent-desktop/` (Xvfb+Chromium+noVNC) → CI Release assets; `make build-env-tar` / `make build-env-tar-desktop` |
 | Bundled ripgrep | `scripts/fetch_ripgrep.sh` → `out/rg/<target>/rg` + `~/.danmo-work/bin/rg`; desktop packs stage it into the bundle (`resources/rg/`); `make fetch-ripgrep` locally |
 | First-launch hooks | `scripts/first_launch/{darwin,linux,windows}/` — staged per platform; CodeGraph CLI via **market connector deps scripts** |
-| Native UI | `native/` — Rust + danmo-ui, sessions/SSE/composer (`make dev-native`) |
+| Native UI | `native/` — Rust + danmo-ui, sessions/SSE/composer (`make dev-native`); packaged app spawns the Go backend sidecar itself (`native/src/backend.rs`) |
+| Native desktop packs | `scripts/pack_native_{macos,linux,windows}.sh` (+ shared `scripts/native_pack_common.sh`) → `out/desktop/native/`; `make pack-native-*` |
 | Dev scripts | `scripts/start_backend.sh`, `scripts/start_web.sh`, `scripts/start_desktop.sh`, `scripts/start_native.sh`, `scripts/stop.sh` |
 | Paths | `scripts/out_paths.sh` |
 
@@ -46,8 +47,12 @@ make build-server         # server only
 make build-cli            # cli only
 make build-tui            # tui only
 make build-env-tar        # optional OCI env tar → out/env/*.tar (Release asset; not in app packs)
-make pack-linux-desktop
+make pack-native-macos    # native shell + backend → dmg (macOS; signed/notarized in CI)
+make pack-native-linux    # native shell + backend → AppImage + .deb
+make pack-native-windows  # native shell + backend → NSIS setup.exe + portable zip
+# Reference (web UI + Tauri shell, no longer released):
 make pack-macos-desktop
+make pack-linux-desktop
 make pack-windows-desktop
 make clean                # rm -rf out/
 ```
@@ -61,8 +66,10 @@ Backend **7801**, frontend **5801** (`78xx` / `58xx`, suffix `01` = Teams). See 
 ```
 out/frontend/dist/   # Vite production
 out/server/          # Go binaries (danmo-work, danmo-work-cli, danmo-work-tui)
-out/desktop/bundle/  # Tauri installers
-out/desktop/cargo/   # Cargo intermediate
+out/native/          # native shell: staging/ (backend, rg, first_launch) + cargo/ target
+out/desktop/native/  # native desktop installers (dmg / AppImage+deb / setup.exe+zip)
+out/desktop/bundle/  # Tauri installers (reference web build only)
+out/desktop/cargo/   # Cargo intermediate (reference web build only)
 out/env/             # optional OCI image tar (dev/CI; user downloads to ~/.danmo-work/env/)
 out/run/             # dev PIDs, logs, wrappers (DQ_DEV markers)
 ```
@@ -129,19 +136,63 @@ in `work.db`.
 On first launch, existing data may be migrated from
 `~/Library/Application Support/com.danmo.work/` or `./data/work.db`.
 
-## Desktop (Tauri)
+## Desktop
 
-Thin shell — backend must run separately. Then `cd desktop && npm run tauri dev`.
+Releases ship the **native** shell (`native/`, Rust + egui). A packaged app
+carries its own Go backend next to the shell binary and starts/stops it itself:
 
-Builds Go backend as a Tauri sidecar binary (`scripts/build_sidecar.sh`), injected into `.app` bundle with re-sign on macOS.
+```
+macOS    Danmo Work.app/Contents/MacOS/{danmo-work-native, danmo-work-backend, dq-darwin-input}
+                           Contents/Resources/{rg/rg, first_launch/, icon.icns}
+Linux    /opt/danmo-work/{danmo-work-native, danmo-work-backend, rg/rg, first_launch/}
+Windows  {danmo-work-native.exe, danmo-work-backend.exe, rg, coreutils, first_launch}
+```
+
+`DQ_BACKEND_URL` (or `WORK_EXTERNAL_BACKEND=1`) disables the spawn; a backend
+already answering `/api/v1/version` is reused, a previous app-spawned one
+(pidfile in the data home) is reclaimed on upgrade.
+
+The Web UI + Tauri shell (`frontend/`, `desktop/`) stay in the repo as the
+reference implementation (`make dev-desktop`, `make pack-*-desktop`); it no
+longer builds in CI.
+
+## Self-update
+
+`native/src/updater.rs` checks the **Tauri updater manifest** (`latest.json`,
+GitHub `releases/latest/download` with the Gitee `updater` tag as fallback),
+compares `DANMO_APP_VERSION` (baked by `native/build.rs` from
+`DQ_APP_VERSION`), downloads the platform payload, verifies it with the same
+minisign key as Tauri (`plugins.updater.pubkey`) and hands the swap to a
+detached helper:
+
+| Platform | Payload | Install |
+|----------|---------|---------|
+| macOS | `Danmo.Work_<v>_<arch>.app.tar.gz` | replace `Danmo Work.app` (ditto), reopen |
+| Linux | `Danmo.Work_<v>_<arch>.AppImage` | replace `$APPIMAGE`, re-exec (deb installs refuse) |
+| Windows | `Danmo.Work_<v>_x64.nsis.zip` | run bundled setup `/S` (relaunches the app) |
+
+Because the manifest and signatures are unchanged, **existing Tauri installs
+auto-update onto the native app** as long as the release keeps publishing
+`latest.json` + signed payloads (pack scripts sign when
+`TAURI_SIGNING_PRIVATE_KEY` is set). UI: Settings › 关于 (manual check + install)
+and the `updater.check` command; release builds also check once on launch.
+`DQ_UPDATE_MANIFEST` overrides the manifest URL for local testing;
+`danmo-work-native --apply-update <archive>` (temp dir only) applies a
+downloaded archive for support/repair.
 
 ## CI
 
 `.github/workflows/release.yml` builds on tag `v*` or `workflow_dispatch`:
 
-- macOS desktop → `out/desktop/bundle/**/*.dmg, *.app`
-- Linux desktop → `out/desktop/bundle/**/*.AppImage, *.deb`
-- Windows desktop → `out/desktop/bundle/**/*.exe`
+- macOS desktop (native) → `out/desktop/native/dmg/*.dmg` (signed + notarized when secrets are set)
+- Linux desktop (native) → `out/desktop/native/*.AppImage, *.deb`
+- Windows desktop (native) → `out/desktop/native/*x64-setup.exe` (optional SignPath Authenticode) + portable zip
+- Updater payloads + `latest.json` (`*app.tar.gz`, `*.AppImage.sig`, `*.nsis.zip`) when `TAURI_SIGNING_PRIVATE_KEY` is set
+- Linux OCI env tars (`cli`/`desktop`, amd64/arm64) unchanged
+
+Native jobs check out `danmo-ai/danmo-ui` as a sibling (`../danmo-ui`, path
+dependency) at ref `vars.DANMO_UI_REF` (default `feat/ui-layer-foundation`;
+set the variable to a commit SHA for reproducible releases).
 
 Homebrew cask: `Casks/danmo-work.rb` (bumped on `v*` release; URL =
 GitHub Releases `.dmg`). Short tap: `brew tap danmo-ai/tap` via repo
@@ -157,7 +208,8 @@ brew tap danmo-ai/tap
 brew install --cask danmo-work
 ```
 
-Checks out `danmo-ai/dq-ui` alongside the repo.
+Release jobs check out `danmo-ai/danmo-ui` alongside the repo (native shell
+dependency); `danmo-ai/dq-ui` is only needed for the reference Web build.
 
 ## Architecture
 

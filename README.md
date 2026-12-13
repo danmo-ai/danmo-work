@@ -11,7 +11,7 @@
 
 - **The model orchestrates.** No workflow graphs to configure. Subagents (`delegate_agent`), questions (`ask_user`), and MCP connectors are all just tools the agent calls as it plans.
 - **Turn Log is state.** Every tool call lands in SQLite (`history.db`). Recover from a crash, replay a turn, edit a tool result, or resume days later — JSONL is export-only.
-- **Everywhere.** Web · Desktop (Tauri) · CLI · TUI · Feishu / QQ / WeChat / WeCom — one engine, tools always running on your machine.
+- **Everywhere.** Web · Desktop (native Rust shell) · CLI · TUI · Feishu / QQ / WeChat / WeCom — one engine, tools always running on your machine.
 
 [![Screenshot tour — multi-agent Plan, Trajectory, File Stage, web annotate, experts, skills, sandbox, IM](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=en)
 

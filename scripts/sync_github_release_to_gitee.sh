@@ -106,7 +106,13 @@ else:
 lines += [
     "",
     f"- GitHub Release: https://github.com/{gh_repo}/releases/tag/{tag}",
-    f"- 自动更新清单: https://gitee.com/{gitee_owner}/{gitee_repo}/releases/download/updater/latest.json",
+]
+# The native shell ships no Tauri updater; only link a manifest when one exists.
+if any(a["name"] == "latest.json" for a in (rel.get("assets") or [])):
+    lines.append(
+        f"- 自动更新清单: https://gitee.com/{gitee_owner}/{gitee_repo}/releases/download/updater/latest.json"
+    )
+lines += [
     f"- 官网: https://danmo.work",
     "",
 ]

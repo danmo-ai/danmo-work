@@ -16,6 +16,7 @@ export DQ_APP_NAME := $(APP_NAME)
 	build-go build-server build-cli build-tui build-sidecar build build-all clean \
 	build-env-tar build-env-tar-desktop fetch-ripgrep \
 	pack-prereqs pack-macos-desktop pack-linux-desktop pack-windows-desktop \
+	pack-native-macos pack-native-linux pack-native-windows \
 	set-release-secrets \
 	eval-harbor-bin eval-harbor-base eval-harbor-sync-tb2 eval-harbor-smoke eval-harbor-suite eval-harbor-compare
 
@@ -46,7 +47,8 @@ help:
 	@echo "Test:      check-layers | test | test-frontend | test-integration"
 	@echo "Eval:      eval-harbor-bin | eval-harbor-base | eval-harbor-sync-tb2 | eval-harbor-smoke | eval-harbor-suite | eval-harbor-compare"
 	@echo "Build:     build | build-all | build-go | build-server | build-cli | build-tui | build-sidecar | build-env-tar | fetch-ripgrep | clean"
-	@echo "Release:   pack-macos-desktop | pack-linux-desktop | pack-windows-desktop"
+	@echo "Release:   pack-native-macos | pack-native-linux | pack-native-windows   (native shell, ships backend)"
+	@echo "Reference: pack-macos-desktop | pack-linux-desktop | pack-windows-desktop   (web UI + Tauri shell)"
 
 # Backend only (for Go debugger or separate frontend)
 backend:
@@ -136,6 +138,21 @@ pack-prereqs:
 	@command -v cargo >/dev/null 2>&1 || (echo "cargo not found" >&2; exit 1)
 	@echo "pack-prereqs OK"
 
+# Native desktop installers (Rust/egui shell in native/ + bundled Go backend).
+# Artifacts: out/desktop/native/ (dmg / AppImage+deb / setup.exe+zip).
+pack-native-macos:
+	@chmod +x scripts/*.sh
+	@RELEASE_VERSION=$(RELEASE_VERSION) ./scripts/pack_native_macos.sh
+
+pack-native-linux:
+	@chmod +x scripts/*.sh
+	@RELEASE_VERSION=$(RELEASE_VERSION) ./scripts/pack_native_linux.sh
+
+pack-native-windows:
+	@chmod +x scripts/*.sh
+	@RELEASE_VERSION=$(RELEASE_VERSION) ./scripts/pack_native_windows.sh
+
+# Web UI + Tauri shell packs — kept as the reference implementation.
 pack-macos-desktop: pack-prereqs frontend-build
 	@chmod +x scripts/*.sh
 	@RELEASE_VERSION=$(RELEASE_VERSION) ./scripts/pack_desktop_macos.sh

@@ -1511,3 +1511,34 @@ fn preview_computer_window() {
         .save("../out/run/computer-window.png")
         .unwrap();
 }
+
+#[test]
+#[ignore = "renders a PNG for manual visual review"]
+fn preview_about_update() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(3);
+    harness.get_by_label("关于").click();
+    for _ in 0..4 {
+        harness.step();
+    }
+    let image = harness.render().expect("render about page");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-about.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}

@@ -43,6 +43,8 @@ func ResolveRipgrepBin() string {
 			filepath.Join(dir, name),
 			filepath.Join(dir, "rg", name),
 			filepath.Join(dir, "resources", "rg", name),
+			// macOS .app bundle: Contents/Resources/rg next to Contents/MacOS.
+			filepath.Join(dir, "..", "Resources", "rg", name),
 			// Tauri resource layout next to the sidecar / app exe.
 			filepath.Join(dir, "..", "resources", "rg", name),
 		} {

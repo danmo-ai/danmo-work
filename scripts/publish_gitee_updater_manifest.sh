@@ -43,11 +43,18 @@ fi
 
 echo "Publishing updater latest.json for app ${TAG} → Gitee release tag ${UPDATER_TAG}"
 
-curl -fsSL --connect-timeout 20 --max-time 60 \
+# The native shell ships no Tauri updater, so releases may have no latest.json.
+# That is expected: leave the previous rolling manifest untouched and skip.
+HTTP="$(curl -sSL --connect-timeout 20 --max-time 60 \
   -H "Authorization: Bearer ${GH_TOKEN}" \
   -H "Accept: application/vnd.github+json" \
   -o "$TMP/latest.github.json" \
-  "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/latest.json"
+  -w "%{http_code}" \
+  "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/latest.json" || true)"
+if [[ "$HTTP" != "200" ]]; then
+  echo "No latest.json in release ${TAG} (HTTP ${HTTP:-none}) — skip updater manifest publish"
+  exit 0
+fi
 
 python3 - "$TMP/latest.github.json" "$TMP/latest.json" "$MIRROR_BASE_URL" <<'PY'
 import json, sys
