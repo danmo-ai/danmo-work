@@ -18,7 +18,8 @@ alacritty_terminal = "0.26"
 rfd = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
-[dev-dependencies]
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

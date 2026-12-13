@@ -47,6 +47,7 @@ pub fn skill_picker(
             ScrollArea::vertical()
                 .id_salt("native-composer-skill-options")
                 .max_height(198.0)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (index, skill) in filtered.iter().enumerate() {
                         let name = if skill.name.is_empty() {
@@ -126,6 +127,7 @@ pub fn expert_picker(
             ScrollArea::vertical()
                 .id_salt("native-composer-expert-options")
                 .max_height(198.0)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (category, agents) in groups {
                         ui.add_space(4.0);
@@ -229,6 +231,9 @@ fn picker_frame(
         .frame(&theme)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(720.0));
+            // Fixed frame height: skill and expert popovers must match even
+            // when one list is short and the other scrolls.
+            ui.set_min_height(300.0);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(title)

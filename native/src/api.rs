@@ -295,6 +295,24 @@ pub struct LLMConfigModelDto {
     pub enabled: bool,
 }
 
+/// Environment / desktop sandbox status from `GET /environment/status`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentStatusDto {
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub novnc_url: String,
+    #[serde(default)]
+    pub desktop_width: i64,
+    #[serde(default)]
+    pub desktop_height: i64,
+    #[serde(default)]
+    pub degraded: bool,
+    #[serde(default)]
+    pub degraded_reason: String,
+}
+
 /// Model summary from `GET /llm/models`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1143,6 +1161,10 @@ impl Api {
 
     pub fn llm_configs(&self) -> Result<Vec<LLMConfigDto>, String> {
         self.get("/llm/configs")
+    }
+
+    pub fn environment_status(&self) -> Result<EnvironmentStatusDto, String> {
+        self.get("/environment/status")
     }
 
     pub fn models(&self) -> Result<Vec<ModelDto>, String> {

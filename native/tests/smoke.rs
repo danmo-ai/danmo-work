@@ -38,7 +38,7 @@ fn stop_demo_turn(harness: &mut Harness<'static, ()>) {
     let stop = harness.query_all_by_label("停止").next();
     let stopped = stop.is_some();
     if let Some(stop) = stop {
-        stop.click();
+        stop.click_accesskit();
     }
     if stopped {
         harness.run_steps(3);
@@ -193,7 +193,7 @@ fn composer_stop_cancels_running_turn() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
     clear_pending(&mut harness);
-    harness.get_by_label("停止").click();
+    harness.get_by_label("停止").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("停止").next().is_none());
     assert!(harness.query_all_by_label("发送").next().is_some());
@@ -414,7 +414,7 @@ fn composer_queues_in_demo() {
         .get_by_role(egui::Role::MultilineTextInput)
         .type_text("队列消息");
     harness.run_steps(2);
-    harness.get_by_label("排队").click();
+    harness.get_by_label("排队").click_accesskit();
     harness.run_steps(3);
 
     let app = app.borrow();
@@ -444,12 +444,11 @@ fn skill_picker_searches_and_multi_selects() {
         .get_by_role_and_label(egui::Role::Button, "white-model-previz")
         .click_accesskit();
     harness.run_steps(2);
-    assert!(app
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .draft()
-        .starts_with("/white-model-previz "));
+    assert!(harness
+        .query_all_by_label("/white-model-previz")
+        .next()
+        .is_some());
+    assert!(app.borrow().as_ref().unwrap().draft().is_empty());
 
     // Reopening clears the search and keeps the first selection.
     harness.get_by_label("选择技能").click_accesskit();
@@ -460,10 +459,15 @@ fn skill_picker_searches_and_multi_selects() {
         .get_by_role_and_label(egui::Role::Button, "brainstorming")
         .click_accesskit();
     harness.run_steps(2);
-    let guard = app.borrow();
-    let draft = guard.as_ref().unwrap().draft();
-    assert!(draft.contains("/brainstorming"));
-    assert!(draft.contains("/white-model-previz"));
+    assert!(harness
+        .query_all_by_label("/brainstorming")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label("/white-model-previz")
+        .next()
+        .is_some());
+    assert!(app.borrow().as_ref().unwrap().draft().is_empty());
 }
 
 #[test]
@@ -598,7 +602,7 @@ fn composer_todo_pill_opens_plan_panel() {
         .next()
         .is_none());
     harness
-        .get_all_by_label_contains("查看计划")
+        .get_all_by_label_contains("当前步骤")
         .next()
         .expect("todo pill")
         .click_accesskit();
@@ -632,6 +636,20 @@ fn files_panel_splitter_resizes_centre() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("README.md").next().is_some());
     assert!(harness.query_all_by_label("main").next().is_none());
+}
+
+#[test]
+fn browser_activity_banner_opens_live_window() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("浏览器活动中").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("浏览器预览").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("实时帧")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("只读").next().is_some());
 }
 
 #[test]
@@ -1814,12 +1832,89 @@ fn slash_picker_inserts_skill() {
         .expect("slash suggestion")
         .click();
     harness.run_steps(2);
-    assert!(app
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .draft()
-        .starts_with("/brainstorming "));
+    assert!(harness
+        .query_all_by_label("/brainstorming")
+        .next()
+        .is_some());
+    assert!(app.borrow().as_ref().unwrap().draft().is_empty());
+}
+
+#[test]
+fn composer_popovers_share_geometry() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(3);
+    let skill = harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索技能")
+        .rect();
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("选择专家").click_accesskit();
+    harness.run_steps(3);
+    let expert = harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索专家")
+        .rect();
+    // Both pickers anchor to the same composer edge and use the same fixed
+    // list height, so their frames must coincide horizontally and vertically.
+    assert!(
+        (skill.left() - expert.left()).abs() <= 1.0,
+        "picker left differs: {} vs {}",
+        skill.left(),
+        expert.left()
+    );
+    assert!(
+        (skill.width() - expert.width()).abs() <= 1.0,
+        "picker width differs: {} vs {}",
+        skill.width(),
+        expert.width()
+    );
+    assert!(
+        (skill.top() - expert.top()).abs() <= 1.0,
+        "picker height differs: top {} vs {}",
+        skill.top(),
+        expert.top()
+    );
+}
+
+#[test]
+fn computer_activity_chip_opens_desktop_window() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("Computer 活动中").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("桌面预览").next().is_some());
+}
+
+#[test]
+fn skill_chip_send_clears_chips() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "brainstorming")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("用它梳理方案");
+    harness.run_steps(1);
+    harness.get_by_label("发送").click_accesskit();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().draft().is_empty());
+    assert!(harness
+        .query_all_by_label("/brainstorming")
+        .next()
+        .is_none());
 }
 
 #[test]
@@ -2070,10 +2165,11 @@ fn slash_picker_answers_the_keyboard() {
     harness.run_steps(2);
     harness.event(key(egui::Key::Enter));
     harness.run_steps(2);
-    assert_eq!(
-        app.borrow().as_ref().unwrap().draft(),
-        "/white-model-previz "
-    );
+    assert!(harness
+        .query_all_by_label("/white-model-previz")
+        .next()
+        .is_some());
+    assert!(app.borrow().as_ref().unwrap().draft().is_empty());
 }
 
 #[test]
@@ -2148,24 +2244,26 @@ fn skill_chip_remove() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
     clear_pending(&mut harness);
-    harness.get_by_role(egui::Role::MultilineTextInput).focus();
-    harness.run_steps(1);
+    stop_demo_turn(&mut harness);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(2);
     harness
-        .get_by_role(egui::Role::MultilineTextInput)
-        .type_text("/brainstorming hello");
-    harness.run_steps(3);
+        .get_by_role_and_label(egui::Role::Button, "brainstorming")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(2);
     assert!(harness
         .query_all_by_label("/brainstorming")
         .next()
         .is_some());
     harness.get_by_label("移除技能").click_accesskit();
     harness.run_steps(2);
-    assert!(!app
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .draft()
-        .starts_with("/brainstorming"));
+    assert!(harness
+        .query_all_by_label("/brainstorming")
+        .next()
+        .is_none());
+    assert!(app.borrow().as_ref().unwrap().draft().is_empty());
 }
 
 #[test]

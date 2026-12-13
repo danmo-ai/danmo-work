@@ -1345,7 +1345,7 @@ fn preview_composer_pickers() {
     std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let mut app: Option<NativeApp> = None;
     let mut harness = Harness::builder()
-        .with_size([1280.0, 860.0])
+        .with_size([1600.0, 900.0])
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
             let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
@@ -1364,6 +1364,15 @@ fn preview_composer_pickers() {
         .render()
         .unwrap()
         .save("../out/run/composer-expert-popover.png")
+        .unwrap();
+    harness.get_by_label("选择专家").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/composer-skill-popover.png")
         .unwrap();
 }
 
@@ -1456,5 +1465,49 @@ fn preview_inspector() {
         .render()
         .unwrap()
         .save("../out/run/inspector.png")
+        .unwrap();
+}
+
+#[test]
+#[ignore = "renders browser activity banner and live preview window"]
+fn preview_browser_live() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(2.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    harness.get_by_label("浏览器活动中").click_accesskit();
+    harness.run_steps(4);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/browser-live.png")
+        .unwrap();
+}
+
+#[test]
+#[ignore = "renders computer activity chip and desktop preview window"]
+fn preview_computer_window() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(2.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    harness.get_by_label("Computer 活动中").click_accesskit();
+    harness.run_steps(4);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/computer-window.png")
         .unwrap();
 }

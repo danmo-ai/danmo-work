@@ -114,6 +114,7 @@ enum FileUiAction {
 }
 
 enum Loaded {
+    Environment(crate::api::EnvironmentStatusDto),
     Sessions {
         sessions: Vec<SessionDto>,
         projects: Vec<ProjectDto>,
@@ -316,10 +317,21 @@ pub struct NativeApp {
     terminal_find_active: usize,
     terminal_scroll_to: Option<usize>,
     terminal_bound: bool,
+    browser_live: crate::browser_live::BrowserLive,
+    browser_window: bool,
+    browser_frame: Option<danmo_ui::image::FrameView>,
+    browser_frame_seq: u64,
+    computer_window: bool,
+    composer_card_rect: egui::Rect,
+    computer_web: Option<danmo_webview::WebViewPanel>,
+    computer_url: String,
+    env_status: Option<crate::api::EnvironmentStatusDto>,
+    env_poll_at: Option<std::time::Instant>,
     prefs_saved: crate::prefs::Prefs,
     prefs_loaded: bool,
     attach_thumbs: HashMap<String, egui::TextureHandle>,
     summon_experts: HashSet<String>,
+    summon_skills: Vec<String>,
     process_fold: HashSet<String>,
     thinking_open: HashSet<i64>,
     timeline_cache: TimelineCache,
@@ -534,10 +546,21 @@ impl NativeApp {
             terminal_find_active: 0,
             terminal_scroll_to: None,
             terminal_bound: false,
+            browser_live: crate::browser_live::BrowserLive::new(),
+            browser_window: false,
+            browser_frame: None,
+            browser_frame_seq: 0,
+            computer_window: false,
+            composer_card_rect: egui::Rect::ZERO,
+            computer_web: None,
+            computer_url: String::new(),
+            env_status: None,
+            env_poll_at: None,
             prefs_saved: crate::prefs::Prefs::default(),
             prefs_loaded: false,
             attach_thumbs: HashMap::new(),
             summon_experts: HashSet::new(),
+            summon_skills: Vec::new(),
             process_fold: HashSet::new(),
             thinking_open: HashSet::new(),
             timeline_cache: TimelineCache::default(),
@@ -730,6 +753,13 @@ impl NativeApp {
                 ..Default::default()
             },
         ];
+        app.env_status = Some(crate::api::EnvironmentStatusDto {
+            profile: "desktop".to_owned(),
+            novnc_url: "http://127.0.0.1:6080/vnc.html".to_owned(),
+            desktop_width: 1280,
+            desktop_height: 800,
+            ..Default::default()
+        });
         app.models = vec![
             ModelDto {
                 id: "claude-sonnet-4.6".to_owned(),
@@ -1665,6 +1695,7 @@ impl NativeApp {
         let agent_id = self.send_agent.clone();
         let model_id = self.effective_model();
         self.summon_experts.clear();
+        self.summon_skills.clear();
         self.draft.clear();
         self.attachments.clear();
         if !self.network {
@@ -2043,6 +2074,7 @@ impl NativeApp {
         }
         let text = format!("{}{}", self.summon_prefix(), text);
         self.summon_experts.clear();
+        self.summon_skills.clear();
         let agent_id = self.compose_agent.clone();
         let model_id = if self.effort == "off" {
             self.compose_model.clone()
@@ -2103,6 +2135,7 @@ impl NativeApp {
     fn send(&mut self) {
         let text = format!("{}{}", self.summon_prefix(), self.draft.trim());
         self.summon_experts.clear();
+        self.summon_skills.clear();
         if (text.trim().is_empty() && self.attachments.is_empty()) || self.sending {
             return;
         }
@@ -2469,6 +2502,9 @@ impl NativeApp {
                         self.diff = Some(diff);
                     }
                 }
+                Loaded::Environment(status) => {
+                    self.env_status = Some(status);
+                }
                 Loaded::ChangesFailed { error } => {
                     self.changes_loading = false;
                     self.changes_error = Some(error);
@@ -2693,9 +2729,32 @@ impl NativeApp {
         }
     }
 
-    fn summon_prefix(&self) -> String {
+    fn summon_prefix(&mut self) -> String {
+        let mut prefix = String::new();
+        if !self.summon_skills.is_empty() {
+            let mut lines = Vec::new();
+            for id in &self.summon_skills {
+                let name = self
+                    .skills
+                    .value()
+                    .and_then(|skills| skills.iter().find(|skill| &skill.id == id))
+                    .map(|skill| {
+                        if skill.name.is_empty() {
+                            skill.id.clone()
+                        } else {
+                            skill.name.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| id.clone());
+                lines.push(format!("使用「{name}」技能完成以下任务。"));
+            }
+            prefix.push_str(&format!(
+                "{}\n请先 read_skill 加载该技能说明，再执行。\n\n",
+                lines.join("\n")
+            ));
+        }
         if self.summon_experts.is_empty() {
-            return String::new();
+            return prefix;
         }
         let mut lines = Vec::new();
         for id in &self.summon_experts {
@@ -3351,6 +3410,61 @@ impl NativeApp {
     }
 
     pub fn show_ui(&mut self, root: &mut egui::Ui) {
+        if self.browser_window {
+            if self.network {
+                if self.browser_live.idle() {
+                    if let Some(session) = self.selected.clone() {
+                        self.browser_live.connect(self.api.base(), &session);
+                    }
+                }
+                self.browser_live.poll();
+            } else if self.browser_live.frame.is_none() {
+                self.browser_live
+                    .feed_demo_frame(crate::browser_live::demo_browser_frame());
+            }
+        } else if !self.browser_live.idle() {
+            self.browser_live.disconnect();
+        }
+        let computer_active = self.computer_activity();
+        if self.network && (self.computer_window || computer_active) {
+            let due = self
+                .env_poll_at
+                .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(4));
+            if due {
+                self.env_poll_at = Some(std::time::Instant::now());
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    if let Ok(status) = api.environment_status() {
+                        let _ = tx.send(Loaded::Environment(status));
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if self.computer_window {
+            if let Some(status) = &self.env_status {
+                if !status.novnc_url.is_empty() {
+                    let join = if status.novnc_url.contains('?') {
+                        "&"
+                    } else {
+                        "?"
+                    };
+                    let url = format!(
+                        "{}{join}autoconnect=1&resize=scale&view_only=0",
+                        status.novnc_url
+                    );
+                    if self.computer_url != url {
+                        self.computer_url = url.clone();
+                        self.computer_web = Some(danmo_webview::WebViewPanel::new(url));
+                    }
+                }
+            }
+        } else if self.computer_web.is_some() {
+            self.computer_web = None;
+            self.computer_url.clear();
+        }
         let ctx = root.ctx().clone();
         #[cfg(not(target_os = "macos"))]
         window_resize_handles(&ctx);
@@ -4128,6 +4242,132 @@ impl NativeApp {
             });
             self.inspector_open = panel_open;
         }
+        let mut computer_open = self.computer_window;
+        let (desktop_w, desktop_h) = self
+            .env_status
+            .as_ref()
+            .filter(|status| status.desktop_width > 0 && status.desktop_height > 0)
+            .map(|status| (status.desktop_width as f32, status.desktop_height as f32))
+            .unwrap_or((1280.0, 800.0));
+        egui::Window::new(t!("桌面预览"))
+            .id(root.make_persistent_id("native-computer-window"))
+            .open(&mut computer_open)
+            .order(egui::Order::Foreground)
+            .default_size(fit_window_size(desktop_w, desktop_h, ctx.content_rect()))
+            .default_pos([300.0, 70.0])
+            .min_size([640.0, 480.0])
+            .resizable(true)
+            .show(&ctx, |ui| match &self.env_status {
+                Some(status) if !status.novnc_url.is_empty() => {
+                    if let Some(panel) = &mut self.computer_web {
+                        panel.show(ui);
+                    }
+                }
+                Some(status) => {
+                    Notice::info(t!("桌面环境未就绪"))
+                        .body(if status.degraded && !status.degraded_reason.is_empty() {
+                            status.degraded_reason.as_str()
+                        } else {
+                            t!("需要 desktop profile 的沙箱容器；当前为 cli 或容器未运行。")
+                        })
+                        .show(ui);
+                }
+                None => {
+                    EmptyState::new(Icon::Terminal, t!("等待桌面环境状态"))
+                        .description(t!("连接后端后显示 noVNC 桌面画面。"))
+                        .show(ui);
+                }
+            });
+        self.computer_window = computer_open;
+        let mut browser_open = self.browser_window;
+        let mut browser_reconnect = false;
+        egui::Window::new(t!("浏览器预览"))
+            .id(root.make_persistent_id("native-browser-live-window"))
+            .open(&mut browser_open)
+            .order(egui::Order::Foreground)
+            .default_size(fit_window_size(960.0, 640.0, ctx.content_rect()))
+            .default_pos([360.0, 90.0])
+            .min_size([420.0, 320.0])
+            .resizable(true)
+            .show(&ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let state = self.browser_live.status.state.as_str();
+                    Badge::new(match state {
+                        "live" => t!("实时"),
+                        "connecting" => t!("连接中"),
+                        "closed" => t!("已关闭"),
+                        _ => t!("错误"),
+                    })
+                    .tone(match state {
+                        "live" => Tone::Success,
+                        "connecting" => Tone::Accent,
+                        "closed" => Tone::Neutral,
+                        _ => Tone::Danger,
+                    })
+                    .bordered(false)
+                    .show(ui);
+                    Badge::new(t!("只读")).bordered(false).show(ui);
+                    let page = if self.browser_live.status.title.is_empty() {
+                        self.browser_live.status.url.clone()
+                    } else {
+                        self.browser_live.status.title.clone()
+                    };
+                    if !page.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(page)
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(theme.palette.label_secondary),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if IconButton::new(Icon::Refresh, t!("重连"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            browser_reconnect = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                if let Some(error) = self.browser_live.status.error.clone() {
+                    Notice::danger(t!("浏览器预览不可用"))
+                        .body(error.as_str())
+                        .show(ui);
+                    ui.add_space(6.0);
+                }
+                if self.browser_live.status.state == "closed" {
+                    Notice::info(t!("页面已关闭"))
+                        .body(t!("显示关闭前的最后一帧。"))
+                        .show(ui);
+                    ui.add_space(6.0);
+                }
+                if let Some(bytes) = self.browser_live.frame.clone() {
+                    if self.browser_frame_seq != self.browser_live.frame_seq {
+                        self.browser_frame_seq = self.browser_live.frame_seq;
+                        let view = self
+                            .browser_frame
+                            .get_or_insert_with(danmo_ui::image::FrameView::new);
+                        let _ = view.update(ui.ctx(), &bytes);
+                    }
+                    if let Some(view) = &mut self.browser_frame {
+                        if view.show(ui).is_none() {
+                            EmptyState::new(Icon::Image, t!("等待 Agent 打开页面")).show(ui);
+                        }
+                    }
+                } else {
+                    EmptyState::new(Icon::Image, t!("等待 Agent 打开页面"))
+                        .description(t!("Agent 打开浏览器页面后，这里显示实时画面。"))
+                        .show(ui);
+                }
+            });
+        self.browser_window = browser_open;
+        if browser_reconnect {
+            self.browser_live.disconnect();
+        }
         if let Some(text) = plan_prefill {
             self.draft = text;
             self.toasts.success(&self.ctx, "计划已填入输入框");
@@ -4374,14 +4614,7 @@ impl NativeApp {
                         }
                         ui.add_space(8.0);
                     }
-                    let skill_tokens: Vec<String> = self
-                        .draft
-                        .split_whitespace()
-                        .take_while(|token| token.starts_with('/'))
-                        .map(|token| token.trim_start_matches('/').to_owned())
-                        // A bare "/" is the picker opening, not a skill.
-                        .filter(|token| !token.is_empty())
-                        .collect();
+                    let skill_tokens: Vec<String> = self.summon_skills.clone();
                     let experts: Vec<(String, String)> = self
                         .agents
                         .iter()
@@ -4509,10 +4742,106 @@ impl NativeApp {
                             let mut effort_changed = false;
                             let mut model_changed = false;
                             let mut open_plan = false;
+                            let mut open_browser_window = false;
+                            let mut open_computer_window = false;
+                            let browser_active = self.browser_activity()
+                                || (self.browser_window
+                                    && self.browser_live.status.state == "live");
                             let mut skill_anchor: Option<egui::Rect> = None;
                             let mut expert_anchor: Option<egui::Rect> = None;
                             let composer_anchor = ui.cursor().min;
                             let plan_doc = self.plan_doc_resolved();
+                            // Status strip above the composer card: compact
+                            // content-hugging chips, never a full-width banner.
+                            if turn_running || browser_active || pending_count > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if turn_running || pending_count > 0 {
+                                        let meta = if pending_count > 0 {
+                                            format!("{} {}", pending_count, t!("项待处理"))
+                                        } else {
+                                            String::new()
+                                        };
+                                        StatusChip::new(t!("Agent 运行中"))
+                                            .pulse(turn_running)
+                                            .tone(if turn_running {
+                                                Tone::Accent
+                                            } else {
+                                                Tone::Warning
+                                            })
+                                            .meta(&meta)
+                                            .show(ui);
+                                    }
+                                    if browser_active {
+                                        let page = if self.browser_live.status.title.is_empty() {
+                                            self.browser_live.status.url.clone()
+                                        } else {
+                                            self.browser_live.status.title.clone()
+                                        };
+                                        if StatusChip::new(t!("浏览器活动中"))
+                                            .pulse(true)
+                                            .meta(&page)
+                                            .actionable(true)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            open_browser_window = true;
+                                        }
+                                    }
+                                    if computer_active || self.computer_window {
+                                        let geometry = self
+                                            .env_status
+                                            .as_ref()
+                                            .filter(|status| status.desktop_width > 0)
+                                            .map(|status| {
+                                                format!(
+                                                    "{}×{}",
+                                                    status.desktop_width, status.desktop_height
+                                                )
+                                            })
+                                            .unwrap_or_default();
+                                        if StatusChip::new(t!("Computer 活动中"))
+                                            .pulse(true)
+                                            .meta(&geometry)
+                                            .actionable(true)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            open_computer_window = true;
+                                        }
+                                    }
+                                    if turn_running {
+                                        if let Some(doc) = &plan_doc {
+                                            let unfinished = doc
+                                                .todos
+                                                .iter()
+                                                .filter(|todo| {
+                                                    !crate::plan::is_finished(&todo.status)
+                                                })
+                                                .count();
+                                            if unfinished > 0 {
+                                                let current = crate::plan::current_todo(&doc.todos)
+                                                    .expect("unfinished");
+                                                let done = doc.todos.len() - unfinished;
+                                                let meta = format!(
+                                                    "{done}/{} · {}",
+                                                    doc.todos.len(),
+                                                    current.content
+                                                );
+                                                if StatusChip::new(t!("当前步骤"))
+                                                    .meta(&meta)
+                                                    .actionable(true)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    open_plan = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.add_space(8.0);
+                            }
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
                                     .floating(true)
@@ -4535,159 +4864,6 @@ impl NativeApp {
                                             && (self.selected.is_some() || self.compose_open),
                                     )
                                     .top(|ui| {
-                                        if turn_running || pending_count > 0 {
-                                            let (fill, color) = if turn_running {
-                                                (palette.accent_surface, palette.label_primary)
-                                            } else {
-                                                (palette.warning_surface, palette.warning)
-                                            };
-                                            egui::Frame::new()
-                                                .fill(fill)
-                                                .inner_margin(Margin::symmetric(14, 8))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        if turn_running {
-                                                            let (slot, _) = ui.allocate_exact_size(
-                                                                egui::Vec2::splat(14.0),
-                                                                egui::Sense::hover(),
-                                                            );
-                                                            danmo_ui::widgets::pulse_dot(
-                                                                ui,
-                                                                slot.center(),
-                                                                palette.accent,
-                                                                3.0,
-                                                            );
-                                                            ui.add_space(6.0);
-                                                            ui.label(
-                                                                RichText::new(t!("Agent 运行中"))
-                                                                    .font(
-                                                                        danmo_ui::theme(ui.ctx())
-                                                                            .font_id(
-                                                                                TextRole::Caption,
-                                                                            ),
-                                                                    )
-                                                                    .strong()
-                                                                    .color(color),
-                                                            );
-                                                        }
-                                                        if pending_count > 0 {
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "{} {} 项待处理",
-                                                                    if turn_running {
-                                                                        "·"
-                                                                    } else {
-                                                                        ""
-                                                                    },
-                                                                    pending_count
-                                                                ))
-                                                                .font(
-                                                                    danmo_ui::theme(ui.ctx())
-                                                                        .font_id(TextRole::Caption),
-                                                                )
-                                                                .color(color),
-                                                            );
-                                                        }
-                                                        // Reference todo pill: the step in hand
-                                                        // plus progress, opening the Plan panel.
-                                                        if turn_running {
-                                                            if let Some(doc) = &plan_doc {
-                                                                let unfinished = doc
-                                                                    .todos
-                                                                    .iter()
-                                                                    .filter(|todo| {
-                                                                        !crate::plan::is_finished(
-                                                                            &todo.status,
-                                                                        )
-                                                                    })
-                                                                    .count();
-                                                                if unfinished > 0 {
-                                                                    let current =
-                                                                        crate::plan::current_todo(
-                                                                            &doc.todos,
-                                                                        )
-                                                                        .expect("unfinished");
-                                                                    let done =
-                                                                        doc.todos.len() - unfinished;
-                                                                    ui.add_space(10.0);
-                                                                    let chip = egui::Frame::new()
-                                                                        .fill(palette.bg_base)
-                                                                        .corner_radius(
-                                                                            egui::CornerRadius::same(
-                                                                                theme.radius.button,
-                                                                            ),
-                                                                        )
-                                                                        .inner_margin(
-                                                                            Margin::symmetric(8, 3),
-                                                                        )
-                                                                        .show(ui, |ui| {
-                                                                            ui.horizontal(|ui| {
-                                                                                danmo_ui::widgets::ProgressCircle::new(
-                                                                                    done as f32
-                                                                                        / doc.todos.len()
-                                                                                            as f32,
-                                                                                )
-                                                                                .show(ui);
-                                                                                ui.add_space(6.0);
-                                                                                ui.allocate_ui_with_layout(
-                                                                                    egui::Vec2::new(220.0, 18.0),
-                                                                                    Layout::left_to_right(Align::Center),
-                                                                                    |ui| {
-                                                                                        ui.add(
-                                                                                            egui::Label::new(
-                                                                                                RichText::new(current.content.as_str())
-                                                                                                    .font(theme.font_id(TextRole::Caption))
-                                                                                                    .color(palette.label_primary),
-                                                                                            )
-                                                                                            .truncate(),
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                ui.add_space(6.0);
-                                                                                Badge::new(format!(
-                                                                                    "{done}/{}",
-                                                                                    doc.todos.len()
-                                                                                ))
-                                                                                .tone(Tone::Accent)
-                                                                                .bordered(false)
-                                                                                .show(ui);
-                                                                                let (slot, _) = ui.allocate_exact_size(
-                                                                                    egui::Vec2::splat(12.0),
-                                                                                    egui::Sense::hover(),
-                                                                                );
-                                                                                Icon::ChevronRight.paint(
-                                                                                    ui.painter(),
-                                                                                    egui::Rect::from_center_size(
-                                                                                        slot.center(),
-                                                                                        egui::Vec2::splat(10.0),
-                                                                                    ),
-                                                                                    palette.label_tertiary,
-                                                                                );
-                                                                            });
-                                                                        })
-                                                                        .response
-                                                                        .interact(egui::Sense::click());
-                                                                    chip.widget_info(|| {
-                                                                        egui::WidgetInfo::labeled(
-                                                                            egui::Role::Button,
-                                                                            true,
-                                                                            format!(
-                                                                                "{} {}",
-                                                                                t!("查看计划"),
-                                                                                current.content
-                                                                            ),
-                                                                        )
-                                                                    });
-                                                                    if chip.clicked() {
-                                                                        open_plan = true;
-                                                                    }
-                                                                    chip.on_hover_text(t!("查看计划"));
-                                                                }
-                                                            }
-                                                        }
-                                                    });
-                                                });
-                                        }
                                         if has_skill_chips || has_expert_chips {
                                             egui::Frame::new()
                                                 .inner_margin(Margin::symmetric(14, 4))
@@ -4704,18 +4880,22 @@ impl NativeApp {
                                                                 ))
                                                                 .show(ui, |ui| {
                                                                     ui.horizontal(|ui| {
-                                                                        let (slot, _) = ui.allocate_exact_size(
-                                                                            egui::Vec2::splat(14.0),
-                                                                            egui::Sense::hover(),
-                                                                        );
+                                                                        let (slot, _) = ui
+                                                                            .allocate_exact_size(
+                                                                                egui::Vec2::splat(
+                                                                                    14.0,
+                                                                                ),
+                                                                                egui::Sense::hover(
+                                                                                ),
+                                                                            );
                                                                         Icon::Star.paint(
-                                                                            ui.painter(),
-                                                                            egui::Rect::from_center_size(
-                                                                                slot.center(),
-                                                                                egui::Vec2::splat(12.0),
-                                                                            ),
-                                                                            palette.accent,
-                                                                        );
+                                                                    ui.painter(),
+                                                                    egui::Rect::from_center_size(
+                                                                        slot.center(),
+                                                                        egui::Vec2::splat(12.0),
+                                                                    ),
+                                                                    palette.accent,
+                                                                );
                                                                         ui.add_space(6.0);
                                                                         ui.label(
                                                                     RichText::new(format!(
@@ -4754,18 +4934,22 @@ impl NativeApp {
                                                                 ))
                                                                 .show(ui, |ui| {
                                                                     ui.horizontal(|ui| {
-                                                                        let (slot, _) = ui.allocate_exact_size(
-                                                                            egui::Vec2::splat(14.0),
-                                                                            egui::Sense::hover(),
-                                                                        );
+                                                                        let (slot, _) = ui
+                                                                            .allocate_exact_size(
+                                                                                egui::Vec2::splat(
+                                                                                    14.0,
+                                                                                ),
+                                                                                egui::Sense::hover(
+                                                                                ),
+                                                                            );
                                                                         Icon::Users.paint(
-                                                                            ui.painter(),
-                                                                            egui::Rect::from_center_size(
-                                                                                slot.center(),
-                                                                                egui::Vec2::splat(12.0),
-                                                                            ),
-                                                                            palette.accent,
-                                                                        );
+                                                                    ui.painter(),
+                                                                    egui::Rect::from_center_size(
+                                                                        slot.center(),
+                                                                        egui::Vec2::splat(12.0),
+                                                                    ),
+                                                                    palette.accent,
+                                                                );
                                                                         ui.add_space(6.0);
                                                                         ui.label(
                                                                     RichText::new(name)
@@ -4819,11 +5003,14 @@ impl NativeApp {
                                             self.show_experts = false;
                                             self.skill_query.clear();
                                         }
-                                        let expert_button = IconButton::new(Icon::Users, "选择专家")
-                                            .size(ControlSize::Large)
-                                            .selected(self.show_experts || has_expert_chips)
-                                            .enabled(can_delegate && !turn_running && !dock_open)
-                                            .show(ui);
+                                        let expert_button =
+                                            IconButton::new(Icon::Users, "选择专家")
+                                                .size(ControlSize::Large)
+                                                .selected(self.show_experts || has_expert_chips)
+                                                .enabled(
+                                                    can_delegate && !turn_running && !dock_open,
+                                                )
+                                                .show(ui);
                                         expert_anchor = Some(expert_button.rect);
                                         if expert_button.clicked() {
                                             self.show_experts = !self.show_experts;
@@ -5141,15 +5328,32 @@ impl NativeApp {
                                 composer = composer.queue_label(t!("排队"));
                             }
                             let result = composer.show(ui);
+                            self.composer_card_rect = result.response.rect;
                             if effort_changed || model_changed {
                                 self.persist_session_model();
                             }
                             if open_plan {
                                 self.open_right_tab(TAB_PLAN);
                             }
+                            if open_browser_window {
+                                self.browser_window = true;
+                            }
+                            if open_computer_window {
+                                self.computer_window = true;
+                            }
                             // Pickers float above the Composer like the reference popovers;
                             // they must never push the timeline content around.
-                            let picker_pos = egui::pos2(composer_anchor.x, composer_anchor.y - 8.0);
+                            // Anchor to the measured composer card rect so the
+                            // popovers align in every layout, theme and width.
+                            let card = if self.composer_card_rect.is_positive() {
+                                self.composer_card_rect
+                            } else {
+                                egui::Rect::from_min_size(
+                                    egui::pos2(composer_anchor.x + 18.0, composer_anchor.y),
+                                    egui::vec2((composer_width - 36.0).max(240.0), 0.0),
+                                )
+                            };
+                            let picker_pos = egui::pos2(card.left(), card.top() - 8.0);
                             let click_pos = ui.input(|i| {
                                 i.pointer
                                     .any_click()
@@ -5160,25 +5364,24 @@ impl NativeApp {
                                 self.ensure_composer_skills();
                                 let skills = self.skills.value().cloned().unwrap_or_default();
                                 let mut result = crate::widgets::PickerResult::default();
-                                let response = egui::Area::new(
-                                    ui.make_persistent_id("native-skill-popover"),
-                                )
-                                .order(egui::Order::Foreground)
-                                .fixed_pos(picker_pos)
-                                .pivot(egui::Align2::LEFT_BOTTOM)
-                                .show(ui.ctx(), |ui| {
-                                    let max_w = composer_width.max(240.0);
-                                    ui.set_max_width(max_w.min(720.0));
-                                    result = skill_picker(
-                                        ui,
-                                        &skills,
-                                        &skill_tokens,
-                                        &mut self.skill_query,
-                                    );
-                                })
-                                .response;
+                                let response =
+                                    egui::Area::new(ui.make_persistent_id("native-skill-popover"))
+                                        .order(egui::Order::Foreground)
+                                        .fixed_pos(picker_pos)
+                                        .pivot(egui::Align2::LEFT_BOTTOM)
+                                        .show(ui.ctx(), |ui| {
+                                            ui.set_width(card.width());
+                                            ui.set_max_width(card.width());
+                                            result = skill_picker(
+                                                ui,
+                                                &skills,
+                                                &skill_tokens,
+                                                &mut self.skill_query,
+                                            );
+                                        })
+                                        .response;
                                 if let Some(id) = result.picked {
-                                    toggle_skill_token(&mut self.draft, &id);
+                                    toggle_skill_token(&mut self.summon_skills, &id);
                                 }
                                 if result.closed {
                                     self.show_skills = false;
@@ -5199,24 +5402,23 @@ impl NativeApp {
                             if self.show_experts && can_delegate && !turn_running && !dock_open {
                                 let experts = self.agents.clone();
                                 let mut result = crate::widgets::PickerResult::default();
-                                let response = egui::Area::new(
-                                    ui.make_persistent_id("native-expert-popover"),
-                                )
-                                .order(egui::Order::Foreground)
-                                .fixed_pos(picker_pos)
-                                .pivot(egui::Align2::LEFT_BOTTOM)
-                                .show(ui.ctx(), |ui| {
-                                    let max_w = composer_width.max(240.0);
-                                    ui.set_max_width(max_w.min(720.0));
-                                    result = expert_picker(
-                                        ui,
-                                        &experts,
-                                        &self.summon_experts,
-                                        lead_id.as_str(),
-                                        &mut self.expert_query,
-                                    );
-                                })
-                                .response;
+                                let response =
+                                    egui::Area::new(ui.make_persistent_id("native-expert-popover"))
+                                        .order(egui::Order::Foreground)
+                                        .fixed_pos(picker_pos)
+                                        .pivot(egui::Align2::LEFT_BOTTOM)
+                                        .show(ui.ctx(), |ui| {
+                                            ui.set_width(card.width());
+                                            ui.set_max_width(card.width());
+                                            result = expert_picker(
+                                                ui,
+                                                &experts,
+                                                &self.summon_experts,
+                                                lead_id.as_str(),
+                                                &mut self.expert_query,
+                                            );
+                                        })
+                                        .response;
                                 if let Some(id) = result.picked {
                                     if !self.summon_experts.remove(&id) {
                                         self.summon_experts.insert(id);
@@ -5251,7 +5453,7 @@ impl NativeApp {
                                     .show(ui.ctx(), |ui| {
                                         let max_w = composer_width.max(240.0);
                                         ui.set_max_width(max_w.min(460.0));
-                                WorkspacePane::new()
+                                        WorkspacePane::new()
                                             .floating(true)
                                             .padding(6, 6)
                                             .margin(0, 0)
@@ -5348,7 +5550,7 @@ impl NativeApp {
                                                         )
                                                         .color(palette.label_quaternary),
                                                 );
-                                });
+                                            });
                                     })
                                     .response;
                                     if let Some(pos) = click_pos {
@@ -5357,7 +5559,10 @@ impl NativeApp {
                                         }
                                     }
                                     if let Some(id) = pick {
-                                        self.draft = format!("/{id} ");
+                                        if !self.summon_skills.contains(&id) {
+                                            self.summon_skills.push(id);
+                                        }
+                                        self.draft.clear();
                                     }
                                 }
                             }
@@ -5369,7 +5574,7 @@ impl NativeApp {
                                 stop_turn = running_turn;
                             }
                             if let Some(id) = remove_skill {
-                                toggle_skill_token(&mut self.draft, &id);
+                                toggle_skill_token(&mut self.summon_skills, &id);
                             }
                             if let Some(id) = remove_expert {
                                 self.summon_experts.remove(&id);
@@ -9705,6 +9910,58 @@ impl NativeApp {
         pending_action
     }
 
+    /// Computer desktop in use: a computer tool call is running, or the turn
+    /// is running and has already driven the desktop.
+    fn computer_activity(&self) -> bool {
+        let mut seen = false;
+        let mut running = false;
+        for event in &self.events {
+            let name = event
+                .payload
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if name != "computer" {
+                continue;
+            }
+            if event.kind == "tool.running" {
+                seen = true;
+                running = true;
+            }
+            if event.kind == "tool.completed" || event.kind == "tool.error" {
+                seen = true;
+                running = false;
+            }
+        }
+        running || (seen && self.turns.iter().any(|turn| turn.status == "running"))
+    }
+
+    /// Browser page alive: browser activity newer than the last browser_close.
+    fn browser_activity(&self) -> bool {
+        let mut active = false;
+        for event in &self.events {
+            let name = event
+                .payload
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if event.kind == "tool.running"
+                && matches!(
+                    name,
+                    "browser_navigate" | "browser_act" | "browser_snapshot" | "browser_screenshot"
+                )
+            {
+                active = true;
+            }
+            if name == "browser_close"
+                && (event.kind == "tool.completed" || event.kind == "tool.error")
+            {
+                active = false;
+            }
+        }
+        active
+    }
+
     /// Plan artifact session-wide; todos fall back to the active turn's latest
     /// todowrite, exactly like the reference Plan panel.
     fn plan_doc_resolved(&self) -> Option<crate::plan::PlanDoc> {
@@ -11633,18 +11890,11 @@ impl eframe::App for NativeApp {
 }
 
 /// A summonable expert: avatar initial, name, and a check once summoned.
-fn toggle_skill_token(draft: &mut String, id: &str) {
-    let token = format!("/{id}");
-    let selected = draft
-        .split_whitespace()
-        .take_while(|part| part.starts_with('/'))
-        .any(|part| part == token);
-    if selected {
-        *draft = draft
-            .replacen(format!("{token} ").as_str(), "", 1)
-            .replacen(token.as_str(), "", 1);
+fn toggle_skill_token(skills: &mut Vec<String>, id: &str) {
+    if let Some(position) = skills.iter().position(|skill| skill == id) {
+        skills.remove(position);
     } else {
-        *draft = format!("{token} {}", draft);
+        skills.push(id.to_owned());
     }
 }
 
@@ -11667,6 +11917,14 @@ fn session_state(
         "completed" => (Tone::Success, ""),
         _ => (Tone::Neutral, ""),
     }
+}
+
+/// Scale a desired window size to fit 85% of the screen, never upscaling.
+fn fit_window_size(width: f32, height: f32, screen: egui::Rect) -> [f32; 2] {
+    let scale = (screen.width() * 0.85 / width)
+        .min(screen.height() * 0.85 / height)
+        .min(1.0);
+    [width * scale, height * scale]
 }
 
 /// Split a Composer model id into base id and thinking-level suffix. Model ids
@@ -12924,6 +13182,30 @@ fn demo_events() -> Vec<EventDto> {
                 }
             }),
             created_at: Some("2026-12-08T12:05:00Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 9,
+            kind: "tool.running".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-9",
+                "name": "browser_navigate",
+                "input": { "url": "https://example.com/weather" }
+            }),
+            created_at: Some("2026-12-08T12:06:00Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 10,
+            kind: "tool.running".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-demo-10",
+                "name": "computer",
+                "input": { "action": "screenshot" }
+            }),
+            created_at: Some("2026-12-08T12:07:00Z".to_owned()),
             ..Default::default()
         },
     ]
