@@ -7,6 +7,8 @@ import FileTreeNodes, { type FileNode } from '@/components/center/FileTreeNodes.
 
 const props = defineProps<{
   projectId: string
+  /** File currently shown in the viewer beside the tree. */
+  activePath?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -18,8 +20,15 @@ const { t } = useI18n()
 const rootNodes = ref<FileNode[]>([])
 const loading = ref(false)
 const expanded = ref<Record<string, boolean>>({})
-const selectedPath = ref<string | null>(null)
+const selectedPath = ref<string | null>(props.activePath ?? null)
 const childrenCache = ref<Record<string, FileNode[]>>({})
+
+watch(
+  () => props.activePath,
+  (path) => {
+    selectedPath.value = path ?? null
+  },
+)
 
 const projectId = computed(() => props.projectId)
 
@@ -36,7 +45,7 @@ async function refresh() {
   loading.value = true
   expanded.value = {}
   childrenCache.value = {}
-  selectedPath.value = null
+  selectedPath.value = props.activePath ?? null
   try {
     rootNodes.value = asArray(await fetchJSON<FileNode[]>(`/projects/${projectId.value}/files`))
   } catch {

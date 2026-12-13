@@ -45,7 +45,7 @@ const { t } = useI18n()
 const workspaceUi = useWorkspaceUiStore()
 const sessions = useSessionsStore()
 const aiReview = useStageAiReviewStore()
-const { stage, stageReloadToken, layoutMode } = storeToRefs(workspaceUi)
+const { stage, stageReloadToken } = storeToRefs(workspaceUi)
 const { pending: pendingAiReview, afterTurn: aiReviewAfterTurn } = storeToRefs(aiReview)
 const lastFinishedTurnId = ref<string | null>(null)
 const bannerBusy = ref(false)
@@ -445,7 +445,7 @@ defineExpose({ save })
 </script>
 
 <template>
-  <section v-if="stage" class="file-stage" :class="{ 'is-immersive': layoutMode === 'immersive' }">
+  <section v-if="stage" class="file-stage">
     <header class="file-stage__chrome">
       <input
         v-model="uriInput"
@@ -539,12 +539,6 @@ defineExpose({ save })
           @click="exportPdf"
         >
           {{ t('office.exportPdf') }}
-        </button>
-        <button
-          class="file-stage__btn"
-          @click="workspaceUi.layoutMode = layoutMode === 'immersive' ? 'stage' : 'immersive'"
-        >
-          {{ layoutMode === 'immersive' ? t('office.exitImmersive') : t('office.immersive') }}
         </button>
         <button class="file-stage__btn" @click="close">{{ t('office.close') }}</button>
       </div>
@@ -713,9 +707,6 @@ defineExpose({ save })
   border-left: 1px solid var(--dq-separator-light);
   border-right: 1px solid var(--dq-separator-light);
 }
-.file-stage.is-immersive {
-  border: 0;
-}
 .file-stage__ai-banner {
   display: flex;
   align-items: center;
@@ -740,7 +731,8 @@ defineExpose({ save })
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--dq-separator-light);
   background: color-mix(in srgb, var(--dq-bg-elevated) 55%, transparent);

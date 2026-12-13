@@ -35,11 +35,36 @@ fn open(module: Module) -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>
 fn module_menu_is_present_in_rail_footer() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    assert!(
-        harness.query_all_by_label("模块").next().is_some(),
-        "rail footer should expose the module menu"
-    );
+    // One icon opens every module; Settings sits beside the others.
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("设置").next().is_some());
+    assert!(harness.query_all_by_label("技能").next().is_some());
+}
+
+#[test]
+fn all_module_pages_share_refresh_and_back_actions() {
+    for module in [
+        Module::Workers,
+        Module::Knowledge,
+        Module::Skills,
+        Module::Plugins,
+        Module::Mcp,
+        Module::Automations,
+        Module::Usage,
+    ] {
+        let (mut harness, _app) = open(module);
+        assert!(
+            harness.query_all_by_label("刷新").next().is_some(),
+            "{module:?}"
+        );
+        harness.get_by_label("返回会话").click_accesskit();
+        harness.run_steps(3);
+        assert!(
+            harness.query_all_by_label("返回会话").next().is_none(),
+            "{module:?} should navigate back to Sessions"
+        );
+    }
 }
 
 #[test]
@@ -101,10 +126,7 @@ fn plugins_module_shows_components() {
     let (harness, _app) = open(Module::Plugins);
     assert!(harness.query_all_by_label("artcraft").next().is_some());
     assert!(harness.query_all_by_label("组件").next().is_some());
-    assert!(harness
-        .query_all_by_label_contains("Skills: artcraft")
-        .next()
-        .is_some());
+    assert!(harness.query_all_by_label("wordcraft").next().is_some());
 }
 
 #[test]
@@ -127,7 +149,10 @@ fn mcp_module_expands_tools() {
 fn automations_module_shows_schedule() {
     let (harness, _app) = open(Module::Automations);
     assert!(harness.query_all_by_label("每日发布清单").next().is_some());
-    assert!(harness.query_all_by_label("0 9 * * *").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "Cron")
+        .next()
+        .is_some());
     assert!(harness.query_all_by_label("立即运行").next().is_some());
 }
 
@@ -163,11 +188,11 @@ fn automation_create_and_delete() {
         .type_text("nightly");
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::MultilineTextInput, "Prompt")
+        .get_by_role_and_label(egui::Role::TextInput, "Prompt")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::MultilineTextInput, "Prompt")
+        .get_by_role_and_label(egui::Role::TextInput, "Prompt")
         .type_text("summarize");
     harness.run_steps(1);
     harness.get_by_label("保存").click_accesskit();

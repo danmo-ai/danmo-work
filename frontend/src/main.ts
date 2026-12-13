@@ -24,11 +24,15 @@ import '@/styles/work.css'
 document.documentElement.classList.add('dq-mac', 'dark')
 
 function isRecoverableRuntimeError(err: unknown): boolean {
-  if (!err) return false
+  // Resource-load error events carry no error object, and browsers report
+  // benign layout notifications as null errors. Neither should blank the shell.
+  if (err === null || err === undefined) return true
   // API / network failures must not blank the whole desktop shell.
   if (typeof err === 'object' && err !== null && 'status' in err && 'path' in err) return true
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
   return (
+    msg.includes('resizeobserver loop') ||
+    msg.includes('script error') ||
     msg.includes('not found') ||
     msg.includes('readonly database') ||
     msg.includes('database not writable') ||
@@ -41,8 +45,10 @@ function isRecoverableRuntimeError(err: unknown): boolean {
 
 function showFatalError(err: unknown) {
   if (isRecoverableRuntimeError(err)) {
-    // eslint-disable-next-line no-console
-    console.error('[runtime]', err)
+    if (err !== null && err !== undefined) {
+      // eslint-disable-next-line no-console
+      console.error('[runtime]', err)
+    }
     return
   }
   const container = document.getElementById('app')

@@ -1,10 +1,13 @@
 //! Plugins (插件): master-detail list + metadata pane, mirroring the Web view.
 
-use danmo_ui::egui::{self, Margin, RichText, ScrollArea};
+use danmo_ui::egui::{self, RichText, ScrollArea};
 use danmo_ui::prelude::*;
 
 use super::dto::Plugin;
-use super::{avatar, field_label, split_page, ModuleCtx, Remote};
+use super::{
+    detail_empty, detail_header, info_row, list_header, list_row, page_shell, section, split_page,
+    Module, ModuleCtx, Remote,
+};
 
 #[derive(Default)]
 pub struct PluginsModule {
@@ -15,7 +18,7 @@ pub struct PluginsModule {
 }
 
 impl PluginsModule {
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
         if !ctx.network {
             self.seed_demo();
         }
@@ -26,166 +29,223 @@ impl PluginsModule {
         }
         let selected = self.selected.clone();
         let mut select: Option<String> = None;
+        let mut refresh = false;
         let mut market = self.market_tab;
-        split_page(
+        let back = std::cell::Cell::new(false);
+        let theme = ctx.theme;
+        page_shell(
             ui,
-            "native-plugins-split",
+            theme,
+            Module::Plugins.icon(),
+            crate::i18n::tr("插件"),
+            crate::i18n::tr("插件把技能、专家和连接器打包分发；已安装的插件在这里查看。"),
             |ui| {
-                ui.label(
-                    RichText::new(crate::i18n::tr("插件"))
-                        .size(14.0)
-                        .strong()
-                        .color(ctx.theme.palette.label_primary),
-                );
-                ui.add_space(8.0);
-                let tabs = [(false, "本地"), (true, "市场")];
-                Segmented::new("native-plugins-source", &mut market, &tabs)
-                    .full_width(true)
-                    .show(ui);
-                ui.add_space(8.0);
-                ScrollArea::vertical()
-                    .id_salt("native-plugins-list")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for item in &items {
-                            let active = selected.as_deref() == Some(item.name.as_str());
-                            let response = egui::Frame::new()
-                                .fill(if active {
-                                    ctx.theme.palette.accent_surface
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(6, 5))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        avatar(ui, ctx.theme, &item.name);
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(item.name.as_str())
-                                                    .size(12.0)
-                                                    .color(ctx.theme.palette.label_primary),
-                                            );
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "v{} · {}",
-                                                    item.version,
-                                                    if item.builtin { "内置" } else { "市场" }
-                                                ))
-                                                .size(10.0)
-                                                .color(ctx.theme.palette.label_quaternary),
-                                            );
-                                        });
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            let row_label = item.name.clone();
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    row_label.clone(),
-                                )
-                            });
-                            if response.clicked() {
-                                select = Some(item.name.clone());
-                            }
-                            ui.add_space(2.0);
-                        }
-                    });
+                if Button::new(crate::i18n::tr("刷新"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if Button::new(crate::i18n::tr("返回会话"))
+                    .icon(Icon::ChevronLeft)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back.set(true);
+                }
             },
             |ui| {
-                if self.market_tab {
-                    super::market_pane(ui, ctx, &mut self.market, "plugin");
-                    return;
-                }
-                let theme = ctx.theme;
-                let Some(plugin) = items
-                    .iter()
-                    .find(|p| Some(p.name.as_str()) == selected.as_deref())
-                else {
-                    ui.add_space(80.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(crate::i18n::tr("选择插件"))
-                                .size(13.0)
-                                .color(theme.palette.label_tertiary),
+                split_page(
+                    ui,
+                    "native-plugins-split",
+                    |ui| {
+                        let tabs = [
+                            (false, crate::i18n::tr("本地")),
+                            (true, crate::i18n::tr("市场")),
+                        ];
+                        Segmented::new("native-plugins-source", &mut market, &tabs)
+                            .full_width(true)
+                            .show(ui);
+                        ui.add_space(10.0);
+                        list_header(ui, theme, crate::i18n::tr("插件"), items.len(), None);
+                        if items.is_empty() {
+                            super::list_empty(ui, theme, crate::i18n::tr("还没有插件"));
+                        }
+                        ScrollArea::vertical()
+                            .id_salt("native-plugins-list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for item in &items {
+                                    let active = selected.as_deref() == Some(item.name.as_str());
+                                    let subtitle = format!(
+                                        "v{} · {}",
+                                        item.version,
+                                        if item.builtin {
+                                            crate::i18n::tr("内置")
+                                        } else {
+                                            crate::i18n::tr("市场")
+                                        }
+                                    );
+                                    if list_row(
+                                        ui,
+                                        theme,
+                                        active,
+                                        item.name.as_str(),
+                                        item.name.as_str(),
+                                        subtitle.as_str(),
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        select = Some(item.name.clone());
+                                    }
+                                }
+                            });
+                    },
+                    |ui| {
+                        if self.market_tab {
+                            super::market_pane(ui, ctx, &mut self.market, "plugin");
+                            return;
+                        }
+                        let Some(plugin) = items
+                            .iter()
+                            .find(|p| Some(p.name.as_str()) == selected.as_deref())
+                        else {
+                            detail_empty(ui, theme, Icon::Folder, crate::i18n::tr("选择插件"));
+                            return;
+                        };
+                        detail_header(
+                            ui,
+                            theme,
+                            plugin.name.as_str(),
+                            plugin.name.as_str(),
+                            |ui| {
+                                Badge::new(format!("v{}", plugin.version))
+                                    .bordered(false)
+                                    .show(ui);
+                                Badge::new(if plugin.builtin {
+                                    crate::i18n::tr("内置")
+                                } else {
+                                    crate::i18n::tr("市场")
+                                })
+                                .tone(if plugin.builtin {
+                                    Tone::Neutral
+                                } else {
+                                    Tone::Accent
+                                })
+                                .bordered(false)
+                                .show(ui);
+                            },
+                            |_| {},
                         );
-                    });
-                    return;
-                };
-                ui.add_space(12.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(ui.available_width() - 32.0);
-                        ui.label(
-                            RichText::new(plugin.name.as_str())
-                                .size(18.0)
-                                .strong()
-                                .color(theme.palette.label_primary),
-                        );
-                        ui.add_space(12.0);
                         ScrollArea::vertical()
                             .id_salt("native-plugin-detail")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                kv(ui, theme, "版本", &plugin.version);
-                                kv(
-                                    ui,
-                                    theme,
-                                    "来源",
-                                    if plugin.builtin { "内置" } else { "市场" },
-                                );
-                                kv(ui, theme, "作者", &plugin.author.name);
-                                kv(ui, theme, "许可", &plugin.license);
-                                kv(ui, theme, "描述", &plugin.description);
-                                ui.add_space(8.0);
-                                field_label(ui, theme, "关键词");
-                                ui.horizontal_wrapped(|ui| {
-                                    for keyword in &plugin.keywords {
-                                        Badge::new(keyword.as_str()).bordered(false).show(ui);
+                                section(ui, theme, crate::i18n::tr("基本信息"), "", |ui| {
+                                    info_row(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("作者"),
+                                        &plugin.author.name,
+                                    );
+                                    ui.add_space(10.0);
+                                    info_row(ui, theme, crate::i18n::tr("许可"), &plugin.license);
+                                    ui.add_space(10.0);
+                                    info_row(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("安装时间"),
+                                        &plugin.installed_at,
+                                    );
+                                });
+                                ui.add_space(12.0);
+                                section(ui, theme, crate::i18n::tr("描述"), "", |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(plugin.description.as_str())
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Nav),
+                                                )
+                                                .color(theme.palette.label_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if !plugin.keywords.is_empty() {
+                                        ui.add_space(10.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            for keyword in &plugin.keywords {
+                                                Badge::new(keyword.as_str())
+                                                    .bordered(false)
+                                                    .show(ui);
+                                            }
+                                        });
                                     }
                                 });
-                                ui.add_space(8.0);
-                                field_label(ui, theme, crate::i18n::tr("组件"));
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Skills: {}",
-                                        plugin.components.skills.join(", ")
-                                    ))
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
+                                ui.add_space(12.0);
+                                section(
+                                    ui,
+                                    theme,
+                                    crate::i18n::tr("组件"),
+                                    crate::i18n::tr("这个插件带来的技能、专家和连接器。"),
+                                    |ui| {
+                                        for (label, names) in [
+                                            (crate::i18n::tr("技能"), &plugin.components.skills),
+                                            (crate::i18n::tr("专家"), &plugin.components.experts),
+                                            (crate::i18n::tr("连接器"), &plugin.components.mcp),
+                                        ] {
+                                            ui.horizontal(|ui| {
+                                                ui.add_sized(
+                                                    egui::Vec2::new(72.0, 18.0),
+                                                    egui::Label::new(
+                                                        RichText::new(label)
+                                                            .font(
+                                                                danmo_ui::theme(ui.ctx())
+                                                                    .font_id(TextRole::Caption),
+                                                            )
+                                                            .color(theme.palette.label_tertiary),
+                                                    ),
+                                                );
+                                                if names.is_empty() {
+                                                    ui.label(
+                                                        RichText::new("—")
+                                                            .font(
+                                                                danmo_ui::theme(ui.ctx())
+                                                                    .font_id(TextRole::Caption),
+                                                            )
+                                                            .color(theme.palette.label_quaternary),
+                                                    );
+                                                } else {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for name in names {
+                                                            Badge::new(name.as_str())
+                                                                .bordered(false)
+                                                                .show(ui);
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                            ui.add_space(8.0);
+                                        }
+                                    },
                                 );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Experts: {}",
-                                        plugin.components.experts.join(", ")
-                                    ))
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "MCP: {}",
-                                        plugin.components.mcp.join(", ")
-                                    ))
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                                );
-                                ui.add_space(8.0);
-                                kv(ui, theme, "安装时间", &plugin.installed_at);
                             });
-                    });
-                });
+                    },
+                );
             },
         );
         self.market_tab = market;
+        if refresh {
+            self.plugins.reset();
+        }
         if let Some(name) = select {
             self.selected = Some(name);
         }
+        back.get()
     }
 
     fn seed_demo(&mut self) {
@@ -211,21 +271,4 @@ impl PluginsModule {
             installed_at: "2026-10-21T05:20:57Z".to_owned(),
         }]);
     }
-}
-
-fn kv(ui: &mut egui::Ui, theme: &danmo_ui::Theme, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(label)
-                .size(12.0)
-                .color(theme.palette.label_tertiary),
-        );
-        ui.add_space(24.0);
-        ui.label(
-            RichText::new(value)
-                .size(12.0)
-                .color(theme.palette.label_secondary),
-        );
-    });
-    ui.add_space(6.0);
 }

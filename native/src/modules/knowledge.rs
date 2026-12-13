@@ -1,11 +1,14 @@
 //! Knowledge (知识库): master-detail base/doc list + Markdown editor.
 
-use danmo_ui::egui::{self, Margin, RichText, ScrollArea};
+use danmo_ui::egui::{self, RichText, ScrollArea};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 
 use super::dto::{KnowledgeBase, KnowledgeDoc};
-use super::{avatar, bottom_bar, field_label, split_page, truncate, ModuleCtx, Remote};
+use super::{
+    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell, section,
+    split_page, Module, ModuleCtx, Remote,
+};
 
 #[derive(Default)]
 pub struct KnowledgeModule {
@@ -24,7 +27,7 @@ pub struct KnowledgeModule {
 }
 
 impl KnowledgeModule {
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
         if !ctx.network {
             self.seed_demo();
         }
@@ -41,12 +44,6 @@ impl KnowledgeModule {
             }
         }
         let docs = self.docs.value().cloned().unwrap_or_default();
-        eprintln!(
-            "KNOWLEDGE docs={} kb={:?} doc_id={:?}",
-            docs.len(),
-            self.kb,
-            self.doc_id
-        );
         if !ctx.network {
             if let Some(doc_id) = self.doc_id.clone() {
                 if self.doc.value().is_none() {
@@ -70,113 +67,147 @@ impl KnowledgeModule {
         let mut new_base = false;
         let mut edit_base = false;
         let mut delete_base = false;
+        let mut refresh = false;
         let mut kb_select = kb.clone().unwrap_or_default();
-        split_page(
+        let back = std::cell::Cell::new(false);
+        let theme = ctx.theme;
+        page_shell(
             ui,
-            "native-knowledge-split",
+            theme,
+            Module::Knowledge.icon(),
+            crate::i18n::tr("知识库"),
+            crate::i18n::tr("把文档放进知识库，Agent 回答时按需检索。"),
             |ui| {
-                ui.label(
-                    RichText::new(crate::i18n::tr("知识库"))
-                        .size(14.0)
-                        .strong()
-                        .color(ctx.theme.palette.label_primary),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let options: Vec<(String, String)> = bases
-                        .iter()
-                        .map(|b| (b.id.clone(), b.name.clone()))
-                        .collect();
-                    let refs: Vec<(String, &str)> = options
-                        .iter()
-                        .map(|(id, name)| (id.clone(), name.as_str()))
-                        .collect();
-                    if !refs.is_empty() {
-                        Select::new("native-kb-select", &mut kb_select, &refs)
-                            .width(170.0)
-                            .show(ui);
-                    }
-                    if IconButton::new(Icon::Plus, "新建知识库")
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        new_base = true;
-                    }
-                    MenuButton::new(crate::i18n::tr("知识库设置"))
-                        .icon(Icon::MoreHorizontal)
-                        .icon_only(true)
-                        .show(ui, |ui| {
-                            if menu_item(ui, "设置", Some(Icon::Sliders), None, true).clicked() {
-                                edit_base = true;
+                if Button::new(crate::i18n::tr("刷新"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if Button::new(crate::i18n::tr("返回会话"))
+                    .icon(Icon::ChevronLeft)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back.set(true);
+                }
+            },
+            |ui| {
+                split_page(
+                    ui,
+                    "native-knowledge-split",
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            let options: Vec<(String, String)> = bases
+                                .iter()
+                                .map(|b| (b.id.clone(), b.name.clone()))
+                                .collect();
+                            let refs: Vec<(String, &str)> = options
+                                .iter()
+                                .map(|(id, name)| (id.clone(), name.as_str()))
+                                .collect();
+                            if !refs.is_empty() {
+                                Select::new("native-kb-select", &mut kb_select, &refs)
+                                    .width((ui.available_width() - 64.0).max(120.0))
+                                    .show(ui);
                             }
-                            if menu_item(ui, "删除", Some(Icon::Trash), None, true).clicked() {
-                                delete_base = true;
-                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    MenuButton::new(crate::i18n::tr("知识库设置"))
+                                        .icon(Icon::MoreHorizontal)
+                                        .icon_only(true)
+                                        .width(160.0)
+                                        .show(ui, |ui| {
+                                            if menu_item(
+                                                ui,
+                                                crate::i18n::tr("设置"),
+                                                Some(Icon::Sliders),
+                                                None,
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                edit_base = true;
+                                            }
+                                            menu_separator(ui);
+                                            if menu_item_danger(
+                                                ui,
+                                                crate::i18n::tr("删除"),
+                                                Some(Icon::Trash),
+                                                None,
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                delete_base = true;
+                                            }
+                                        });
+                                    if IconButton::new(Icon::Plus, "新建知识库")
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        new_base = true;
+                                    }
+                                },
+                            );
                         });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::i18n::tr("文档"))
-                            .size(11.0)
-                            .color(ctx.theme.palette.label_tertiary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if IconButton::new(Icon::Plus, "新建文档")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            new_doc = true;
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ScrollArea::vertical()
-                    .id_salt("native-knowledge-docs")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for doc in &docs {
-                            let active = doc_id.as_deref() == Some(doc.id.as_str());
-                            let response = egui::Frame::new()
-                                .fill(if active {
-                                    ctx.theme.palette.accent_surface
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(6, 5))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                        ui.add_space(10.0);
+                        new_doc |= list_header(
+                            ui,
+                            theme,
+                            crate::i18n::tr("文档"),
+                            docs.len(),
+                            Some("新建文档"),
+                        );
+                        ScrollArea::vertical()
+                            .id_salt("native-knowledge-docs")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if docs.is_empty() {
+                                    ui.add_space(8.0);
                                     ui.horizontal(|ui| {
-                                        avatar(ui, ctx.theme, &doc.title);
+                                        ui.add_space(8.0);
                                         ui.label(
-                                            RichText::new(truncate(&doc.title, 20))
-                                                .size(12.0)
-                                                .color(ctx.theme.palette.label_primary),
+                                            RichText::new(crate::i18n::tr("还没有文档"))
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Caption),
+                                                )
+                                                .color(theme.palette.label_tertiary),
                                         );
                                     });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            let row_label = doc.title.clone();
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    row_label.clone(),
-                                )
+                                }
+                                for doc in &docs {
+                                    let active = doc_id.as_deref() == Some(doc.id.as_str());
+                                    if list_row(
+                                        ui,
+                                        theme,
+                                        active,
+                                        doc.title.as_str(),
+                                        doc.title.as_str(),
+                                        "",
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        select_doc = Some(doc.id.clone());
+                                    }
+                                }
                             });
-                            if response.clicked() {
-                                select_doc = Some(doc.id.clone());
-                            }
-                            ui.add_space(2.0);
-                        }
-                    });
+                    },
+                    |ui| self.detail(ui, ctx),
+                );
             },
-            |ui| self.detail(ui, ctx),
         );
+        if refresh {
+            self.bases.reset();
+            self.docs.reset();
+        }
         if kb_select != kb.clone().unwrap_or_default() {
             self.kb = Some(kb_select);
             self.docs.reset();
@@ -224,56 +255,51 @@ impl KnowledgeModule {
             self.editing = false;
         }
         self.base_dialog(ui, ctx);
+        back.get()
     }
 
-    fn detail(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+    fn detail(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) {
         let theme = ctx.theme;
         if self.editing {
             let mut save = false;
             let mut cancel = false;
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(ui.available_width() - 32.0);
-                    field_label(ui, theme, crate::i18n::tr("标题"));
-                    TextInput::new(&mut self.edit_title)
-                        .accessible_name("标题")
-                        .show(ui);
-                    ui.add_space(10.0);
-                    field_label(ui, theme, "Markdown");
-                    TextInput::new(&mut self.edit_content)
-                        .multiline(18)
-                        .show(ui);
-                    bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                        if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                            save = true;
-                        }
-                        if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
+            detail_header(
+                ui,
+                theme,
+                crate::i18n::tr("新建文档"),
+                crate::i18n::tr("新建文档"),
+                |_| {},
+                |_| {},
+            );
+            ScrollArea::vertical()
+                .id_salt("native-knowledge-edit")
+                .auto_shrink([false, false])
+                .max_height(ui.available_height() - 64.0)
+                .show(ui, |ui| {
+                    section(ui, theme, crate::i18n::tr("文档"), "", |ui| {
+                        field(ui, theme, crate::i18n::tr("标题"), "", |ui| {
+                            TextInput::new(&mut self.edit_title)
+                                .accessible_name("标题")
+                                .show(ui);
+                        });
+                        ui.add_space(12.0);
+                        field(ui, theme, "Markdown", "", |ui| {
+                            TextInput::new(&mut self.edit_content)
+                                .multiline(18)
+                                .show(ui);
+                        });
                     });
                 });
+            bottom_bar(ui, theme, "⌘S 保存", |ui| {
+                if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                    save = true;
+                }
+                if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
+                    cancel = true;
+                }
             });
             if save {
-                let kb = self.kb.clone().unwrap_or_default();
-                if ctx.network {
-                    let _ = ctx
-                        .api
-                        .create_doc(&kb, &self.edit_title, &self.edit_content);
-                    self.docs.reset();
-                } else if let Some(items) = self.docs.value().cloned() {
-                    let mut kept = items;
-                    kept.push(KnowledgeDoc {
-                        id: format!("doc-demo-{}", kept.len() + 1),
-                        kb_id: kb,
-                        title: self.edit_title.clone(),
-                        content: self.edit_content.clone(),
-                        ..Default::default()
-                    });
-                    self.docs.set(kept);
-                }
-                self.editing = false;
+                self.save_current(ctx);
             }
             if cancel {
                 self.editing = false;
@@ -281,136 +307,136 @@ impl KnowledgeModule {
             return;
         }
         let Some(doc) = self.doc.value().cloned() else {
-            ui.add_space(80.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(crate::i18n::tr("选择或新建文档"))
-                        .size(13.0)
-                        .color(theme.palette.label_tertiary),
-                );
-            });
+            detail_empty(ui, theme, Icon::FileText, crate::i18n::tr("选择或新建文档"));
             return;
         };
         let mut edit = false;
         let mut delete = false;
-        ui.add_space(12.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(ui.available_width() - 32.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(doc.title.as_str())
-                            .size(18.0)
-                            .strong()
-                            .color(theme.palette.label_primary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Button::new(crate::i18n::tr("编辑"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            edit = true;
-                        }
-                        if Button::danger(crate::i18n::tr("删除"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            delete = true;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+        detail_header(
+            ui,
+            theme,
+            doc.title.as_str(),
+            doc.title.as_str(),
+            |ui| {
+                Badge::new(doc.id.as_str()).bordered(false).show(ui);
+            },
+            |ui| {
+                if Button::new(crate::i18n::tr("编辑"))
+                    .icon(Icon::TextBox)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    edit = true;
+                }
+            },
+        );
+
+        let needs_rebuild = self
+            .doc_cache
+            .as_ref()
+            .is_none_or(|(id, content, _)| id != &doc.id || content != &doc.content);
+        if needs_rebuild {
+            self.doc_cache = Some((
+                doc.id.clone(),
+                doc.content.clone(),
+                MarkdownView::new(doc.content.clone()).selectable(true),
+            ));
+        }
+        let (_, _, markdown) = self.doc_cache.as_mut().unwrap();
+        ui.horizontal(|ui| {
+            let field_width = (ui.available_width() - 190.0).max(120.0);
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(field_width, ui.spacing().interact_size.y + 14.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                     TextInput::new(&mut self.doc_query)
                         .accessible_name("文内搜索")
                         .hint("文内搜索")
                         .icon(Icon::Search)
                         .show(ui);
-                });
-                ui.add_space(6.0);
-                let needs_rebuild = self
-                    .doc_cache
-                    .as_ref()
-                    .is_none_or(|(id, content, _)| id != &doc.id || content != &doc.content);
-                if needs_rebuild {
-                    self.doc_cache = Some((
-                        doc.id.clone(),
-                        doc.content.clone(),
-                        MarkdownView::new(doc.content.clone()).selectable(true),
-                    ));
-                }
-                let (_, _, markdown) = self.doc_cache.as_mut().unwrap();
-                markdown.set_search(self.doc_query.clone());
-                let hits = markdown.search_hits();
-                if let Some(index) = self.heading_request.take() {
-                    markdown.scroll_to_heading(index);
-                }
-                ui.horizontal(|ui| {
-                    Badge::new(format!("{hits} 处匹配"))
-                        .bordered(false)
-                        .show(ui);
-                    if Button::new(crate::i18n::tr("上一处"))
-                        .size(ControlSize::Small)
-                        .enabled(hits > 0)
-                        .show(ui)
-                        .clicked()
-                    {
-                        markdown.search_prev();
-                    }
-                    if Button::new(crate::i18n::tr("下一处"))
-                        .size(ControlSize::Small)
-                        .enabled(hits > 0)
-                        .show(ui)
-                        .clicked()
-                    {
-                        markdown.search_next();
-                    }
-                });
-                ui.add_space(6.0);
-                let toc: Vec<(usize, String, usize)> = markdown
-                    .toc()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| (index, entry.title.clone(), entry.level as usize))
-                    .collect();
-                if !toc.is_empty() {
-                    egui::Frame::new()
-                        .fill(theme.palette.surface_inset)
-                        .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                        .inner_margin(Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            ui.set_max_width(320.0);
-                            ui.label(
-                                RichText::new(crate::i18n::tr("章节"))
-                                    .size(11.0)
-                                    .color(theme.palette.label_tertiary),
-                            );
-                            for (index, title, level) in &toc {
-                                let label =
-                                    format!("{}{}", "  ".repeat(level.saturating_sub(1)), title);
-                                if Button::new(label.as_str())
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ControlSize::Small)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    self.heading_request = Some(*index);
-                                }
-                            }
-                        });
-                    ui.add_space(6.0);
-                }
-                ScrollArea::vertical()
-                    .id_salt("native-knowledge-doc")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        markdown.show(ui);
-                    });
-            });
+                },
+            );
+            // Counted after the field, so the badge reflects what was just typed.
+            markdown.set_search(self.doc_query.clone());
+            let hits = markdown.search_hits();
+            if let Some(index) = self.heading_request.take() {
+                markdown.scroll_to_heading(index);
+            }
+            Badge::new(format!("{hits} {}", crate::i18n::tr("处匹配")))
+                .bordered(false)
+                .show(ui);
+            if Button::new(crate::i18n::tr("上一处"))
+                .size(ControlSize::Small)
+                .enabled(hits > 0)
+                .show(ui)
+                .clicked()
+            {
+                markdown.search_prev();
+            }
+            if Button::new(crate::i18n::tr("下一处"))
+                .size(ControlSize::Small)
+                .enabled(hits > 0)
+                .show(ui)
+                .clicked()
+            {
+                markdown.search_next();
+            }
         });
+        ui.add_space(10.0);
+
+        let toc: Vec<(usize, String, usize)> = markdown
+            .toc()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (index, entry.title.clone(), entry.level as usize))
+            .collect();
+        if !toc.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(crate::i18n::tr("章节"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_quaternary),
+                );
+                for (index, title, level) in &toc {
+                    let label = format!("{}{}", "· ".repeat(level.saturating_sub(1)), title);
+                    if Button::new(label.as_str())
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.heading_request = Some(*index);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        section(ui, theme, "", "", |ui| {
+            ScrollArea::vertical()
+                .id_salt("native-knowledge-doc")
+                .auto_shrink([false, false])
+                // Reserve room for the danger zone below the reader.
+                .max_height((ui.available_height() - 112.0).max(120.0))
+                .show(ui, |ui| {
+                    markdown.show(ui);
+                });
+        });
+        crate::modules::danger_zone(
+            ui,
+            theme,
+            crate::i18n::tr("危险操作"),
+            crate::i18n::tr("删除该文档后无法恢复。"),
+            |ui| {
+                if Button::danger(crate::i18n::tr("删除"))
+                    .icon(Icon::Trash)
+                    .show(ui)
+                    .clicked()
+                {
+                    delete = true;
+                }
+            },
+        );
         if edit {
             self.edit_title = doc.title.clone();
             self.edit_content = doc.content.clone();
@@ -430,6 +456,33 @@ impl KnowledgeModule {
         }
     }
 
+    /// Save the document being created/edited (⌘S or the footer's 保存).
+    pub fn save_current(&mut self, ctx: &mut ModuleCtx) -> bool {
+        if !self.editing {
+            return false;
+        }
+        let kb = self.kb.clone().unwrap_or_default();
+        if ctx.network {
+            let _ = ctx
+                .api
+                .create_doc(&kb, &self.edit_title, &self.edit_content);
+            self.docs.reset();
+        } else if let Some(items) = self.docs.value().cloned() {
+            let mut kept = items;
+            kept.push(KnowledgeDoc {
+                id: format!("doc-demo-{}", kept.len() + 1),
+                kb_id: kb,
+                title: self.edit_title.clone(),
+                content: self.edit_content.clone(),
+                ..Default::default()
+            });
+            self.docs.set(kept);
+        }
+        self.editing = false;
+        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+        true
+    }
+
     fn base_dialog(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
         let Some((_id, name, description)) = self.base_editor.as_mut() else {
             return;
@@ -438,27 +491,34 @@ impl KnowledgeModule {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
-        danmo_ui::widgets::Dialog::new("native-kb-editor", "知识库")
+        let theme = ctx.theme;
+        danmo_ui::widgets::Dialog::new("native-kb-editor", crate::i18n::tr("知识库"))
             .width(440.0)
             .show(&egui_ctx, &mut open, |ui| {
-                TextInput::new(name).label("名称").show(ui);
-                ui.add_space(6.0);
-                TextInput::new(description)
-                    .label("描述")
-                    .multiline(3)
-                    .show(ui);
-                ui.add_space(12.0);
+                field(ui, theme, crate::i18n::tr("名称"), "", |ui| {
+                    TextInput::new(name).accessible_name("名称").show(ui);
+                });
+                ui.add_space(10.0);
+                field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
+                    TextInput::new(description)
+                        .accessible_name("描述")
+                        .multiline(3)
+                        .show(ui);
+                });
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
-                    if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
-                        cancel = true;
-                    }
-                    if Button::primary(crate::i18n::tr("保存"))
-                        .enabled(!name.trim().is_empty())
-                        .show(ui)
-                        .clicked()
-                    {
-                        save = true;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if Button::primary(crate::i18n::tr("保存"))
+                            .enabled(!name.trim().is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                        if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
+                            cancel = true;
+                        }
+                    });
                 });
             });
         if cancel || !open {

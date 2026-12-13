@@ -303,6 +303,8 @@ pub struct ModelDto {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub available_efforts: Vec<String>,
 }
 
 /// Git status for a project from `GET /projects/:id/git-changes`.
@@ -516,6 +518,8 @@ pub struct EventDto {
     pub session_id: String,
     #[serde(default)]
     pub turn_id: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
     #[serde(default)]
     pub payload: serde_json::Value,
     #[serde(default)]
@@ -1203,11 +1207,54 @@ impl Api {
         self.get(&format!("/sessions/{session_id}/pending"))
     }
 
-    pub fn enqueue_pending(&self, session_id: &str, content: &str) -> Result<(), String> {
-        self.post_json(
-            &format!("/sessions/{session_id}/pending"),
+    pub fn enqueue_pending(
+        &self,
+        session_id: &str,
+        content: &str,
+        agent_id: &str,
+        model_id: &str,
+        attachments: &[AttachmentPayload],
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({ "content": content });
+        if !agent_id.is_empty() {
+            body["agentId"] = serde_json::Value::String(agent_id.to_owned());
+        }
+        if !model_id.is_empty() {
+            body["modelId"] = serde_json::Value::String(model_id.to_owned());
+        }
+        if !attachments.is_empty() {
+            body["attachments"] = serde_json::to_value(attachments).unwrap_or_default();
+        }
+        self.post_json(&format!("/sessions/{session_id}/pending"), body)
+    }
+
+    pub fn update_pending(&self, session_id: &str, id: &str, content: &str) -> Result<(), String> {
+        self.patch_json(
+            &format!("/sessions/{session_id}/pending/{id}"),
             serde_json::json!({ "content": content }),
         )
+    }
+
+    pub fn reorder_pending(
+        &self,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<PendingDto>, String> {
+        let url = format!("{}/sessions/{session_id}/pending/order", self.base);
+        match self
+            .agent
+            .put(&url)
+            .send_json(serde_json::json!({ "ids": ids }))
+        {
+            Ok(response) => response
+                .into_json::<Vec<PendingDto>>()
+                .map_err(|error| format!("解析响应失败：{error}")),
+            Err(ureq::Error::Status(code, response)) => Err(format!(
+                "HTTP {code} {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
     }
 
     pub fn delete_pending(&self, session_id: &str, id: &str) -> Result<(), String> {
@@ -1365,6 +1412,15 @@ impl Api {
             encode_query(path),
             if staged { 1 } else { 0 }
         ))
+    }
+
+    pub fn raw_file_url(&self, project_id: &str, path: &str) -> String {
+        let encoded = path
+            .split('/')
+            .map(encode_query)
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{}/projects/{project_id}/raw/{encoded}", self.base)
     }
 
     pub fn read_file(&self, project_id: &str, path: &str) -> Result<FileContentDto, String> {

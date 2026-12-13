@@ -174,6 +174,13 @@ export const useSessionsStore = defineStore('sessions', () => {
   async function loadSessions() {
     try {
       sessions.value = asArray(await fetchJSON<Session[]>('/sessions'))
+      // Deep links select the session before the catalog arrives; keep the
+      // project/agent in sync once it does so the workspace panels bind correctly.
+      const current = sessions.value.find((x) => x.id === currentSessionId.value)
+      if (current) {
+        selectedProjectId.value = current.projectId ?? selectedProjectId.value
+        selectedAgentId.value = current.agentId ?? selectedAgentId.value
+      }
       try {
         const { useOpenSessionTabsStore } = await import('@/stores/openSessionTabs')
         useOpenSessionTabsStore().prune(

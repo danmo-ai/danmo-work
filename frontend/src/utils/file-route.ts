@@ -178,9 +178,9 @@ export function routeProjectFile(path: string, _contentHint?: string): FileRoute
     return { kind: 'slides', path, mode: 'view', engine: 'ms-office' }
   }
 
-  // Web pages (HTML) — iframe Stage with design-mode annotate.
+  // HTML pages are ordinary files in the Files tab (source view, not a live browser).
   if (isWebFilePath(path)) {
-    return { kind: 'web', path, mode: 'view', engine: 'iframe' }
+    return { kind: 'code', path, mode: 'view', engine: 'codemirror' }
   }
 
   // Vue SFC — compiled and rendered live, not shown as source.

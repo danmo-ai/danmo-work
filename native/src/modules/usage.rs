@@ -6,9 +6,9 @@ use danmo_ui::prelude::*;
 
 use super::dto::{UsageAgents, UsageModels, UsageRow, UsageSeries, UsageSummary};
 use super::{
-    empty_block, error_block, format_compact, format_count, loading_block, page_header, stat_tile,
+    avatar_tile, empty_block, error_block, format_compact, format_count, loading_block, page_shell,
+    section, stat_tile, Module, ModuleCtx, Remote,
 };
-use super::{ModuleCtx, Remote};
 
 #[derive(Default)]
 pub struct UsageModule {
@@ -23,47 +23,67 @@ pub struct UsageModule {
 }
 
 impl UsageModule {
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
-        let refresh = page_header(
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
+        let refresh = std::cell::Cell::new(false);
+        let back = std::cell::Cell::new(false);
+        let theme = ctx.theme;
+        page_shell(
             ui,
-            ctx.theme,
-            "用量",
-            "Token 统计来自 GET /usage/*，与 Web 用量页同源。",
-        );
-        if refresh {
-            self.summary.reset();
-            self.series.reset();
-            self.models.reset();
-            self.agents.reset();
-        }
-        if !ctx.network {
-            self.seed_demo();
-        }
-        ctx.load(&mut self.summary, |api| api.get_json("/usage/summary"));
-        ctx.load(&mut self.series, |api| api.get_json("/usage/series"));
-        ctx.load(&mut self.models, |api| api.get_json("/usage/models"));
-        ctx.load(&mut self.agents, |api| api.get_json("/usage/agents"));
-
-        let tabs = [
-            TabItem::new(crate::i18n::tr("概览")),
-            TabItem::new("模型"),
-            TabItem::new("Agents"),
-        ];
-        PillTabs::new("native-usage-tabs", &mut self.tab, &tabs).show(ui);
-        ui.add_space(12.0);
-
-        eprintln!("USAGE before scroll avail={}", ui.available_width());
-        ScrollArea::vertical()
-            .id_salt("native-usage-scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                eprintln!("USAGE inside scroll avail={}", ui.available_width());
-                match self.tab {
-                    0 => self.overview(ui, ctx),
-                    1 => self.breakdown_models(ui, ctx),
-                    _ => self.breakdown_agents(ui, ctx),
+            theme,
+            Module::Usage.icon(),
+            crate::i18n::tr("用量"),
+            crate::i18n::tr("Token 统计来自 /usage/*，与 Web 用量页同源。"),
+            |ui| {
+                if Button::new(crate::i18n::tr("刷新"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh.set(true);
                 }
-            });
+                if Button::new(crate::i18n::tr("返回会话"))
+                    .icon(Icon::ChevronLeft)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back.set(true);
+                }
+            },
+            |ui| {
+                if refresh.get() {
+                    self.summary.reset();
+                    self.series.reset();
+                    self.models.reset();
+                    self.agents.reset();
+                }
+                if !ctx.network {
+                    self.seed_demo();
+                }
+                ctx.load(&mut self.summary, |api| api.get_json("/usage/summary"));
+                ctx.load(&mut self.series, |api| api.get_json("/usage/series"));
+                ctx.load(&mut self.models, |api| api.get_json("/usage/models"));
+                ctx.load(&mut self.agents, |api| api.get_json("/usage/agents"));
+
+                let tabs = [
+                    TabItem::new(crate::i18n::tr("概览")),
+                    TabItem::new(crate::i18n::tr("模型")),
+                    TabItem::new(crate::i18n::tr("Agents")),
+                ];
+                PillTabs::new("native-usage-tabs", &mut self.tab, &tabs).show(ui);
+                ui.add_space(12.0);
+                ScrollArea::vertical()
+                    .id_salt("native-usage-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.tab {
+                        0 => self.overview(ui, ctx),
+                        1 => self.breakdown_models(ui, ctx),
+                        _ => self.breakdown_agents(ui, ctx),
+                    });
+            },
+        );
+        back.get()
     }
 
     pub fn preset_drill(&mut self, kind: &str, id: &str) {
@@ -87,33 +107,46 @@ impl UsageModule {
         let width = ui.available_width();
         let tiles: Vec<(&str, String, String)> = vec![
             (
-                "总 Tokens",
+                crate::i18n::tr("总 Tokens"),
                 format_compact(summary.total_tokens),
                 String::new(),
             ),
-            ("输入", format_compact(summary.prompt_tokens), String::new()),
             (
-                "输出",
+                crate::i18n::tr("输入"),
+                format_compact(summary.prompt_tokens),
+                String::new(),
+            ),
+            (
+                crate::i18n::tr("输出"),
                 format_compact(summary.completion_tokens),
                 String::new(),
             ),
             (
-                "缓存读取",
+                crate::i18n::tr("缓存读取"),
                 format_compact(summary.cache_read_tokens),
                 format!(
-                    "缓存占比 {}",
+                    "{} {}",
+                    crate::i18n::tr("缓存占比"),
                     percent(summary.cache_read_tokens, summary.prompt_tokens)
                 ),
             ),
-            ("调用次数", format_count(summary.call_count), String::new()),
-            ("轮次", format_count(summary.turn_count), String::new()),
             (
-                "平均每轮",
+                crate::i18n::tr("调用次数"),
+                format_count(summary.call_count),
+                String::new(),
+            ),
+            (
+                crate::i18n::tr("轮次"),
+                format_count(summary.turn_count),
+                String::new(),
+            ),
+            (
+                crate::i18n::tr("平均每轮"),
                 format_compact(summary.avg_turn_tokens),
                 String::new(),
             ),
             (
-                "单次最大输入",
+                crate::i18n::tr("单次最大输入"),
                 format_compact(summary.max_prompt_tokens),
                 String::new(),
             ),
@@ -125,17 +158,17 @@ impl UsageModule {
         } else {
             2
         };
-        let gap = 8.0;
+        let gap = 10.0;
         let tile_width = ((width - gap * (per_row as f32 - 1.0)) / per_row as f32).max(140.0);
         for chunk in tiles.chunks(per_row) {
             ui.horizontal(|ui| {
                 for (label, value, hint) in chunk {
                     ui.allocate_ui_with_layout(
-                        egui::Vec2::new(tile_width, 76.0),
+                        egui::Vec2::new(tile_width, 84.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(tile_width);
-                            ui.set_min_height(76.0);
+                            ui.set_min_height(84.0);
                             stat_tile(ui, theme, label, value.as_str(), hint.as_str());
                         },
                     );
@@ -144,51 +177,47 @@ impl UsageModule {
             });
             ui.add_space(gap);
         }
-        ui.add_space(16.0);
+        ui.add_space(8.0);
 
-        ui.label(
-            RichText::new("按天用量")
-                .size(12.0)
-                .color(theme.palette.label_tertiary),
-        );
-        ui.add_space(6.0);
         let points = self
             .series
             .value()
             .map(|series| series.points.clone())
             .unwrap_or_default();
-        if points.is_empty() {
-            if self.series.loading() {
-                Skeleton::new(ui.available_width(), 100.0).show(ui);
-            } else {
-                empty_block(
-                    ui,
-                    Icon::Code,
-                    "还没有用量记录",
-                    "完成一轮对话后这里会出现曲线。",
-                );
-            }
-            return;
-        }
-        let chart_points: Vec<ChartPoint> = points
-            .iter()
-            .map(|point| {
-                ChartPoint::new(
-                    short_date(point.period_start.as_str()),
-                    point.total_tokens as f64,
-                )
-            })
-            .collect();
-        BarChart::new("native-usage-series", &chart_points)
-            .name("Tokens")
-            .height(150.0)
-            .tone(Tone::Accent)
-            .show(ui);
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("按天总量，悬停查看明细")
-                .size(11.0)
-                .color(theme.palette.label_quaternary),
+        section(
+            ui,
+            theme,
+            crate::i18n::tr("按天用量"),
+            crate::i18n::tr("按天总量，悬停查看明细。"),
+            |ui| {
+                if points.is_empty() {
+                    if self.series.loading() {
+                        Skeleton::new(ui.available_width(), 100.0).show(ui);
+                    } else {
+                        empty_block(
+                            ui,
+                            Icon::Code,
+                            "还没有用量记录",
+                            "完成一轮对话后这里会出现曲线。",
+                        );
+                    }
+                    return;
+                }
+                let chart_points: Vec<ChartPoint> = points
+                    .iter()
+                    .map(|point| {
+                        ChartPoint::new(
+                            short_date(point.period_start.as_str()),
+                            point.total_tokens as f64,
+                        )
+                    })
+                    .collect();
+                BarChart::new("native-usage-series", &chart_points)
+                    .name("Tokens")
+                    .height(160.0)
+                    .tone(Tone::Accent)
+                    .show(ui);
+            },
         );
     }
 
@@ -236,38 +265,68 @@ impl UsageModule {
                 0.0
             };
             let response = egui::Frame::new()
-                .fill(theme.palette.surface_inset)
-                .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                .inner_margin(egui::Margin::symmetric(10, 8))
+                .fill(theme.palette.bg_base)
+                .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+                .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                .inner_margin(egui::Margin::symmetric(14, 12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(row.ref_id.as_str())
-                                .size(12.0)
-                                .color(theme.palette.label_primary),
+                        avatar_tile(ui, theme, row.ref_id.as_str());
+                        ui.add_space(12.0);
+                        // Painted, so the row itself is the only widget and
+                        // the id is not announced twice.
+                        let text_width = (ui.available_width() - 130.0).max(60.0);
+                        let (text_rect, _) = ui.allocate_exact_size(
+                            egui::Vec2::new(text_width, 34.0),
+                            egui::Sense::hover(),
                         );
-                        Badge::new(format_compact(row.total_tokens))
-                            .tone(Tone::Accent)
-                            .show(ui);
-                        Badge::new(format!("{:.0}%", share * 100.0))
-                            .bordered(false)
-                            .show(ui);
+                        let painter = ui.painter();
+                        let title = super::ellipsized(
+                            ui,
+                            row.ref_id.as_str(),
+                            theme.font_id(TextRole::Nav),
+                            theme.palette.label_primary,
+                            text_width,
+                        );
+                        painter.galley(text_rect.min, title, theme.palette.label_primary);
+                        let meta = super::ellipsized(
+                            ui,
+                            format!(
+                                "{} {} · {} {} · {} {}",
+                                format_count(row.call_count),
+                                crate::i18n::tr("次"),
+                                crate::i18n::tr("输入"),
+                                format_compact(row.prompt_tokens),
+                                crate::i18n::tr("输出"),
+                                format_compact(row.completion_tokens)
+                            )
+                            .as_str(),
+                            theme.font_id(TextRole::Caption),
+                            theme.palette.label_quaternary,
+                            text_width,
+                        );
+                        painter.galley(
+                            egui::Pos2::new(text_rect.left(), text_rect.top() + 19.0),
+                            meta,
+                            theme.palette.label_quaternary,
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            Badge::new(format!("{:.0}%", share * 100.0))
+                                .bordered(false)
+                                .show(ui);
+                            ui.add_space(6.0);
                             ui.label(
-                                RichText::new(format!(
-                                    "{} 次 · 输入 {} · 输出 {}",
-                                    format_count(row.call_count),
-                                    format_compact(row.prompt_tokens),
-                                    format_compact(row.completion_tokens)
-                                ))
-                                .size(11.0)
-                                .color(theme.palette.label_quaternary),
+                                RichText::new(format_compact(row.total_tokens))
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                                    .strong()
+                                    .color(theme.palette.label_primary),
                             );
                         });
                     });
+                    ui.add_space(10.0);
                     let (rect, _) = ui.allocate_exact_size(
-                        egui::Vec2::new(ui.available_width(), 3.0),
+                        egui::Vec2::new(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
                     ui.painter().rect_filled(
@@ -285,10 +344,13 @@ impl UsageModule {
                 })
                 .response
                 .interact(egui::Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, row.ref_id.clone())
+            });
             if response.clicked() {
                 drill_request = Some((kind.to_owned(), row.ref_id.clone()));
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
         if let Some((kind, id)) = drill_request {
             self.drill = Some((kind, id));
@@ -314,13 +376,22 @@ impl UsageModule {
             {
                 back = true;
             }
-            Badge::new(id).tone(Tone::Accent).show(ui);
+            avatar_tile(ui, theme, id);
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(id)
+                        .font(theme.font_id(TextRole::Title))
+                        .color(theme.palette.label_primary),
+                )
+                .truncate(),
+            );
         });
         if back {
             self.drill = None;
             return;
         }
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         let query = if kind == "model" {
             format!("/usage/series?grain=day&model={}", id)
         } else {
@@ -332,43 +403,39 @@ impl UsageModule {
             .value()
             .map(|series| series.points.clone())
             .unwrap_or_default();
-        if points.is_empty() {
-            if self.drill_series.loading() {
-                loading_block(ui);
+        section(ui, theme, crate::i18n::tr("按天用量"), "", |ui| {
+            if points.is_empty() {
+                if self.drill_series.loading() {
+                    loading_block(ui);
+                } else {
+                    empty_block(
+                        ui,
+                        Icon::Code,
+                        "没有该维度的按天数据",
+                        "换个时间范围或维度。",
+                    );
+                }
             } else {
-                empty_block(
-                    ui,
-                    Icon::Code,
-                    "没有该维度的按天数据",
-                    "换个时间范围或维度。",
-                );
+                let chart_points: Vec<ChartPoint> = points
+                    .iter()
+                    .map(|point| {
+                        ChartPoint::new(
+                            point
+                                .period_start
+                                .get(5..10)
+                                .unwrap_or("")
+                                .replace('-', "/"),
+                            point.total_tokens as f64,
+                        )
+                    })
+                    .collect();
+                BarChart::new("native-usage-drill", &chart_points)
+                    .name("Tokens")
+                    .height(140.0)
+                    .show(ui);
             }
-        } else {
-            let chart_points: Vec<ChartPoint> = points
-                .iter()
-                .map(|point| {
-                    ChartPoint::new(
-                        point
-                            .period_start
-                            .get(5..10)
-                            .unwrap_or("")
-                            .replace('-', "/"),
-                        point.total_tokens as f64,
-                    )
-                })
-                .collect();
-            BarChart::new("native-usage-drill", &chart_points)
-                .name("Tokens")
-                .height(120.0)
-                .show(ui);
-        }
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new("按会话")
-                .size(12.0)
-                .color(theme.palette.label_tertiary),
-        );
-        ui.add_space(6.0);
+        });
+        ui.add_space(12.0);
         let sessions: Vec<&UsageRow> = rows
             .iter()
             .filter(|row| {
@@ -379,37 +446,62 @@ impl UsageModule {
                 }
             })
             .collect();
-        let mut open_session = None;
-        for row in sessions.iter().take(30) {
-            let response = egui::Frame::new()
-                .fill(theme.palette.surface_inset)
-                .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(row.session_id.as_str())
-                                .size(11.0)
-                                .color(theme.palette.label_secondary),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            Badge::new(format_compact(row.total_tokens))
-                                .bordered(false)
-                                .show(ui);
-                        });
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-            if response.clicked() && !row.session_id.is_empty() {
-                open_session = Some(row.session_id.clone());
-            }
-            ui.add_space(4.0);
-        }
-        if let Some(session) = open_session {
-            self.session_request = Some(session);
-        }
+        section(
+            ui,
+            theme,
+            crate::i18n::tr("按会话"),
+            crate::i18n::tr("点击会话可跳转到对应的对话。"),
+            |ui| {
+                if sessions.is_empty() {
+                    ui.label(
+                        RichText::new("—")
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_quaternary),
+                    );
+                    return;
+                }
+                let mut open_session = None;
+                for row in sessions.iter().take(30) {
+                    let response = egui::Frame::new()
+                        .fill(theme.palette.surface_inset)
+                        .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(row.session_id.as_str())
+                                            .font(
+                                                danmo_ui::theme(ui.ctx())
+                                                    .font_id(TextRole::Caption),
+                                            )
+                                            .color(theme.palette.label_secondary),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        Badge::new(format_compact(row.total_tokens))
+                                            .bordered(false)
+                                            .show(ui);
+                                    },
+                                );
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if response.clicked() && !row.session_id.is_empty() {
+                        open_session = Some(row.session_id.clone());
+                    }
+                    ui.add_space(4.0);
+                }
+                if let Some(session) = open_session {
+                    self.session_request = Some(session);
+                }
+            },
+        );
     }
 
     fn seed_demo(&mut self) {

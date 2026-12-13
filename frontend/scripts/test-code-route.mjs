@@ -43,9 +43,10 @@ assert.equal(routeProjectFile('a.pptx').mode, 'view')
 assert.equal(routeProjectFile('legacy.danmo-sheet.json').kind, 'sheet')
 assert.equal(routeProjectFile('legacy.danmo-sheet.json').engine, 'univer-sheet')
 
-assert.equal(routeProjectFile('index.html').kind, 'web')
-assert.equal(routeProjectFile('index.html').engine, 'iframe')
-assert.equal(routeProjectFile('deck-slides.html').kind, 'web')
+// HTML pages open as ordinary files in the Files tab (source view).
+assert.equal(routeProjectFile('index.html').kind, 'code')
+assert.equal(routeProjectFile('index.html').engine, 'codemirror')
+assert.equal(routeProjectFile('deck-slides.html').kind, 'code')
 assert.equal(routeProjectFile('photo.png').kind, 'media')
 assert.equal(routeProjectFile('photo.png').engine, 'image')
 assert.equal(routeProjectFile('logo.svg').kind, 'media')

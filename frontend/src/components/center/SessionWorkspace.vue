@@ -21,20 +21,7 @@ import PermissionAskBlock from '@/components/center/PermissionAskBlock.vue'
 import AskUserBlock, { type AskUserFormField } from '@/components/center/AskUserBlock.vue'
 import { countFoldableProcessEvents, filterCollapsedTimelineEvents, groupConsecutiveToolCards, hasFoldableProcess, useTurnCollapse, type StreamTurn, type ToolCard, type UserImageAttachment } from '@/composables/useStreamTurns'
 import RightWorkspacePanel from '@/components/center/RightWorkspacePanel.vue'
-import FileStage from '@/components/office/FileStage.vue'
-import {
-  DqDrawer,
-  Document,
-  FolderChecked,
-  MagicStick,
-  Terminal,
-  Library,
-  Grid,
-  ListOrdered,
-  Monitor,
-  Check,
-} from '@danqing/dq-shell'
-import type { RightWorkspaceTab } from '@/stores/workspaceUi'
+import { Check } from '@danqing/dq-shell'
 import { renderMarkdown } from '@/utils/markdown-render'
 import { nestedWheelRedirectDelta } from '@/utils/nested-scroll-chain'
 import { toast } from '@/utils/feedback'
@@ -45,7 +32,6 @@ import type { OfficeEditAttachment } from '@/types/office-edit-attachment'
 import { fetchJSON } from '@/api/client'
 import { formatTokenCount, useSessionContextUsage } from '@/composables/useSessionContextUsage'
 import { routeProjectFile } from '@/utils/file-route'
-import { planProgressFromEvents } from '@/utils/plan-from-stream'
 import { isBrowserActivityEvent, isBrowserCloseEvent } from '@/utils/browser-from-stream'
 
 import type { StreamEvent, TurnLog } from '@/types/mission'
@@ -55,91 +41,12 @@ const { t } = useI18n()
 const sessions = useSessionsStore()
 const workspaceUi = useWorkspaceUiStore()
 const sessionActivity = useSessionActivityStore()
-const { rightTab, rightDrawerOpen, stage, layoutMode, changesCount, memoryCount } =
-  storeToRefs(workspaceUi)
-const rightPanelRef = ref<InstanceType<typeof RightWorkspacePanel> | null>(null)
+const { rightTab, rightDrawerOpen, stage } = storeToRefs(workspaceUi)
 const { tokensForTurn } = useSessionContextUsage()
 const isEditingTitle = ref(false)
 const editingTitle = ref('')
 const copiedId = ref(false)
 const composerRef = ref<InstanceType<typeof FloatingComposer> | null>(null)
-
-const bodyRef = ref<HTMLElement | null>(null)
-
-const isStageLayout = computed(() => !!stage.value)
-
-/** Grid columns for chat / stage; immersive leaves layout to CSS. */
-const bodyGridStyle = computed(() => {
-  if (layoutMode.value === 'immersive' && stage.value) return undefined
-  if (isStageLayout.value) {
-    return { gridTemplateColumns: 'minmax(200px, 32%) minmax(0, 1fr)' }
-  }
-  return { gridTemplateColumns: 'minmax(0, 1fr)' }
-})
-
-const rightDrawerTitle = computed(() => {
-  const map: Record<RightWorkspaceTab, string> = {
-    plan: t('sessions.tabPlan'),
-    files: t('sessions.tabFiles'),
-    memory: t('sessions.tabMemory'),
-    tables: t('sessions.tabTables'),
-    changes: t('sessions.tabChanges'),
-    terminal: t('sessions.tabTerminal'),
-    trajectory: t('sessions.tabTrajectory'),
-  }
-  return map[rightTab.value]
-})
-
-const rightIconItems = computed(() => {
-  const plan = planProgress.value
-  return [
-    {
-      value: 'plan' as const,
-      label: t('sessions.tabPlan'),
-      icon: MagicStick,
-      badge: plan.total > 0 ? `${plan.completed}/${plan.total}` : undefined,
-    },
-    { value: 'files' as const, label: t('sessions.tabFiles'), icon: Document },
-    {
-      value: 'memory' as const,
-      label: t('sessions.tabMemory'),
-      icon: Library,
-      badge: memoryCount.value > 0 ? memoryCount.value : undefined,
-    },
-    { value: 'tables' as const, label: t('sessions.tabTables'), icon: Grid },
-    {
-      value: 'changes' as const,
-      label: t('sessions.tabChanges'),
-      icon: FolderChecked,
-      badge: changesCount.value > 0 ? changesCount.value : undefined,
-    },
-    { value: 'terminal' as const, label: t('sessions.tabTerminal'), icon: Terminal },
-    { value: 'trajectory' as const, label: t('sessions.tabTrajectory'), icon: ListOrdered },
-  ]
-})
-
-/**
- * The Preview button opens/closes the Stage window. There is exactly one Stage:
- * the address-bar URI (vnc:// / browser:// / https:// / file://) decides which
- * renderer runs inside it, so this button never picks a surface itself.
- */
-const previewActive = computed(
-  () => stage.value?.kind === 'desktop' || stage.value?.kind === 'browser-live' || stage.value?.kind === 'web',
-)
-
-/** Reopen the remembered preview URI; first run falls back to the sandbox desktop. */
-function togglePreview() {
-  if (previewActive.value) {
-    workspaceUi.closeStage()
-    return
-  }
-  if (workspaceUi.lastScreenUri && workspaceUi.openStageUri(workspaceUi.lastScreenUri)) return
-  workspaceUi.openDesktopStage(sessions.selectedProjectId ?? '')
-}
-
-function onRightIconClick(tab: RightWorkspaceTab) {
-  workspaceUi.toggleRightDrawer(tab)
-}
 
 async function openFileInOffice(filePath: string) {
   if (!sessions.selectedProjectId) return
@@ -155,12 +62,11 @@ async function openFileInOffice(filePath: string) {
     /* routing can proceed without hint */
   }
   const routed = routeProjectFile(filePath, contentHint)
-  if (routed.kind === 'web' || routed.kind === 'media') {
-    const url = projectRawUrl(sessions.selectedProjectId, filePath)
-    workspaceUi.openStage({ ...routed, url })
-    return
-  }
-  workspaceUi.openStage(routed)
+  const target =
+    routed.kind === 'web' || routed.kind === 'media'
+      ? { ...routed, url: projectRawUrl(sessions.selectedProjectId, filePath) }
+      : routed
+  workspaceUi.openStage(target)
 }
 
 function onStageAttachElement(att: ElementAttachment) {
@@ -281,6 +187,7 @@ const composerStyle = ref<Record<string, string>>({})
 /** Floating composer overlay height — keeps stream content above it. */
 const composerOverlayPx = ref(140)
 let composerResizeObs: ResizeObserver | null = null
+let composerLayoutRaf = 0
 
 function chatColumnMaxPx(): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue('--dq-chat-column-max').trim()
@@ -312,7 +219,6 @@ function syncComposerLayout() {
   updateComposerOverlayHeight()
 }
 
-watch(layoutMode, () => { nextTick(syncComposerLayout) })
 watch(rightDrawerOpen, () => { nextTick(syncComposerLayout) })
 watch(
   () => workspaceUi.pendingApprovals,
@@ -322,8 +228,18 @@ onMounted(() => {
   nextTick(() => {
     syncComposerLayout()
     if (typeof ResizeObserver !== 'undefined' && composerWrapRef.value) {
-      composerResizeObs = new ResizeObserver(() => updateComposerOverlayHeight())
+      // Defer layout writes out of the observer callback — writing sizes here
+      // triggers "ResizeObserver loop completed with undelivered notifications".
+      composerResizeObs = new ResizeObserver(() => {
+        if (composerLayoutRaf) cancelAnimationFrame(composerLayoutRaf)
+        composerLayoutRaf = requestAnimationFrame(() => {
+          composerLayoutRaf = 0
+          updateComposerOverlayHeight()
+          updateComposerPosition()
+        })
+      })
       composerResizeObs.observe(composerWrapRef.value)
+      if (scrollAreaRef.value) composerResizeObs.observe(scrollAreaRef.value)
     }
     // Non-passive so we can preventDefault when nested scrollports trap the wheel.
     scrollAreaRef.value?.addEventListener('wheel', onScrollAreaWheel, { passive: false })
@@ -332,6 +248,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   scrollAreaRef.value?.removeEventListener('wheel', onScrollAreaWheel)
+  if (composerLayoutRaf) cancelAnimationFrame(composerLayoutRaf)
   composerResizeObs?.disconnect()
   composerResizeObs = null
   window.removeEventListener('resize', syncComposerLayout)
@@ -650,11 +567,6 @@ const planTurnId = computed(() => {
   }
   return roots[roots.length - 1].id
 })
-
-/** Latest plan/todo snapshot — badge shows completed/total (create_plan todos preferred). */
-const planProgress = computed(() =>
-  planProgressFromEvents(sessions.streamEvents, planTurnId.value),
-)
 
 const visibleTurns = computed(() => {
   if (!currentTurnId.value) return rootTurns.value
@@ -1605,7 +1517,8 @@ watch(
         if (
           workspaceUi.changesCount > 0 &&
           rightDrawerOpen.value &&
-          rightTab.value === 'plan'
+          rightTab.value === 'plan' &&
+          workspaceUi.rightOpenTabs.includes('changes')
         ) {
           workspaceUi.setRightTab('changes')
         }
@@ -1619,7 +1532,7 @@ watch(
   () => {
     const last = sessions.streamEvents[sessions.streamEvents.length - 1]
     if (last && isBrowserActivityEvent(last) && sessions.currentSessionId) {
-      workspaceUi.openBrowserStage(sessions.currentSessionId, true)
+      workspaceUi.openBrowserLive(sessions.currentSessionId, true)
     }
     if (last && isBrowserCloseEvent(last) && workspaceUi.dismissedBrowserSessionId === sessions.currentSessionId) {
       workspaceUi.dismissedBrowserSessionId = null
@@ -1630,9 +1543,10 @@ watch(
 watch(
   () => sessions.currentSessionId,
   (_id, previousId) => {
-    if (stage.value?.kind === 'browser-live' && stage.value.sessionId === previousId) {
-      workspaceUi.closeStage(false)
+    if (workspaceUi.browserSessionId && workspaceUi.browserSessionId === previousId) {
+      workspaceUi.closeBrowserLive()
     }
+    if (stage.value) workspaceUi.closeStage()
   },
 )
 
@@ -1674,6 +1588,7 @@ function onTitleKeydown(e: KeyboardEvent) {
 
 <template>
   <div class="session-workspace">
+    <div class="session-workspace__center">
     <SessionTabBar @jump-pending="jumpToFirstPendingApproval" />
     <header v-if="sessions.currentSession" class="session-workspace__head">
       <div class="session-workspace__identity">
@@ -1722,57 +1637,25 @@ function onTitleKeydown(e: KeyboardEvent) {
         >
           {{ t('sessions.cancelRunning') }}
         </DqButton>
-        <div class="session-workspace__tools" role="toolbar" :aria-label="t('sessions.rightWorkspace')">
-          <button
-            v-for="item in rightIconItems"
-            :key="item.value"
-            type="button"
-            class="session-workspace__tool"
-            :class="{ 'is-active': rightDrawerOpen && rightTab === item.value }"
-            :aria-label="item.badge != null && item.badge !== '' ? `${item.label} ${item.badge}` : item.label"
-            :title="item.badge != null && item.badge !== '' ? `${item.label} · ${item.badge}` : item.label"
-            :aria-pressed="rightDrawerOpen && rightTab === item.value"
-            @click="onRightIconClick(item.value)"
-          >
-            <component :is="item.icon" class="session-workspace__tool-icon" :size="16" :stroke-width="2" aria-hidden="true" />
-            <span class="session-workspace__tool-label">{{ item.label }}</span>
-            <span
-              v-if="item.badge != null && item.badge !== ''"
-              class="session-workspace__tool-badge"
-            >{{ item.badge }}</span>
-          </button>
-        </div>
-        <!-- Preview is not a drawer tab: it opens the Stage window, whose URI picks the renderer. -->
-        <div class="session-workspace__preview" role="group" :aria-label="t('sessions.previewGroup')">
-          <button
-            type="button"
-            class="session-workspace__tool session-workspace__preview-btn"
-            :class="{ 'is-active': previewActive }"
-            :aria-label="t('sessions.previewToggle')"
-            :title="t('sessions.previewToggle')"
-            :aria-pressed="previewActive"
-            @click="togglePreview"
-          >
-            <Monitor class="session-workspace__tool-icon" :size="16" :stroke-width="2" aria-hidden="true" />
-            <span class="session-workspace__tool-label">{{ t('sessions.tabPreview') }}</span>
-          </button>
-        </div>
+        <button
+          v-if="!rightDrawerOpen"
+          type="button"
+          class="session-workspace__tool session-workspace__panel-toggle"
+          :aria-label="t('sessions.showRightPanel')"
+          :title="t('sessions.showRightPanel')"
+          @click="workspaceUi.setRightDrawerOpen(true)"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M15 4v16" />
+          </svg>
+          <span class="session-workspace__tool-label">{{ t('sessions.rightWorkspace') }}</span>
+        </button>
       </div>
     </header>
 
-    <div
-      ref="bodyRef"
-      class="session-workspace__body"
-      :class="{
-        'session-workspace__body--stage': isStageLayout,
-        'session-workspace__body--immersive': layoutMode === 'immersive' && !!stage,
-      }"
-      :style="bodyGridStyle"
-    >
-      <div
-        v-show="layoutMode !== 'immersive'"
-        class="session-workspace__stream"
-      >
+      <div class="session-workspace__body">
+        <div class="session-workspace__stream">
       <div
         ref="scrollAreaRef"
         class="session-workspace__scroll"
@@ -1969,54 +1852,37 @@ function onTitleKeydown(e: KeyboardEvent) {
 
       </div>
 
-      <FileStage
-        v-if="stage && sessions.selectedProjectId"
-        class="session-workspace__stage"
-        :project-id="sessions.selectedProjectId"
-        @attach-element="onStageAttachElement"
-        @attach-console="onStageAttachConsole"
-        @attach-code-selection="onStageAttachCodeSelection"
-        @attach-office-edit="onStageAttachOfficeEdit"
-      />
+      </div>
+
+      <div ref="composerWrapRef" class="session-workspace__composer" :style="composerStyle">
+        <ComposerPendingDecisions
+          :permissions="composerPermissionItems"
+          :asks="composerAskItems"
+          @decide="onPermissionDecide"
+          @resolve="onAskUserResolve"
+        />
+        <ComposerPendingQueue />
+        <FloatingComposer ref="composerRef" @jump-pending="jumpToFirstPendingApproval" />
+      </div>
     </div>
 
-    <DqDrawer
-      :open="rightDrawerOpen"
-      class="session-workspace__drawer"
-      direction="rtl"
-      :size="
-        rightTab === 'trajectory'
-          ? 'min(900px, 96vw)'
-          : rightTab === 'changes'
-            ? 'min(520px, 92vw)'
-            : 'min(380px, 92vw)'
-      "
-      :title="rightDrawerTitle"
-      @update:open="workspaceUi.setRightDrawerOpen"
-    >
-      <RightWorkspacePanel
-        ref="rightPanelRef"
-        v-model:tab="rightTab"
-        :stream-events="sessions.streamEvents"
-        :turns="sessions.turns"
-        :plan-turn-id="planTurnId"
-        :project-id="sessions.selectedProjectId"
-        :changes-count="workspaceUi.changesCount"
-        :agent-id="sessions.selectedAgentId"
-        @open-in-office="openFileInOffice"
-      />
-    </DqDrawer>
-
-    <div ref="composerWrapRef" class="session-workspace__composer" :style="composerStyle">
-      <ComposerPendingDecisions
-        :permissions="composerPermissionItems"
-        :asks="composerAskItems"
-        @decide="onPermissionDecide"
-        @resolve="onAskUserResolve"
-      />
-      <ComposerPendingQueue />
-      <FloatingComposer ref="composerRef" @jump-pending="jumpToFirstPendingApproval" />
-    </div>
+    <RightWorkspacePanel
+      v-if="rightDrawerOpen"
+      v-model:tab="rightTab"
+      class="session-workspace__right"
+      :stream-events="sessions.streamEvents"
+      :turns="sessions.turns"
+      :plan-turn-id="planTurnId"
+      :project-id="sessions.selectedProjectId"
+      :changes-count="workspaceUi.changesCount"
+      :agent-id="sessions.selectedAgentId"
+      @open-in-office="openFileInOffice"
+      @attach-element="onStageAttachElement"
+      @attach-console="onStageAttachConsole"
+      @attach-code-selection="onStageAttachCodeSelection"
+      @attach-office-edit="onStageAttachOfficeEdit"
+      @collapse="workspaceUi.setRightDrawerOpen(false)"
+    />
   </div>
 </template>
 
@@ -2024,7 +1890,7 @@ function onTitleKeydown(e: KeyboardEvent) {
 .session-workspace {
   position: relative;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -2208,27 +2074,26 @@ function onTitleKeydown(e: KeyboardEvent) {
   color: var(--dq-success);
 }
 
-.session-workspace__body {
+.session-workspace__center {
   flex: 1;
-  min-height: 0;
-  display: grid;
-  overflow: hidden;
-}
-
-.session-workspace__body--stage {
-  grid-template-columns: minmax(200px, 32%) minmax(0, 1fr);
-}
-
-/* Drawer layout lives in work.css — panel is teleported outside this scope. */
-
-.session-workspace__body--immersive {
-  grid-template-columns: 1fr;
-}
-
-.session-workspace__stage {
   min-width: 0;
   min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
+}
+
+.session-workspace__body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.session-workspace__right {
+  flex: 0 0 auto;
 }
 
 .session-workspace__stream {

@@ -51,7 +51,7 @@ impl<'a> MessageBubble<'a> {
         self
     }
 
-    pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
         let theme = ui.danmo_theme();
         let palette = theme.palette;
         let ratio = self
@@ -83,26 +83,35 @@ impl<'a> MessageBubble<'a> {
                         })
                         .inner
                 });
-                inner.inner
+                egui::InnerResponse {
+                    inner: inner.inner,
+                    response: inner.response,
+                }
             }
             MessageRole::Agent => {
-                ui.vertical(|ui| {
+                let inner = ui.vertical(|ui| {
                     ui.set_max_width(width);
                     header(ui, self.author, self.time, false);
                     add(ui)
-                })
-                .inner
+                });
+                egui::InnerResponse {
+                    inner: inner.inner,
+                    response: inner.response,
+                }
             }
             MessageRole::System => {
-                egui::Frame::new()
+                let inner = egui::Frame::new()
                     .fill(palette.surface_inset)
                     .corner_radius(CornerRadius::same(theme.radius.control))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_max_width(width);
                         add(ui)
-                    })
-                    .inner
+                    });
+                egui::InnerResponse {
+                    inner: inner.inner,
+                    response: inner.response,
+                }
             }
         }
     }
@@ -123,6 +132,7 @@ impl<'a> MessageBubble<'a> {
                     .wrap(),
             )
         })
+        .inner
     }
 }
 

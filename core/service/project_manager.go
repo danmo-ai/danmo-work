@@ -16,9 +16,7 @@ import (
 
 	"danmo-work/core/domain"
 	"danmo-work/core/port"
-
 )
-
 
 type ProjectManager struct {
 	store   port.Repository
@@ -286,18 +284,14 @@ func (m *ProjectManager) ReadFileContent(ctx context.Context, projectID, subPath
 		contentType = "text/plain"
 	}
 
-	isBinary := false
-	if strings.HasPrefix(contentType, "text/") ||
+	// Only explicitly textual formats are decoded as text. PDF, Office and
+	// unknown application/* payloads must stay binary and use the data URL path.
+	isText := strings.HasPrefix(contentType, "text/") ||
 		contentType == "application/json" ||
 		contentType == "application/javascript" ||
 		contentType == "application/xml" ||
-		contentType == "image/svg+xml" {
-		isBinary = false
-	} else if strings.HasPrefix(contentType, "image/") ||
-		strings.HasPrefix(contentType, "audio/") ||
-		strings.HasPrefix(contentType, "video/") {
-		isBinary = true
-	}
+		contentType == "image/svg+xml"
+	isBinary := !isText
 
 	fc := &FileContent{
 		Name:        info.Name(),

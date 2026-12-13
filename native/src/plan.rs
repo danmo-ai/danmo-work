@@ -14,9 +14,14 @@ pub struct PlanDoc {
     pub overview: String,
     pub plan: String,
     pub todos: Vec<PlanTodo>,
+    /// Created-at of the latest plan tool event, for the panel's update stamp.
+    pub updated_at: String,
 }
 
 const PLAN_TOOLS: [&str; 2] = ["create_plan", "update_plan"];
+/// Legacy todo source: the reference Plan panel falls back to the latest
+/// `todowrite` call when no plan artifact carries todos.
+const TODO_TOOL: &str = "todowrite";
 
 /// Merge the latest plan from the session event stream.
 pub fn from_events(events: &[EventDto]) -> Option<PlanDoc> {
@@ -64,6 +69,7 @@ pub fn from_events(events: &[EventDto]) -> Option<PlanDoc> {
                 overview: next_overview,
                 plan: next_plan,
                 todos: next_todos,
+                updated_at: event.created_at.clone().unwrap_or_default(),
             });
             continue;
         }
@@ -81,6 +87,9 @@ pub fn from_events(events: &[EventDto]) -> Option<PlanDoc> {
                 if !next_todos.is_empty() {
                     current.todos = next_todos;
                 }
+                if let Some(at) = &event.created_at {
+                    current.updated_at = at.clone();
+                }
             }
             None => {
                 doc = Some(PlanDoc {
@@ -88,6 +97,7 @@ pub fn from_events(events: &[EventDto]) -> Option<PlanDoc> {
                     overview: next_overview,
                     plan: next_plan,
                     todos: next_todos,
+                    updated_at: event.created_at.clone().unwrap_or_default(),
                 });
             }
         }
@@ -123,6 +133,56 @@ pub fn parse_todos(value: Option<&serde_json::Value>) -> Vec<PlanTodo> {
             Some(PlanTodo { content, status })
         })
         .collect()
+}
+
+/// Completed and cancelled steps are finished; the rest still need work.
+pub fn is_finished(status: &str) -> bool {
+    matches!(status, "completed" | "cancelled")
+}
+
+/// The step the agent is on: in progress, else the next pending one, else the
+/// last finished one (the reference todo pill's `current`).
+pub fn current_todo(todos: &[PlanTodo]) -> Option<&PlanTodo> {
+    todos
+        .iter()
+        .find(|todo| todo.status == "in_progress")
+        .or_else(|| todos.iter().find(|todo| todo.status == "pending"))
+        .or_else(|| todos.iter().rev().find(|todo| is_finished(&todo.status)))
+        .or_else(|| todos.first())
+}
+
+/// Legacy todo source, scoped to a turn like the reference Plan panel: the
+/// latest running `todowrite` call, used only when no plan artifact carries
+/// todos.
+pub fn latest_todowrite(events: &[EventDto], turn_id: Option<&str>) -> Vec<PlanTodo> {
+    for event in events.iter().rev() {
+        if let Some(turn) = turn_id {
+            if event.turn_id.as_deref() != Some(turn) {
+                continue;
+            }
+        }
+        if event.kind != "tool.running" {
+            continue;
+        }
+        let name = event
+            .payload
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if name != TODO_TOOL {
+            continue;
+        }
+        let items = parse_todos(
+            event
+                .payload
+                .get("input")
+                .and_then(|input| input.get("todos")),
+        );
+        if !items.is_empty() {
+            return items;
+        }
+    }
+    Vec::new()
 }
 
 /// Plan bookkeeping tools are rendered by the Plan panel, not as tool cards.
@@ -173,6 +233,99 @@ mod tests {
         assert_eq!(doc.plan, "## step");
         assert_eq!(doc.todos.len(), 1);
         assert_eq!(doc.todos[0].status, "completed");
+    }
+
+    #[test]
+    fn tracks_the_latest_plan_update_time() {
+        let mut create = event(
+            "tool.completed",
+            serde_json::json!("create_plan"),
+            serde_json::json!({ "name": "A", "plan": "x" }),
+        );
+        create.created_at = Some("2026-12-08T12:00:00Z".to_owned());
+        let mut update = event(
+            "tool.completed",
+            serde_json::json!("update_plan"),
+            serde_json::json!({ "todos": [{"content": "a", "status": "pending"}] }),
+        );
+        update.created_at = Some("2026-12-08T12:05:00Z".to_owned());
+        let doc = from_events(&[create, update]).expect("plan");
+        assert_eq!(doc.updated_at, "2026-12-08T12:05:00Z");
+    }
+
+    #[test]
+    fn current_todo_prefers_running_then_pending() {
+        let todos = vec![
+            PlanTodo {
+                content: "a".into(),
+                status: "completed".into(),
+            },
+            PlanTodo {
+                content: "b".into(),
+                status: "pending".into(),
+            },
+            PlanTodo {
+                content: "c".into(),
+                status: "in_progress".into(),
+            },
+        ];
+        assert_eq!(current_todo(&todos).unwrap().content, "c");
+        let pending_only = vec![
+            PlanTodo {
+                content: "a".into(),
+                status: "completed".into(),
+            },
+            PlanTodo {
+                content: "b".into(),
+                status: "pending".into(),
+            },
+        ];
+        assert_eq!(current_todo(&pending_only).unwrap().content, "b");
+        assert!(is_finished("cancelled"));
+        assert!(!is_finished("pending"));
+    }
+
+    #[test]
+    fn todowrite_supplies_todos_without_a_plan_artifact() {
+        let events = vec![event(
+            "tool.running",
+            serde_json::json!("todowrite"),
+            serde_json::json!({
+                "todos": [
+                    {"content": "a", "status": "completed"},
+                    {"content": "b", "status": "in_progress"}
+                ]
+            }),
+        )];
+        assert!(from_events(&events).is_none());
+        let todos = latest_todowrite(&events, None);
+        assert_eq!(todos.len(), 2);
+        assert_eq!(current_todo(&todos).unwrap().content, "b");
+    }
+
+    #[test]
+    fn plan_artifact_todos_win_over_later_todowrite() {
+        let events = vec![
+            event(
+                "tool.completed",
+                serde_json::json!("create_plan"),
+                serde_json::json!({
+                    "name": "A",
+                    "plan": "x",
+                    "todos": [{"content": "plan-step", "status": "pending"}]
+                }),
+            ),
+            event(
+                "tool.running",
+                serde_json::json!("todowrite"),
+                serde_json::json!({"todos": [{"content": "other", "status": "pending"}]}),
+            ),
+        ];
+        let mut doc = from_events(&events).expect("plan");
+        if doc.todos.is_empty() {
+            doc.todos = latest_todowrite(&events, None);
+        }
+        assert_eq!(doc.todos[0].content, "plan-step");
     }
 
     #[test]

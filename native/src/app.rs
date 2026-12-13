@@ -11,24 +11,29 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use danmo_ui::code_view::{CodeView, Language};
+use danmo_ui::document::DocumentKind;
 use danmo_ui::egui::{self, Align, Context, Layout, Margin, RichText, ScrollArea, Stroke};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 use danmo_ui::widgets::Spinner;
+use danmo_ui::{theme_info, DEFAULT_THEME};
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
     FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitCredentialsDto, GitDiffDto,
-    GitRemotesDto, LLMConfigDto, MemoryDto, ModelDto, PendingDto, ProjectDto, SessionDto,
-    SessionUsageDto, TableInfoDto, TableRowDto, TurnDto,
+    GitFileChangeDto, GitRemotesDto, LLMConfigDto, MemoryDto, ModelDto, PendingDto, ProjectDto,
+    SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto, UsageRow,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
 use crate::plan::{self, PlanDoc};
 use crate::terminal::Terminal;
 use crate::trajectory::{self, RowKind, RowState};
-use crate::widgets::{Composer, MessageBubble, MessageRole, ToolCard, ToolStatus};
+use crate::widgets::{
+    expert_picker, pending_queue, request_row, skill_picker, Composer, MessageBubble, MessageRole,
+    PendingUiAction, RequestKind, RequestOutcome, RequestReply, RequestView, ToolCard, ToolStatus,
+};
 
 const TAB_PLAN: usize = 0;
 const TAB_FILES: usize = 1;
@@ -38,12 +43,51 @@ const TAB_CHANGES: usize = 4;
 const TAB_TERMINAL: usize = 5;
 const TAB_TRAJECTORY: usize = 6;
 const TAB_INSPECTOR: usize = 7;
+const TAB_BROWSER: usize = 8;
 
 enum FilePreview {
-    Markdown(Box<MarkdownView>),
-    Code(Box<CodeView>),
+    Markdown {
+        preview: Box<MarkdownView>,
+        source: Box<CodeView>,
+        show_source: bool,
+    },
+    Code {
+        view: Box<CodeView>,
+        kind: DocumentKind,
+    },
     Text(String),
+    Image(Box<ImageView>),
+    Pdf(Box<PdfView>),
+    Word(Box<WordView>),
+    Sheet(Box<SheetView>),
+    Slides(Box<SlidesView>),
+    Error(String),
     Binary,
+}
+
+impl FilePreview {
+    fn kind(&self) -> DocumentKind {
+        match self {
+            Self::Markdown { .. } => DocumentKind::Markdown,
+            Self::Code { kind, .. } => kind.clone(),
+            Self::Text(_) => DocumentKind::Other,
+            Self::Image(_) => DocumentKind::Image {
+                mime: "image/*".to_owned(),
+            },
+            Self::Pdf(_) => DocumentKind::Pdf,
+            Self::Word(_) => DocumentKind::Word,
+            Self::Sheet(_) => DocumentKind::Sheet,
+            Self::Slides(_) => DocumentKind::Slides,
+            Self::Error(_) | Self::Binary => DocumentKind::Other,
+        }
+    }
+
+    fn editable_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Markdown { .. } | Self::Code { .. } | Self::Text(_)
+        )
+    }
 }
 
 enum DeleteTarget {
@@ -56,6 +100,8 @@ enum ChangesUiAction {
     Open { path: String, staged: bool },
     Back,
     Stage { path: String, staged: bool },
+    StageAll { stage: bool },
+    CopyPath { path: String },
     Checkout { branch: String },
     Commit { message: String },
 }
@@ -65,7 +111,6 @@ enum FileUiAction {
     OpenFile(String),
     Up,
     Refresh,
-    Back,
 }
 
 enum Loaded {
@@ -80,9 +125,16 @@ enum Loaded {
         id: String,
         turns: Vec<TurnDto>,
         pending: Vec<PendingDto>,
+        events: Vec<EventDto>,
+    },
+    Turns {
+        id: String,
+        turns: Vec<TurnDto>,
+        pending: Vec<PendingDto>,
     },
     Event {
         id: String,
+        generation: u64,
         event: EventDto,
     },
     Pending {
@@ -166,9 +218,12 @@ enum Loaded {
     },
     StreamEnded {
         id: String,
+        generation: u64,
     },
     ApprovalDone {
         id: String,
+        approved: bool,
+        scope: String,
     },
     AskDone {
         id: String,
@@ -184,6 +239,16 @@ enum Loaded {
         error: String,
     },
     Error(String),
+}
+
+#[derive(Default)]
+struct TimelineCache {
+    session: Option<String>,
+    seq: i64,
+    event_len: usize,
+    groups: Vec<(String, Vec<EventDto>)>,
+    latest_tool: HashMap<String, i64>,
+    child_links: HashMap<String, String>,
 }
 
 pub struct NativeApp {
@@ -215,6 +280,7 @@ pub struct NativeApp {
     provider_form: (String, String, String, String),
     model_busy: HashSet<String>,
     traj_filter: String,
+    traj_turn: Option<String>,
     traj_fold_tools: bool,
     traj_zoom: f32,
     traj_expanded: HashSet<i64>,
@@ -236,18 +302,37 @@ pub struct NativeApp {
     table_selected: Option<TableInfoDto>,
     row_editor: Option<(TableInfoDto, String, String)>,
     row_delete: Option<(TableInfoDto, String)>,
+    tables_filter: String,
+    table_filter: String,
+    table_sort: Option<(usize, bool)>,
+    table_row_selected: Option<usize>,
+    table_selected_key: Option<String>,
     row_error: Option<String>,
     ai_diff: Option<(String, GitDiffDto)>,
     terminal: Terminal,
     terminal_demo_seeded: bool,
+    terminal_find: String,
+    terminal_find_open: bool,
+    terminal_find_active: usize,
+    terminal_scroll_to: Option<usize>,
+    terminal_bound: bool,
     prefs_saved: crate::prefs::Prefs,
     prefs_loaded: bool,
     attach_thumbs: HashMap<String, egui::TextureHandle>,
     summon_experts: HashSet<String>,
+    process_fold: HashSet<String>,
+    thinking_open: HashSet<i64>,
+    timeline_cache: TimelineCache,
+    timeline_follow: bool,
+    timeline_scroll_to_bottom: bool,
     tabs: Vec<String>,
     effort: String,
     plan_mode: bool,
     show_experts: bool,
+    show_skills: bool,
+    skill_query: String,
+    expert_query: String,
+    show_all_requests: bool,
     session_rename: Option<(String, String)>,
     skills: Remote<Vec<crate::modules::dto::Skill>>,
     memory_confirm: Option<String>,
@@ -262,12 +347,15 @@ pub struct NativeApp {
     events: Vec<EventDto>,
     pending: Vec<PendingDto>,
     pending_busy: HashSet<String>,
+    pending_edit: Option<(String, String)>,
     files: Vec<FileNodeDto>,
     files_path: String,
+    files_filter: String,
     files_loading: bool,
     files_error: Option<String>,
     file_selected: Option<String>,
     file_preview: Option<FilePreview>,
+    files_tree_width: f32,
     file_raw: String,
     file_edit: Option<(String, String)>,
     changes: Option<GitChangesDto>,
@@ -285,7 +373,9 @@ pub struct NativeApp {
     changes_loading: bool,
     changes_error: Option<String>,
     diff: Option<GitDiffDto>,
+    diff_view: Option<DiffView>,
     diff_target: Option<(String, bool)>,
+    changes_filter: String,
     project_open: bool,
     project_name: String,
     project_directory: String,
@@ -300,21 +390,36 @@ pub struct NativeApp {
     loading_sessions: bool,
     loading_session: bool,
     error: Option<String>,
-    preset: ThemePreset,
+    composer_height: f32,
+    theme_id: &'static str,
+    theme_dark: bool,
     inspector_open: bool,
     right_tab: usize,
+    right_tabs: Vec<usize>,
+    web: Option<danmo_webview::WebViewPanel>,
+    embedded_views: Option<eframe::EmbeddedViews>,
     palette: CommandPaletteState,
     commands: CommandRegistry,
     toasts: ToastHost,
     network: bool,
     auto_poll: bool,
     stream_alive: bool,
+    stream_generation: u64,
     last_stream_retry: Instant,
     cancel: Option<Arc<AtomicBool>>,
     last_seq: i64,
     sending: bool,
     decided_approvals: HashSet<String>,
+    approval_results: HashMap<String, (bool, String)>,
     answered_asks: HashSet<String>,
+    dismissed_asks: HashSet<String>,
+    had_pending: bool,
+    refocus_composer: bool,
+    sidebar_keyboard_nav: bool,
+    sidebar_keep_focus: bool,
+    sidebar_search_id: Option<egui::Id>,
+    slash_dismissed: Option<String>,
+    popup_open_last_frame: bool,
     answers: HashMap<String, String>,
     busy_actions: HashSet<String>,
 }
@@ -323,7 +428,16 @@ enum UiAction {
     Drill {
         turn_id: String,
     },
-    Undrill,
+    /// Show a file a tool touched in the Files panel.
+    OpenFile {
+        path: String,
+    },
+    DownloadTurn {
+        turn_id: String,
+    },
+    Trajectory {
+        turn_id: String,
+    },
     Approval {
         id: String,
         approved: bool,
@@ -333,12 +447,9 @@ enum UiAction {
         id: String,
         answer: String,
     },
-}
-
-enum PendingUiAction {
-    Delete { id: String },
-    Steer { id: String },
-    Clear,
+    DismissAsk {
+        id: String,
+    },
 }
 
 impl NativeApp {
@@ -387,6 +498,7 @@ impl NativeApp {
             ),
             model_busy: HashSet::new(),
             traj_filter: String::new(),
+            traj_turn: None,
             traj_fold_tools: false,
             traj_zoom: 1.0,
             traj_expanded: HashSet::new(),
@@ -408,18 +520,37 @@ impl NativeApp {
             table_selected: None,
             row_editor: None,
             row_delete: None,
+            tables_filter: String::new(),
+            table_filter: String::new(),
+            table_sort: None,
+            table_row_selected: None,
+            table_selected_key: None,
             row_error: None,
             ai_diff: None,
             terminal: Terminal::new(),
             terminal_demo_seeded: false,
+            terminal_find: String::new(),
+            terminal_find_open: false,
+            terminal_find_active: 0,
+            terminal_scroll_to: None,
+            terminal_bound: false,
             prefs_saved: crate::prefs::Prefs::default(),
             prefs_loaded: false,
             attach_thumbs: HashMap::new(),
             summon_experts: HashSet::new(),
+            process_fold: HashSet::new(),
+            thinking_open: HashSet::new(),
+            timeline_cache: TimelineCache::default(),
+            timeline_follow: false,
+            timeline_scroll_to_bottom: false,
             tabs: Vec::new(),
             effort: "off".to_owned(),
             plan_mode: false,
             show_experts: false,
+            show_skills: false,
+            skill_query: String::new(),
+            expert_query: String::new(),
+            show_all_requests: false,
             session_rename: None,
             skills: Remote::new(),
             memory_confirm: None,
@@ -434,12 +565,15 @@ impl NativeApp {
             events: Vec::new(),
             pending: Vec::new(),
             pending_busy: HashSet::new(),
+            pending_edit: None,
             files: Vec::new(),
             files_path: String::new(),
+            files_filter: String::new(),
             files_loading: false,
             files_error: None,
             file_selected: None,
             file_preview: None,
+            files_tree_width: 150.0,
             file_raw: String::new(),
             file_edit: None,
             changes: None,
@@ -457,7 +591,9 @@ impl NativeApp {
             changes_loading: false,
             changes_error: None,
             diff: None,
+            diff_view: None,
             diff_target: None,
+            changes_filter: String::new(),
             project_open: false,
             project_name: String::new(),
             project_directory: String::new(),
@@ -472,26 +608,46 @@ impl NativeApp {
             loading_sessions: false,
             loading_session: false,
             error: None,
-            preset: ThemePreset::MacDark,
-            inspector_open: false,
-            right_tab: TAB_INSPECTOR,
+            composer_height: 220.0,
+            theme_id: DEFAULT_THEME,
+            theme_dark: true,
+            inspector_open: true,
+            right_tab: TAB_PLAN,
+            right_tabs: vec![TAB_PLAN],
+            web: None,
+            embedded_views: None,
             palette: CommandPaletteState::new(),
             commands: CommandRegistry::new(),
             toasts: ToastHost::new(),
             network: false,
             auto_poll: false,
             stream_alive: false,
+            stream_generation: 0,
             last_stream_retry: Instant::now(),
             cancel: None,
             last_seq: 0,
             sending: false,
             decided_approvals: HashSet::new(),
+            approval_results: HashMap::new(),
             answered_asks: HashSet::new(),
+            dismissed_asks: HashSet::new(),
+            had_pending: false,
+            refocus_composer: false,
+            sidebar_keyboard_nav: false,
+            sidebar_keep_focus: false,
+            sidebar_search_id: None,
+            slash_dismissed: None,
+            popup_open_last_frame: false,
             answers: HashMap::new(),
             busy_actions: HashSet::new(),
         };
         app.build_commands();
         app
+    }
+
+    /// Preview/test seam: append a stream event to the offline demo session.
+    pub fn seed_demo_event(&mut self, event: crate::api::EventDto) {
+        self.events.push(event);
     }
 
     /// Seeded state for previews and interaction tests (no network).
@@ -523,7 +679,7 @@ impl NativeApp {
                 id: "demo-4".to_owned(),
                 title: "浏览器回归".to_owned(),
                 project_id: Some("proj-demo".to_owned()),
-                model_id: Some("deepseek/deepseek-flash".to_owned()),
+                model_id: Some("deepseek/deepseek-flash/high".to_owned()),
                 status: "idle".to_owned(),
                 content: "UI 回归记录".to_owned(),
                 updated_at: Some("2026-12-05T10:00:00Z".to_owned()),
@@ -559,6 +715,7 @@ impl NativeApp {
                 name: "Team Lead".to_owned(),
                 description: "编排与实现".to_owned(),
                 mode: "primary".to_owned(),
+                can_delegate: true,
                 builtin: true,
                 source: "builtin".to_owned(),
                 ..Default::default()
@@ -577,10 +734,17 @@ impl NativeApp {
             ModelDto {
                 id: "claude-sonnet-4.6".to_owned(),
                 name: "claude-sonnet-4.6".to_owned(),
+                available_efforts: vec!["off".to_owned(), "high".to_owned(), "max".to_owned()],
             },
             ModelDto {
                 id: "deepseek/deepseek-flash".to_owned(),
                 name: "deepseek-flash".to_owned(),
+                available_efforts: vec![
+                    "off".to_owned(),
+                    "low".to_owned(),
+                    "medium".to_owned(),
+                    "high".to_owned(),
+                ],
             },
         ];
         app.activity.insert(
@@ -609,7 +773,7 @@ impl NativeApp {
             TurnDto {
                 id: "turn-1".to_owned(),
                 session_id: "demo-1".to_owned(),
-                status: "completed".to_owned(),
+                status: "running".to_owned(),
                 agent_id: "lead".to_owned(),
                 goal: "梳理剩余工作".to_owned(),
                 nested: false,
@@ -650,11 +814,11 @@ impl NativeApp {
             .register(Command::new("native.inspector", "切换检查器").category("视图"))
             .register(Command::new("native.web", "打开 Web UI").category("视图"))
             .register(Command::new("theme.toggle", "切换深色 / 浅色主题").category("外观"))
-            .register(Command::new("theme.mac-dark", "主题：Mac 深色").category("外观"))
-            .register(Command::new("theme.mac-light", "主题：Mac 浅色").category("外观"))
-            .register(Command::new("theme.nord", "主题：Nord").category("外观"))
-            .register(Command::new("theme.tokyo", "主题：Tokyo Night").category("外观"))
-            .register(Command::new("theme.minimal", "主题：Minimal 浅色").category("外观"))
+            .register(Command::new("theme.default-dark", "主题：石墨蓝 · 深色").category("外观"))
+            .register(Command::new("theme.default-light", "主题：石墨蓝 · 浅色").category("外观"))
+            .register(Command::new("theme.fog-teal", "主题：雾灰青").category("外观"))
+            .register(Command::new("theme.night-blue", "主题：夜蓝").category("外观"))
+            .register(Command::new("theme.mist-violet", "主题：雾紫蓝").category("外观"))
             .register(Command::new("module.sessions", "模块：会话").category("模块"))
             .register(Command::new("module.workers", "模块：Workers").category("模块"))
             .register(Command::new("module.knowledge", "模块：知识库").category("模块"))
@@ -708,6 +872,13 @@ impl NativeApp {
         self.pending.len()
     }
 
+    pub fn pending_contents(&self) -> Vec<String> {
+        self.pending
+            .iter()
+            .map(|item| item.content.clone())
+            .collect()
+    }
+
     pub fn draft(&self) -> &str {
         &self.draft
     }
@@ -718,6 +889,291 @@ impl NativeApp {
 
     pub fn ask_answered(&self, id: &str) -> bool {
         self.answered_asks.contains(id)
+    }
+
+    pub fn ask_dismissed(&self, id: &str) -> bool {
+        self.dismissed_asks.contains(id)
+    }
+
+    /// Whether the owning turn reached a terminal status; a request left open by
+    /// a finished/cancelled turn no longer waits on anyone (reference hides it).
+    fn turn_is_terminal(&self, turn_id: &Option<String>) -> bool {
+        let Some(id) = turn_id else { return false };
+        self.turns
+            .iter()
+            .find(|turn| &turn.id == id)
+            .map(|turn| {
+                matches!(
+                    turn.status.as_str(),
+                    "completed" | "failed" | "cancelled" | "canceled" | "error"
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// A permission stops waiting once decided (live or replayed from history) or
+    /// its turn ended. History scan keeps reloads from re-showing stale buttons.
+    fn approval_closed(&self, event: &EventDto) -> bool {
+        let id = payload_str(event, "approvalId");
+        if !id.is_empty() && self.decided_approvals.contains(&id) {
+            return true;
+        }
+        if self.turn_is_terminal(&event.turn_id) {
+            return true;
+        }
+        !id.is_empty()
+            && self
+                .events
+                .iter()
+                .any(|e| e.kind == "permission.decided" && payload_str(e, "approvalId") == id)
+    }
+
+    /// How a permission ended, for the transcript row.
+    fn approval_outcome(&self, event: &EventDto) -> RequestOutcome {
+        let id = payload_str(event, "approvalId");
+        if let Some((approved, scope)) = self.approval_results.get(&id) {
+            return if *approved {
+                RequestOutcome::Allowed {
+                    session: scope == "session",
+                }
+            } else {
+                RequestOutcome::Rejected
+            };
+        }
+        if let Some(decided) = self.events.iter().find(|e| {
+            e.kind == "permission.decided" && !id.is_empty() && payload_str(e, "approvalId") == id
+        }) {
+            let approved = decided.payload["approved"].as_bool().unwrap_or(false);
+            return if approved {
+                RequestOutcome::Allowed {
+                    session: payload_str(decided, "scope") == "session",
+                }
+            } else {
+                RequestOutcome::Rejected
+            };
+        }
+        if self.turn_is_terminal(&event.turn_id) {
+            return RequestOutcome::Expired;
+        }
+        RequestOutcome::Waiting
+    }
+
+    /// How a question ended, for the transcript row.
+    fn ask_outcome(&self, event: &EventDto) -> RequestOutcome {
+        let mut id = payload_str(event, "askId");
+        if id.is_empty() {
+            id = payload_str(event, "callId");
+        }
+        if let Some(answer) = self.answers.get(&id) {
+            return RequestOutcome::Answered(answer.clone());
+        }
+        if self.answered_asks.contains(&id) {
+            return RequestOutcome::Answered(String::new());
+        }
+        if self.dismissed_asks.contains(&id) {
+            return RequestOutcome::Dismissed;
+        }
+        if self.turn_is_terminal(&event.turn_id) {
+            return RequestOutcome::Expired;
+        }
+        if self.ask_closed(event) {
+            return RequestOutcome::Answered(String::new());
+        }
+        RequestOutcome::Waiting
+    }
+
+    /// Whether the `/` picker is showing for the current draft.
+    fn slash_picker_open(&self) -> bool {
+        let running = self
+            .activity
+            .get(self.selected.as_deref().unwrap_or_default())
+            .is_some_and(|activity| activity.running_turn_id.is_some())
+            || self.turns.iter().any(|turn| turn.status == "running");
+        let waiting = self.events.iter().any(|event| {
+            (event.kind == "permission.ask" && !self.approval_closed(event))
+                || (event.kind == "ask_user.pending" && !self.ask_closed(event))
+        });
+        if running || waiting {
+            return false;
+        }
+        self.draft
+            .strip_prefix('/')
+            .filter(|rest| !rest.contains(char::is_whitespace))
+            .is_some_and(|rest| {
+                let query = rest.to_lowercase();
+                self.slash_dismissed.as_deref() != Some(query.as_str())
+            })
+    }
+
+    /// Whether a dialog or the command palette is up. Overlays own Escape and
+    /// the number keys while they are open.
+    fn overlay_open(&self) -> bool {
+        self.palette.is_open()
+            || self.project_open
+            || self.rename_open
+            || self.delete_open
+            || self.attach_open
+            || self.provider_open
+            || self.commit_open
+            || self.remote_open
+            || self.cred_open
+            || self.ai_diff.is_some()
+            || self.row_editor.is_some()
+            || self.show_skills
+            || self.show_experts
+    }
+
+    /// Show a file a tool row mentions in the Files panel: the tab opens on
+    /// the file's directory and the file is selected.
+    fn reveal_file(&mut self, path: &str) {
+        let Some(project_id) = self.current_project() else {
+            self.toasts.warning(&self.ctx, "当前会话没有关联项目");
+            return;
+        };
+        let directory = self
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .map(|project| project.directory.clone())
+            .unwrap_or_default();
+        let relative = project_relative(path, &directory);
+        if relative.is_empty() {
+            return;
+        }
+        self.open_right_tab(TAB_FILES);
+        let dir = relative
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.to_owned())
+            .unwrap_or_default();
+        self.load_files(dir);
+        self.load_file(relative);
+    }
+
+    /// The sub-agent that raised a request, when it belongs to a child turn.
+    fn request_origin(&self, event: &EventDto) -> Option<String> {
+        let turn = event.turn_id.as_deref()?;
+        let delegate = self.events.iter().find(|other| {
+            other.kind == "delegate.started" && payload_str(other, "childTurnId") == turn
+        })?;
+        let agent = payload_str(delegate, "agentId");
+        (!agent.is_empty()).then(|| format!("{agent} · 专家"))
+    }
+
+    /// The dock's face for the oldest waiting request, and the reply chosen
+    /// this frame. The dock is the only place that answers; the transcript
+    /// rows only record how each request ended.
+    fn request_dock(
+        &self,
+        ui: &mut egui::Ui,
+        event: &EventDto,
+        position: (usize, usize),
+    ) -> Option<UiAction> {
+        let origin = self.request_origin(event);
+        let overlays_open = self.overlay_open();
+        let permission = event.kind == "permission.ask";
+        let mut id = payload_str(event, if permission { "approvalId" } else { "askId" });
+        if !permission && id.is_empty() {
+            id = payload_str(event, "callId");
+        }
+        let question = {
+            let value = payload_str(event, "question");
+            if value.is_empty() {
+                payload_text(&event.payload).unwrap_or_else(|| "需要确认".to_owned())
+            } else {
+                value
+            }
+        };
+        let labels = payload_form_labels(event);
+        let form_note = if labels.is_empty() {
+            String::new()
+        } else {
+            format!("表单：{}；按 「字段: 值」 逐行回答", labels.join(" / "))
+        };
+        let subject = if permission {
+            payload_str(event, "tool")
+        } else {
+            String::new()
+        };
+        let detail = if permission {
+            payload_str(event, "description")
+        } else {
+            question
+        };
+        let note = if permission {
+            payload_str(event, "reason")
+        } else {
+            form_note
+        };
+        let scopes = if permission {
+            payload_strings(event, "scopeOptions")
+        } else {
+            Vec::new()
+        };
+        let options = if permission {
+            Vec::new()
+        } else {
+            payload_strings(event, "options")
+        };
+        let default_option = if permission {
+            String::new()
+        } else {
+            payload_str(event, "defaultOption")
+        };
+        let view = RequestView {
+            id: id.as_str(),
+            kind: if permission {
+                RequestKind::Permission
+            } else {
+                RequestKind::Question
+            },
+            subject: subject.as_str(),
+            detail: detail.as_str(),
+            note: note.as_str(),
+            origin: origin.as_deref(),
+            options: options.as_slice(),
+            default_option: default_option.as_str(),
+            scopes: scopes.as_slice(),
+            position,
+            busy: self.busy_actions.contains(&id),
+            shortcuts: !permission && !overlays_open,
+        };
+        view.show(ui).map(|reply| match reply {
+            RequestReply::Allow(scope) => UiAction::Approval {
+                id,
+                approved: true,
+                scope,
+            },
+            RequestReply::Reject => UiAction::Approval {
+                id,
+                approved: false,
+                scope: "once".to_owned(),
+            },
+            RequestReply::Answer(answer) => UiAction::Ask { id, answer },
+            RequestReply::Dismiss => UiAction::DismissAsk { id },
+        })
+    }
+
+    /// A question stops waiting once answered / dismissed (live or replayed), its
+    /// ask_user tool completed, or its turn ended.
+    fn ask_closed(&self, event: &EventDto) -> bool {
+        let mut id = payload_str(event, "askId");
+        if id.is_empty() {
+            id = payload_str(event, "callId");
+        }
+        if self.answered_asks.contains(&id) || self.dismissed_asks.contains(&id) {
+            return true;
+        }
+        if self.turn_is_terminal(&event.turn_id) {
+            return true;
+        }
+        let call = payload_str(event, "callId");
+        self.events.iter().any(|e| {
+            e.kind == "tool.completed"
+                && ((!call.is_empty() && payload_str(e, "callId") == call)
+                    || (tool_name(e) == "ask_user"
+                        && e.turn_id == event.turn_id
+                        && e.seq > event.seq))
+        })
     }
 
     fn current(&self) -> Option<&SessionDto> {
@@ -733,9 +1189,16 @@ impl NativeApp {
         }
     }
 
-    fn set_preset(&mut self, preset: ThemePreset) {
-        self.preset = preset;
-        apply_theme(&self.ctx, &Theme::preset(preset));
+    fn set_theme(&mut self, id: &'static str, dark: bool) {
+        let id = theme_info(id).map(|info| info.id).unwrap_or(DEFAULT_THEME);
+        self.theme_id = id;
+        self.theme_dark = dark;
+        let mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        apply_theme(&self.ctx, &Theme::named(id, mode));
     }
 
     fn refresh_sessions(&mut self) {
@@ -777,7 +1240,22 @@ impl NativeApp {
         }
         if let Some(session) = self.sessions.iter().find(|session| session.id == id) {
             self.send_agent = session.agent_id.clone().unwrap_or_default();
-            self.send_model = session.model_id.clone().unwrap_or_default();
+            // The reference Composer restores the session's last-used model and
+            // thinking level; the effort rides the model id as a suffix.
+            let (mut base, effort) =
+                split_model_effort(session.model_id.as_deref().unwrap_or_default());
+            if !self.models.is_empty() && !self.models.iter().any(|model| model.id == base) {
+                // Removed/disabled model: fall back like the reference sync.
+                base = self.models[0].id.clone();
+                self.effort = self.models[0]
+                    .available_efforts
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "off".to_owned());
+            } else if let Some(effort) = effort {
+                self.effort = effort;
+            }
+            self.send_model = base;
             self.plan_mode = session.plan_mode;
         }
         if let Some(project) = self
@@ -794,6 +1272,7 @@ impl NativeApp {
         self.pending.clear();
         self.files.clear();
         self.files_path.clear();
+        self.files_filter.clear();
         self.files_error = None;
         self.file_selected = None;
         self.file_preview = None;
@@ -801,7 +1280,9 @@ impl NativeApp {
         self.changes_loading = false;
         self.changes_error = None;
         self.diff = None;
+        self.diff_view = None;
         self.diff_target = None;
+        self.changes_filter.clear();
         self.session_usage.reset();
         self.file_changes.reset();
         self.turn_busy = false;
@@ -812,6 +1293,10 @@ impl NativeApp {
         self.memory_confirm = None;
         self.error = None;
         self.last_seq = 0;
+        self.traj_turn = None;
+        self.timeline_cache = TimelineCache::default();
+        self.timeline_follow = true;
+        self.timeline_scroll_to_bottom = true;
         self.stop_stream();
         if !self.network {
             return;
@@ -821,14 +1306,23 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match (api.turns(&id), api.pending(&id)) {
-                (Ok(turns), Ok(pending)) => Loaded::Session { id, turns, pending },
-                (Err(error), _) | (_, Err(error)) => Loaded::Error(error),
+            let message = match (api.turns(&id), api.pending(&id), api.events(&id)) {
+                (Ok(turns), Ok(pending), Ok(events)) => Loaded::Session {
+                    id,
+                    turns,
+                    pending,
+                    events,
+                },
+                (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                    Loaded::Error(error)
+                }
             };
             let _ = tx.send(message);
             ctx.request_repaint();
         });
-        self.start_stream();
+        // Loaded::Session installs an atomic history snapshot and starts SSE
+        // from its max seq. Connecting earlier would replay the whole history
+        // through the live animation path and race the turns metadata.
         if self.current_project().is_some() {
             self.load_files(String::new());
             self.load_changes();
@@ -890,7 +1384,7 @@ impl NativeApp {
         self.file_preview = None;
         if !self.network {
             if let Some(content) = demo_file_content(&path) {
-                self.file_preview = Some(file_preview(&content));
+                self.file_preview = Some(file_preview(&self.ctx, &content));
                 self.file_raw = content.content.clone();
             }
             return;
@@ -949,8 +1443,14 @@ impl NativeApp {
         };
         self.diff_target = Some((path.clone(), staged));
         self.diff = None;
+        self.diff_view = None;
         if !self.network {
-            self.diff = Some(demo_diff(&path, staged));
+            let diff = demo_diff(&path, staged);
+            self.diff_view = Some(DiffView::from_patch(
+                &diff.patch,
+                Language::from_path(&path),
+            ));
+            self.diff = Some(diff);
             return;
         }
         let api = self.api.clone();
@@ -977,6 +1477,7 @@ impl NativeApp {
             ChangesUiAction::Open { path, staged } => self.load_diff(path, staged),
             ChangesUiAction::Back => {
                 self.diff = None;
+                self.diff_view = None;
                 self.diff_target = None;
             }
             ChangesUiAction::Stage { path, staged } => {
@@ -1006,6 +1507,55 @@ impl NativeApp {
                     let _ = tx.send(message);
                     ctx.request_repaint();
                 });
+            }
+            ChangesUiAction::StageAll { stage } => {
+                let Some(project) = self.current_project() else {
+                    return;
+                };
+                let paths: Vec<String> = self
+                    .changes
+                    .as_ref()
+                    .map(|changes| {
+                        changes
+                            .changes
+                            .iter()
+                            .filter(|change| change.staged != stage)
+                            .map(|change| change.file.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if paths.is_empty() {
+                    return;
+                }
+                if !self.network {
+                    if let Some(changes) = self.changes.as_mut() {
+                        for change in &mut changes.changes {
+                            if paths.contains(&change.file) {
+                                change.staged = stage;
+                            }
+                        }
+                    }
+                    self.toasts.success(&self.ctx, "已更新暂存区（演示数据）");
+                    return;
+                }
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message = match api.git_stage(&project, &paths, stage) {
+                        Ok(changes) => Loaded::Changes {
+                            project_id: project,
+                            changes,
+                        },
+                        Err(error) => Loaded::ChangesFailed { error },
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            }
+            ChangesUiAction::CopyPath { path } => {
+                self.ctx.copy_text(path);
+                self.toasts.success(&self.ctx, t!("已复制路径"));
             }
             ChangesUiAction::Checkout { branch } => {
                 if !self.network {
@@ -1080,7 +1630,10 @@ impl NativeApp {
 
     fn handle_file_action(&mut self, action: FileUiAction) {
         match action {
-            FileUiAction::OpenDir(path) => self.load_files(path),
+            FileUiAction::OpenDir(path) => {
+                self.files_filter.clear();
+                self.load_files(path);
+            }
             FileUiAction::OpenFile(path) => self.load_file(path),
             FileUiAction::Refresh => {
                 let path = self.files_path.clone();
@@ -1095,10 +1648,6 @@ impl NativeApp {
                 }
                 self.load_files(path);
             }
-            FileUiAction::Back => {
-                self.file_selected = None;
-                self.file_preview = None;
-            }
         }
     }
 
@@ -1106,11 +1655,18 @@ impl NativeApp {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        let text = self.draft.trim().to_owned();
-        if text.is_empty() || self.pending_busy.contains("enqueue") {
+        let text = format!("{}{}", self.summon_prefix(), self.draft.trim());
+        let attachments = self.attachment_payloads();
+        if (text.trim().is_empty() && attachments.is_empty())
+            || self.pending_busy.contains("enqueue")
+        {
             return;
         }
+        let agent_id = self.send_agent.clone();
+        let model_id = self.effective_model();
+        self.summon_experts.clear();
         self.draft.clear();
+        self.attachments.clear();
         if !self.network {
             self.pending.push(PendingDto {
                 id: format!("demo-pending-{}", self.pending.len() + 1),
@@ -1129,7 +1685,7 @@ impl NativeApp {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let message = match api
-                .enqueue_pending(&id, &text)
+                .enqueue_pending(&id, &text, &agent_id, &model_id, &attachments)
                 .and_then(|()| api.pending(&id))
             {
                 Ok(pending) => Loaded::Pending { pending },
@@ -1148,7 +1704,10 @@ impl NativeApp {
             return;
         };
         match &action {
-            PendingUiAction::Delete { id } | PendingUiAction::Steer { id } => {
+            PendingUiAction::Delete { id }
+            | PendingUiAction::Steer { id }
+            | PendingUiAction::Move { id, .. }
+            | PendingUiAction::Edit { id, .. } => {
                 if self.pending_busy.contains(id) {
                     return;
                 }
@@ -1171,11 +1730,36 @@ impl NativeApp {
                         item.status = "steering".to_owned();
                     }
                 }
+                PendingUiAction::Move { id, delta } => {
+                    if let Some(index) = self.pending.iter().position(|item| item.id == id) {
+                        let next = index as i32 + delta;
+                        if next >= 0 && (next as usize) < self.pending.len() {
+                            self.pending.swap(index, next as usize);
+                        }
+                    }
+                }
+                PendingUiAction::Edit { id, content } => {
+                    if let Some(item) = self.pending.iter_mut().find(|item| item.id == id) {
+                        item.content = content;
+                    }
+                }
                 PendingUiAction::Clear => self.pending.clear(),
             }
             self.pending_busy.clear();
             return;
         }
+        let reorder_ids = if let PendingUiAction::Move { ref id, delta } = action {
+            let mut ids: Vec<String> = self.pending.iter().map(|item| item.id.clone()).collect();
+            if let Some(index) = ids.iter().position(|item| item == id) {
+                let next = index as i32 + delta;
+                if next >= 0 && (next as usize) < ids.len() {
+                    ids.swap(index, next as usize);
+                }
+            }
+            Some(ids)
+        } else {
+            None
+        };
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -1185,6 +1769,12 @@ impl NativeApp {
                     .delete_pending(&session_id, &id)
                     .and_then(|()| api.pending(&session_id)),
                 PendingUiAction::Steer { id } => api.steer_pending(&session_id, &id),
+                PendingUiAction::Move { .. } => {
+                    api.reorder_pending(&session_id, &reorder_ids.unwrap_or_default())
+                }
+                PendingUiAction::Edit { id, content } => api
+                    .update_pending(&session_id, &id, &content)
+                    .and_then(|()| api.pending(&session_id)),
                 PendingUiAction::Clear => api
                     .clear_pending(&session_id)
                     .and_then(|()| api.pending(&session_id)),
@@ -1208,8 +1798,11 @@ impl NativeApp {
                     self.drill_stack.push(turn_id);
                 }
             }
-            UiAction::Undrill => {
-                self.drill_stack.pop();
+            UiAction::OpenFile { path } => self.reveal_file(&path),
+            UiAction::DownloadTurn { turn_id } => self.download_turn_log_for(turn_id),
+            UiAction::Trajectory { turn_id } => {
+                self.traj_turn = Some(turn_id);
+                self.open_right_tab(TAB_TRAJECTORY);
             }
             UiAction::Approval {
                 id,
@@ -1220,7 +1813,8 @@ impl NativeApp {
                     return;
                 }
                 if !self.network {
-                    self.decided_approvals.insert(id);
+                    self.decided_approvals.insert(id.clone());
+                    self.approval_results.insert(id, (approved, scope));
                     self.toasts.success(&self.ctx, "审批已提交（演示数据）");
                     return;
                 }
@@ -1230,12 +1824,20 @@ impl NativeApp {
                 let ctx = self.ctx.clone();
                 std::thread::spawn(move || {
                     let message = match api.decide_approval(&id, approved, &scope) {
-                        Ok(()) => Loaded::ApprovalDone { id },
+                        Ok(()) => Loaded::ApprovalDone {
+                            id,
+                            approved,
+                            scope,
+                        },
                         Err(error) => Loaded::ActionFailed { id, error },
                     };
                     let _ = tx.send(message);
                     ctx.request_repaint();
                 });
+            }
+            UiAction::DismissAsk { id } => {
+                self.dismissed_asks.insert(id);
+                self.toasts.success(&self.ctx, "已忽略该问题");
             }
             UiAction::Ask { id, answer } => {
                 if self.busy_actions.contains(&id) {
@@ -1278,6 +1880,8 @@ impl NativeApp {
             return;
         }
         self.stop_stream();
+        self.stream_generation = self.stream_generation.wrapping_add(1);
+        let generation = self.stream_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         self.stream_alive = true;
@@ -1290,12 +1894,16 @@ impl NativeApp {
             let result = api.stream_events(&id, since, &cancel, |event| {
                 let _ = tx.send(Loaded::Event {
                     id: id.clone(),
+                    generation,
                     event,
                 });
-                ctx.request_repaint();
+                // Coalesce bursts into display frames. request_repaint_after keeps
+                // the earliest deadline, so a replay cannot schedule hundreds of
+                // immediate full-timeline layouts.
+                ctx.request_repaint_after(Duration::from_millis(16));
             });
             let _ = result;
-            let _ = tx.send(Loaded::StreamEnded { id });
+            let _ = tx.send(Loaded::StreamEnded { id, generation });
             ctx.request_repaint();
         });
     }
@@ -1322,11 +1930,87 @@ impl NativeApp {
                 .sessions
                 .first()
                 .and_then(|session| session.model_id.clone())
+                .map(|model| split_model_effort(&model).0)
                 .filter(|model| self.models.iter().any(|item| &item.id == model));
             self.compose_model = recent
                 .or_else(|| self.models.first().map(|model| model.id.clone()))
                 .unwrap_or_default();
         }
+    }
+
+    /// Keep the Composer selection valid when models load or disappear, as the
+    /// reference store's syncModelSelection does; never auto-pick new models.
+    fn sync_model_selection(&mut self) {
+        if self.models.is_empty() {
+            return;
+        }
+        let fallback = self.models[0].clone();
+        let fallback_effort = fallback
+            .available_efforts
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "off".to_owned());
+        if !self.send_model.is_empty()
+            && !self.models.iter().any(|model| model.id == self.send_model)
+        {
+            self.send_model = fallback.id.clone();
+            self.effort = fallback_effort.clone();
+        }
+        if !self.compose_model.is_empty()
+            && !self
+                .models
+                .iter()
+                .any(|model| model.id == self.compose_model)
+        {
+            self.compose_model = fallback.id;
+            self.effort = fallback_effort;
+        }
+    }
+
+    /// Efforts offered by the model currently in the Composer.
+    fn composer_efforts(&self) -> Vec<String> {
+        let base = if self.compose_open {
+            self.compose_model.clone()
+        } else {
+            self.send_model.clone()
+        };
+        self.models
+            .iter()
+            .find(|model| model.id == base)
+            .map(|model| model.available_efforts.clone())
+            .filter(|efforts| !efforts.is_empty())
+            .unwrap_or_else(|| {
+                vec![
+                    "off".to_owned(),
+                    "low".to_owned(),
+                    "medium".to_owned(),
+                    "high".to_owned(),
+                ]
+            })
+    }
+
+    /// Persist the Composer's model + effort onto the session so the next
+    /// select restores exactly this combination (reference watch on selection).
+    fn persist_session_model(&mut self) {
+        if self.compose_open {
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let model = self.effective_model();
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+            session.model_id = Some(model.clone());
+        }
+        if !self.network {
+            return;
+        }
+        let api = self.api.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = api.patch_session(&id, serde_json::json!({ "modelId": model }));
+            ctx.request_repaint();
+        });
     }
 
     fn new_session(&mut self, project_id: Option<String>) {
@@ -1419,7 +2103,7 @@ impl NativeApp {
     fn send(&mut self) {
         let text = format!("{}{}", self.summon_prefix(), self.draft.trim());
         self.summon_experts.clear();
-        if text.trim().is_empty() || self.sending {
+        if (text.trim().is_empty() && self.attachments.is_empty()) || self.sending {
             return;
         }
         if self.compose_open {
@@ -1484,6 +2168,7 @@ impl NativeApp {
                         self.models = models;
                     }
                     self.ensure_compose_defaults();
+                    self.sync_model_selection();
                     if self.expanded_projects.is_empty() {
                         for project in &self.projects {
                             self.expanded_projects.insert(project.id.clone());
@@ -1520,7 +2205,6 @@ impl NativeApp {
                     }
                     self.toasts.success(&self.ctx, "会话已创建");
                     self.select_session(id);
-                    self.start_stream();
                     self.refresh_sessions();
                 }
                 Loaded::ProjectCreated { project } => {
@@ -1558,14 +2242,41 @@ impl NativeApp {
                     self.draft = text;
                     self.toasts.danger(&self.ctx, error);
                 }
-                Loaded::Session { id, turns, pending } => {
+                Loaded::Turns { id, turns, pending } => {
                     if self.selected.as_deref() == Some(id.as_str()) {
                         self.turns = turns;
                         self.pending = pending;
-                        self.loading_session = false;
                     }
                 }
-                Loaded::Event { id, event } => {
+                Loaded::Session {
+                    id,
+                    turns,
+                    pending,
+                    events,
+                } => {
+                    if !turns.iter().any(|turn| turn.status == "running") {
+                        self.activity.remove(&id);
+                    }
+                    if self.selected.as_deref() == Some(id.as_str()) {
+                        self.turns = turns;
+                        self.pending = pending;
+                        self.last_seq = events.iter().map(|event| event.seq).max().unwrap_or(0);
+                        self.events = events;
+                        self.timeline_cache = TimelineCache::default();
+                        self.loading_session = false;
+                        self.start_stream();
+                    }
+                }
+                Loaded::Event {
+                    id,
+                    generation,
+                    event,
+                } => {
+                    if self.selected.as_deref() != Some(id.as_str())
+                        || generation != self.stream_generation
+                    {
+                        continue;
+                    }
                     if event.kind == "permission.decided" {
                         if let Some(approval_id) = event
                             .payload
@@ -1573,6 +2284,89 @@ impl NativeApp {
                             .and_then(serde_json::Value::as_str)
                         {
                             self.decided_approvals.insert(approval_id.to_owned());
+                        }
+                    }
+                    let event_turn = event.turn_id.clone();
+                    let event_kind = event.kind.clone();
+                    let payload_status = payload_str(&event, "status");
+                    if self.selected.as_deref() == Some(id.as_str()) {
+                        match event_kind.as_str() {
+                            "turn.started" => {
+                                if let Some(session) =
+                                    self.sessions.iter_mut().find(|session| session.id == id)
+                                {
+                                    session.status = "running".to_owned();
+                                }
+                                if let Some(turn_id) = event_turn.clone() {
+                                    if let Some(turn) =
+                                        self.turns.iter_mut().find(|turn| turn.id == turn_id)
+                                    {
+                                        turn.status = "running".to_owned();
+                                    } else {
+                                        self.turns.push(TurnDto {
+                                            id: turn_id.clone(),
+                                            session_id: id.clone(),
+                                            status: "running".to_owned(),
+                                            agent_id: payload_str(&event, "agentId"),
+                                            goal: payload_str(&event, "goal"),
+                                            ..Default::default()
+                                        });
+                                    }
+                                    self.activity.insert(
+                                        id.clone(),
+                                        ActivityDto {
+                                            session_id: id.clone(),
+                                            state: "running".to_owned(),
+                                            running_turn_id: Some(turn_id),
+                                            pending_approval_count: 0,
+                                        },
+                                    );
+                                }
+                            }
+                            "turn.ended" | "turn.failed" | "turn.cancelled" => {
+                                let status = if payload_status.is_empty() {
+                                    if event_kind == "turn.ended" {
+                                        "completed".to_owned()
+                                    } else {
+                                        "cancelled".to_owned()
+                                    }
+                                } else {
+                                    payload_status
+                                };
+                                if let Some(turn_id) = event_turn {
+                                    if let Some(turn) =
+                                        self.turns.iter_mut().find(|turn| turn.id == turn_id)
+                                    {
+                                        turn.status = status.clone();
+                                    }
+                                }
+                                if let Some(session) =
+                                    self.sessions.iter_mut().find(|session| session.id == id)
+                                {
+                                    session.status = if status == "failed" {
+                                        "failed".to_owned()
+                                    } else if status == "cancelled" || status == "canceled" {
+                                        "cancelled".to_owned()
+                                    } else {
+                                        "completed".to_owned()
+                                    };
+                                }
+                                self.activity.remove(&id);
+                                self.session_usage.reset();
+                                if event_kind != "turn.ended" {
+                                    self.refresh_sessions();
+                                }
+                            }
+                            "session.completed" => {
+                                self.activity.remove(&id);
+                                if let Some(session) =
+                                    self.sessions.iter_mut().find(|session| session.id == id)
+                                {
+                                    session.status = "completed".to_owned();
+                                }
+                                self.refresh_sessions();
+                            }
+                            _ => {}
                         }
                     }
                     if self.selected.as_deref() == Some(id.as_str()) && event.seq > self.last_seq {
@@ -1584,8 +2378,10 @@ impl NativeApp {
                         }
                     }
                 }
-                Loaded::StreamEnded { id } => {
-                    if self.selected.as_deref() == Some(id.as_str()) {
+                Loaded::StreamEnded { id, generation } => {
+                    if self.selected.as_deref() == Some(id.as_str())
+                        && generation == self.stream_generation
+                    {
                         self.stream_alive = false;
                         self.last_stream_retry = Instant::now();
                     }
@@ -1614,7 +2410,7 @@ impl NativeApp {
                     if self.current_project().as_deref() == Some(project_id.as_str())
                         && self.file_selected.as_deref() == Some(path.as_str())
                     {
-                        self.file_preview = Some(file_preview(&content));
+                        self.file_preview = Some(file_preview(&self.ctx, &content));
                         self.files_loading = false;
                     }
                 }
@@ -1666,6 +2462,10 @@ impl NativeApp {
                     if self.current_project().as_deref() == Some(project_id.as_str())
                         && self.diff_target.as_ref() == Some(&(path.clone(), staged))
                     {
+                        self.diff_view = Some(DiffView::from_patch(
+                            &diff.patch,
+                            Language::from_path(&path),
+                        ));
                         self.diff = Some(diff);
                     }
                 }
@@ -1682,9 +2482,14 @@ impl NativeApp {
                     }
                     self.toasts.danger(&self.ctx, error);
                 }
-                Loaded::ApprovalDone { id } => {
+                Loaded::ApprovalDone {
+                    id,
+                    approved,
+                    scope,
+                } => {
                     self.busy_actions.remove(&id);
-                    self.decided_approvals.insert(id);
+                    self.decided_approvals.insert(id.clone());
+                    self.approval_results.insert(id, (approved, scope));
                     self.toasts.success(&self.ctx, "审批已提交");
                 }
                 Loaded::AskDone { id, answer } => {
@@ -1723,20 +2528,23 @@ impl NativeApp {
     fn handle_command(&mut self, id: &str) {
         match id {
             "native.refresh" => self.refresh_sessions(),
-            "native.inspector" => self.inspector_open = !self.inspector_open,
+            "native.inspector" => {
+                if self.inspector_open && self.right_tab == TAB_INSPECTOR {
+                    self.inspector_open = false;
+                } else {
+                    self.open_right_tab(TAB_INSPECTOR);
+                }
+            }
             "native.web" => {
                 self.ctx
                     .open_url(egui::OpenUrl::new_tab("http://127.0.0.1:5801/app/"));
             }
-            "theme.toggle" => {
-                let preset = self.preset.toggled();
-                self.set_preset(preset);
-            }
-            "theme.mac-dark" => self.set_preset(ThemePreset::MacDark),
-            "theme.mac-light" => self.set_preset(ThemePreset::MacLight),
-            "theme.nord" => self.set_preset(ThemePreset::NordDark),
-            "theme.tokyo" => self.set_preset(ThemePreset::TokyoNight),
-            "theme.minimal" => self.set_preset(ThemePreset::MinimalLight),
+            "theme.toggle" => self.set_theme(self.theme_id, !self.theme_dark),
+            "theme.default-dark" => self.set_theme(DEFAULT_THEME, true),
+            "theme.default-light" => self.set_theme(DEFAULT_THEME, false),
+            "theme.fog-teal" => self.set_theme("fog-teal", true),
+            "theme.night-blue" => self.set_theme("night-blue", true),
+            "theme.mist-violet" => self.set_theme("mist-violet", true),
             "module.sessions" => self.open_module(Module::Sessions),
             "module.workers" => self.open_module(Module::Workers),
             "module.knowledge" => self.open_module(Module::Knowledge),
@@ -1877,17 +2685,7 @@ impl NativeApp {
     }
 
     fn effective_model(&self) -> String {
-        let base = self
-            .send_model
-            .rsplit_once('/')
-            .map(|(head, tail)| {
-                if matches!(tail, "off" | "low" | "medium" | "high" | "xhigh") {
-                    head.to_owned()
-                } else {
-                    self.send_model.clone()
-                }
-            })
-            .unwrap_or_else(|| self.send_model.clone());
+        let base = split_model_effort(&self.send_model).0;
         if self.effort == "off" || base.is_empty() {
             base
         } else {
@@ -1918,6 +2716,29 @@ impl NativeApp {
             ));
         }
         format!("{}\n\n", lines.join("\n"))
+    }
+
+    fn ensure_composer_skills(&mut self) {
+        if self.network {
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.skills.ensure(&ctx, move || api.get_json("/skills"));
+        } else if self.skills.value().is_none() {
+            self.skills.set(vec![
+                crate::modules::dto::Skill {
+                    id: "brainstorming".to_owned(),
+                    name: "brainstorming".to_owned(),
+                    description: "Clarify intent before building.".to_owned(),
+                    ..Default::default()
+                },
+                crate::modules::dto::Skill {
+                    id: "white-model-previz".to_owned(),
+                    name: "white-model-previz".to_owned(),
+                    description: "Blender blockout previz.".to_owned(),
+                    ..Default::default()
+                },
+            ]);
+        }
     }
 
     fn attach_thumb(
@@ -2101,24 +2922,36 @@ impl NativeApp {
             danmo_ui::widgets::Dialog::new("native-add-attachment", "添加图片附件")
                 .width(460.0)
                 .show(ctx, &mut open, |ui| {
-                    ui.horizontal(|ui| {
-                        TextInput::new(&mut self.attach_path)
-                            .label("图片路径")
-                            .hint("/Users/me/Pictures/screenshot.png")
-                            .show(ui);
-                        if Button::new(t!("选择文件…"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
+                    ui.label(
+                        RichText::new("图片路径")
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(ctx.danmo_theme().palette.label_secondary),
+                    );
+                    ui.add_space(4.0);
+                    let mut pick = false;
+                    field_row(
+                        ui,
+                        |ui| {
+                            TextInput::new(&mut self.attach_path)
+                                .accessible_name("图片路径")
+                                .hint("/Users/me/Pictures/screenshot.png")
+                                .show(ui)
+                        },
+                        |ui| {
+                            pick = Button::new(t!("选择文件…"))
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked();
+                        },
+                    );
+                    if pick {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .add_filter("images", &["png", "jpg", "jpeg", "webp", "gif"])
+                            .pick_file()
                         {
-                            if let Some(file) = rfd::FileDialog::new()
-                                .add_filter("images", &["png", "jpg", "jpeg", "webp", "gif"])
-                                .pick_file()
-                            {
-                                self.attach_path = file.to_string_lossy().to_string();
-                            }
+                            self.attach_path = file.to_string_lossy().to_string();
                         }
-                    });
+                    }
                     if let Some(error) = &self.attach_error {
                         ui.add_space(6.0);
                         Notice::danger(t!("无法添加附件"))
@@ -2128,7 +2961,7 @@ impl NativeApp {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("支持 png / jpg / webp / gif；也可以直接把图片拖进窗口。")
-                            .size(11.0)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_tertiary),
                     );
                     ui.add_space(12.0);
@@ -2166,41 +2999,55 @@ impl NativeApp {
                         .hint("例如 danmo-work")
                         .show(ui);
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        TextInput::new(&mut self.project_directory)
-                            .label("项目目录")
-                            .hint("留空则使用应用数据目录")
-                            .show(ui);
-                        if Button::new(t!("浏览…"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                self.project_directory = dir.to_string_lossy().to_string();
-                            }
+                    ui.label(
+                        RichText::new("项目目录")
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(ctx.danmo_theme().palette.label_secondary),
+                    );
+                    ui.add_space(4.0);
+                    let mut browse = false;
+                    field_row(
+                        ui,
+                        |ui| {
+                            TextInput::new(&mut self.project_directory)
+                                .accessible_name("项目目录")
+                                .hint("留空则使用应用数据目录")
+                                .show(ui)
+                        },
+                        |ui| {
+                            browse = Button::new(t!("浏览…"))
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked();
+                        },
+                    );
+                    if browse {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.project_directory = dir.to_string_lossy().to_string();
                         }
-                    });
+                    }
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("目录必须可读写；留空时由后端创建默认目录。")
-                            .size(11.0)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_tertiary),
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                        let response = Button::primary(t!("创建"))
-                            .enabled(!self.project_name.trim().is_empty() && !self.project_busy)
-                            .show(ui);
-                        if response.clicked() {
-                            create = true;
-                        }
-                        if self.project_busy {
-                            Spinner::new().show(ui);
-                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let response = Button::primary(t!("创建"))
+                                .enabled(!self.project_name.trim().is_empty() && !self.project_busy)
+                                .show(ui);
+                            if response.clicked() {
+                                create = true;
+                            }
+                            if Button::new(t!("取消")).show(ui).clicked() {
+                                cancel = true;
+                            }
+                            if self.project_busy {
+                                Spinner::new().show(ui);
+                            }
+                        });
                     });
                 });
             if create {
@@ -2282,14 +3129,265 @@ impl NativeApp {
         }
     }
 
+    /// OpenCode-style window titlebar: window controls and panel toggles around
+    /// the session tab strip. Dragging empty space moves the borderless window.
+    fn titlebar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let palette = theme.palette;
+        let rect = ui.max_rect();
+        let drag = ui.interact(
+            rect,
+            ui.scope_id().with("native-titlebar-drag"),
+            egui::Sense::click_and_drag(),
+        );
+        if drag.dragged() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            let maximized = ui
+                .ctx()
+                .input(|input| input.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::ZERO, palette.bg_page);
+
+        let mut activate: Option<String> = None;
+        let mut close_tab: Option<String> = None;
+        let mut new_tab = false;
+        let mut toggle_rail = false;
+        let mut toggle_panel = false;
+        let macos = cfg!(target_os = "macos");
+        let mut window_action: Option<egui::ViewportCommand> = None;
+
+        ui.horizontal_centered(|ui| {
+            // macOS keeps its native traffic lights over this row; leave room for them.
+            ui.add_space(if macos { 92.0 } else { 8.0 });
+            if IconButton::new(
+                Icon::Sidebar,
+                if self.rail_collapsed {
+                    t!("展开左面板")
+                } else {
+                    t!("收起左面板")
+                },
+            )
+            .size(ControlSize::Medium)
+            .selected(!self.rail_collapsed)
+            .shortcut(Keybinding::key(egui::Key::B).command())
+            .show(ui)
+            .clicked()
+            {
+                toggle_rail = true;
+            }
+            ui.add_space(4.0);
+
+            let tabs = self.tabs.clone();
+            let compose_open = self.compose_open;
+            let controls_w = if macos { 48.0 } else { 190.0 };
+            let tabs_max = (ui.available_width() - controls_w - 36.0).max(160.0);
+            ScrollArea::horizontal()
+                .id_salt("native-titlebar-tabs")
+                .max_width(tabs_max)
+                .max_height(32.0)
+                .auto_shrink([true, false])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for id in &tabs {
+                            let session = self.sessions.iter().find(|session| &session.id == id);
+                            let title = session
+                                .map(|session| Self::session_title(session).to_owned())
+                                .unwrap_or_else(|| id.clone());
+                            let active =
+                                self.selected.as_deref() == Some(id.as_str()) && !compose_open;
+                            let (tone, _) = session
+                                .map(|session| session_state(session, &self.activity))
+                                .unwrap_or((Tone::Neutral, ""));
+                            let dot = match tone {
+                                Tone::Warning => palette.warning,
+                                Tone::Accent => palette.accent,
+                                Tone::Danger => palette.danger,
+                                _ if active => palette.label_secondary,
+                                _ => palette.label_quaternary,
+                            };
+                            let chip = tab_chip(
+                                ui,
+                                theme,
+                                active,
+                                title.as_str(),
+                                TabMark::Dot(dot),
+                                None,
+                                t!("关闭标签"),
+                                true,
+                            );
+                            if chip.clicked {
+                                activate = Some(id.clone());
+                            }
+                            if chip.closed {
+                                close_tab = Some(id.clone());
+                            }
+                        }
+                        if compose_open {
+                            let _ = tab_chip(
+                                ui,
+                                theme,
+                                true,
+                                t!("新会话"),
+                                TabMark::Dot(palette.accent),
+                                None,
+                                "",
+                                false,
+                            );
+                        }
+                    });
+                });
+            if IconButton::new(Icon::Plus, t!("新建标签"))
+                .size(ControlSize::Medium)
+                .show(ui)
+                .clicked()
+            {
+                new_tab = true;
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(if cfg!(target_os = "windows") {
+                    0.0
+                } else {
+                    8.0
+                });
+                if !macos {
+                    let maximized = ui
+                        .ctx()
+                        .input(|input| input.viewport().maximized.unwrap_or(false));
+                    let is_fullscreen = ui
+                        .ctx()
+                        .input(|input| input.viewport().fullscreen.unwrap_or(false));
+                    if cfg!(target_os = "windows") {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                    }
+                    if caption_button(ui, theme, Icon::Close, t!("关闭窗口"), true) {
+                        window_action = Some(egui::ViewportCommand::Close);
+                    }
+                    if caption_button(
+                        ui,
+                        theme,
+                        Icon::ExternalLink,
+                        if is_fullscreen {
+                            t!("退出全屏")
+                        } else {
+                            t!("全屏")
+                        },
+                        false,
+                    ) {
+                        window_action = Some(egui::ViewportCommand::Fullscreen(!is_fullscreen));
+                    }
+                    if caption_button(
+                        ui,
+                        theme,
+                        Icon::Square,
+                        if maximized {
+                            t!("还原窗口")
+                        } else {
+                            t!("最大化窗口")
+                        },
+                        false,
+                    ) {
+                        window_action = Some(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    if caption_button(ui, theme, Icon::Minus, t!("最小化窗口"), false) {
+                        window_action = Some(egui::ViewportCommand::Minimized(true));
+                    }
+                    ui.add_space(if cfg!(target_os = "windows") {
+                        8.0
+                    } else {
+                        6.0
+                    });
+                }
+                if IconButton::new(
+                    Icon::PanelRight,
+                    if self.inspector_open {
+                        t!("收起右面板")
+                    } else {
+                        t!("展开右面板")
+                    },
+                )
+                .size(ControlSize::Medium)
+                .selected(self.inspector_open)
+                .shortcut(Keybinding::key(egui::Key::B).command().shift())
+                .show(ui)
+                .clicked()
+                {
+                    toggle_panel = true;
+                }
+            });
+        });
+
+        if toggle_rail {
+            self.rail_collapsed = !self.rail_collapsed;
+        }
+        if toggle_panel {
+            self.inspector_open = !self.inspector_open;
+        }
+        if new_tab {
+            self.new_session(None);
+        }
+        if let Some(id) = activate {
+            self.select_session(id);
+        }
+        if let Some(id) = close_tab {
+            self.tabs.retain(|tab| tab != &id);
+            if self.selected.as_deref() == Some(id.as_str()) {
+                if let Some(next) = self.tabs.last().cloned() {
+                    self.selected = None;
+                    self.select_session(next);
+                } else {
+                    self.selected = None;
+                    self.new_session(None);
+                }
+            }
+        }
+        if let Some(command) = window_action {
+            ui.ctx().send_viewport_cmd(command);
+        }
+    }
+
     pub fn show_ui(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
+        #[cfg(not(target_os = "macos"))]
+        window_resize_handles(&ctx);
         if !self.prefs_loaded {
             self.prefs_loaded = true;
             let prefs = crate::prefs::load();
             self.rail_collapsed = prefs.rail_collapsed;
-            self.right_tab = prefs.right_tab;
-            self.inspector_open = prefs.drawer_open;
+            self.right_tabs = if prefs.right_tabs.is_empty() {
+                vec![TAB_PLAN]
+            } else {
+                prefs.right_tabs.clone()
+            };
+            self.right_tabs.retain(|tab| *tab <= TAB_BROWSER);
+            if self.right_tabs.is_empty() {
+                self.right_tabs.push(TAB_PLAN);
+            }
+            self.right_tab = if self.right_tabs.contains(&prefs.right_tab) {
+                prefs.right_tab
+            } else {
+                self.right_tabs[0]
+            };
+            self.inspector_open = prefs.panel_open;
+            self.theme_id = theme_info(&prefs.theme_id)
+                .map(|info| info.id)
+                .unwrap_or(DEFAULT_THEME);
+            self.theme_dark = prefs.theme_dark;
+            apply_theme(
+                &ctx,
+                &Theme::named(
+                    self.theme_id,
+                    if self.theme_dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                ),
+            );
             self.session_view = prefs.session_view;
             self.traj_fold_tools = prefs.fold_tools;
             self.prefs_saved = prefs;
@@ -2308,15 +3406,27 @@ impl NativeApp {
                 self.add_attachment(path);
             }
         }
-        if self.auto_poll
-            && self.selected.is_some()
-            && !self.stream_alive
-            && self.last_stream_retry.elapsed() > Duration::from_secs(2)
+        // SSE and visible animated widgets own repainting. A historical
+        // tool.running event must not keep a completed session repainting forever.
+        // Disconnected streams get exactly one wake-up for their retry deadline.
+        if self.auto_poll && self.selected.is_some() && !self.loading_session && !self.stream_alive
         {
-            self.start_stream();
+            let retry_after = Duration::from_secs(2);
+            let elapsed = self.last_stream_retry.elapsed();
+            if elapsed >= retry_after {
+                self.start_stream();
+            } else {
+                ctx.request_repaint_after(retry_after - elapsed);
+            }
         }
-        if self.auto_poll {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        // Spinner widgets are time-based; keep them smooth only while a local
+        // mutation is actually in flight. Running tool dots schedule themselves.
+        if self.sending
+            || self.compose_busy
+            || !self.pending_busy.is_empty()
+            || !self.busy_actions.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
 
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
@@ -2326,7 +3436,14 @@ impl NativeApp {
         if let Some(id) = CommandPalette::new(&mut self.palette).show(&ctx, &registry) {
             self.handle_command(id.as_str());
         }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+        if ctx.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::B,
+            )
+        }) {
+            self.inspector_open = !self.inspector_open;
+        } else if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
             self.rail_collapsed = !self.rail_collapsed;
         }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
@@ -2336,134 +3453,109 @@ impl NativeApp {
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.open_module(Module::Settings);
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && self.inspector_open {
+        // Escape closes the right panel only when nothing else owns the key:
+        // a dialog, the palette, an open menu or the slash picker must not
+        // take the panel down with them.
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape))
+            && self.inspector_open
+            && !self.overlay_open()
+            && !self.popup_open_last_frame
+            && !self.slash_picker_open()
+        {
             self.inspector_open = false;
         }
 
-        let theme = Theme::preset(self.preset);
+        let theme = Theme::named(
+            self.theme_id,
+            if self.theme_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+        );
         let palette = theme.palette;
+        root.painter()
+            .rect_filled(root.max_rect(), egui::CornerRadius::ZERO, palette.bg_page);
 
         let mut new_session_request: Option<Option<String>> = None;
         let mut new_project_request = false;
-        let rail_width = if self.rail_collapsed { 44.0 } else { 280.0 };
+        let rail_width = 240.0;
         let mut pending_action: Option<PendingUiAction> = None;
         let mut plan_prefill: Option<String> = None;
         let mut file_action: Option<FileUiAction> = None;
         let mut changes_action: Option<ChangesUiAction> = None;
-        egui::Panel::left("native-sessions")
-            .exact_size(rail_width)
+        // Slim overlay scrollbars like the reference scroller: a 4 pt pill in
+        // an 8 pt gutter. egui uses `bar_width` as both the hit target and the
+        // hover width, so the visible thumb goes 4 -> 6 rather than widening
+        // to 10.
+        {
+            let style = root.style_mut();
+            style.spacing.scroll.floating = true;
+            style.spacing.scroll.floating_width = 4.0;
+            style.spacing.scroll.bar_width = 6.0;
+            style.spacing.scroll.bar_inner_margin = 2.0;
+            style.spacing.scroll.bar_outer_margin = 0.0;
+        }
+        egui::Panel::top("native-titlebar")
+            .exact_size(40.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(palette.bg_page))
+            .show(root, |ui| self.titlebar(ui, &theme));
+
+        let collapsed_rail = egui::Panel::left("native-sessions-rail")
+            .show_separator_line(false)
+            .frame(WorkspacePane::new().compact(true).frame(&theme))
+            .exact_size(0.0)
             .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.bg_base)
-                    .stroke(Stroke::new(1.0, palette.border_subtle))
-                    .inner_margin(Margin::symmetric(
-                        if self.rail_collapsed { 6 } else { 10 },
-                        12,
-                    )),
-            )
-            .show(root, |ui| {
-                if self.rail_collapsed {
-                    let mut expand = false;
-                    let mut new_session = false;
-                    let mut module_request: Option<Module> = None;
-                    let mut open_settings = false;
-                    ui.vertical_centered(|ui| {
-                        if IconButton::new(Icon::Plus, "新建会话").show(ui).clicked() {
-                            new_session = true;
-                        }
-                        ui.add_space(4.0);
-                        if IconButton::new(Icon::Sidebar, t!("展开侧栏"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            expand = true;
-                        }
-                    });
-                    ui.add_space(12.0);
-                    ui.vertical_centered(|ui| {
-                        MenuButton::new(t!("模块"))
-                            .icon(Icon::Grid)
-                            .width(180.0)
-                            .show(ui, |ui| {
-                                for module in Module::ALL {
-                                    if module == Module::Sessions {
-                                        continue;
-                                    }
-                                    if menu_item(
-                                        ui,
-                                        module.label(),
-                                        Some(module.icon()),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        module_request = Some(module);
-                                    }
-                                }
-                            });
-                        ui.add_space(4.0);
-                        if IconButton::new(Icon::Sliders, t!("设置"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            open_settings = true;
-                        }
-                    });
-                    if expand {
-                        self.rail_collapsed = false;
-                    }
-                    if new_session {
-                        self.new_session(None);
-                        self.open_module(Module::Sessions);
-                    }
-                    if open_settings {
-                        self.open_module(Module::Settings);
-                    }
-                    if let Some(module) = module_request {
-                        self.open_module(module);
-                    }
+            .max_size(0.0);
+        let expanded_rail = egui::Panel::left("native-sessions")
+            .show_separator_line(false)
+            .frame(WorkspacePane::new().margin(4, 8).frame(&theme))
+            .resizable(true)
+            .default_size(rail_width)
+            .min_size(200.0)
+            .max_size(360.0);
+        let mut rail_expanded = !self.rail_collapsed;
+        egui::Panel::show_switched(
+            root,
+            &mut rail_expanded,
+            collapsed_rail,
+            expanded_rail,
+            |ui, expanded| {
+                if !expanded {
                     return;
                 }
                 let mut new_session_click = false;
                 let mut new_project_click = false;
-                let mut collapse_rail = false;
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 36.0).max(80.0);
-                    ui.allocate_ui_with_layout(
-                        egui::Vec2::new(width, 30.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            if Button::new(t!("新会话"))
-                                .icon(Icon::Plus)
-                                .full_width()
-                                .show(ui)
-                                .clicked()
-                            {
-                                new_session_click = true;
-                            }
-                        },
-                    );
-                    if IconButton::new(Icon::Sidebar, t!("收起侧栏"))
-                        .show(ui)
-                        .clicked()
-                    {
-                        collapse_rail = true;
-                    }
-                });
+                if Button::new(t!("新会话"))
+                    .icon(Icon::Plus)
+                    .full_width()
+                    .show(ui)
+                    .clicked()
+                {
+                    new_session_click = true;
+                }
                 if new_session_click {
                     new_session_request = Some(None);
                 }
-                if collapse_rail {
-                    self.rail_collapsed = true;
-                }
                 ui.add_space(6.0);
-                TextInput::new(&mut self.sidebar_filter)
-                    .hint(t!("搜索会话或项目"))
+                // Read before the search field is drawn: a focused text field
+                // may consume the arrow keys while it lays out.
+                let sidebar_keys = ui.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::ArrowDown),
+                        input.key_pressed(egui::Key::ArrowUp),
+                        input.key_pressed(egui::Key::Enter),
+                    )
+                });
+                let search_id = TextInput::new(&mut self.sidebar_filter)
+                    .id_salt("native-sidebar-search")
+                    .placeholder(t!("搜索会话或项目"))
                     .icon(Icon::Search)
                     .accessible_name("搜索会话或项目")
-                    .show(ui);
+                    .show(ui)
+                    .id;
+                self.sidebar_search_id = Some(search_id);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let mut mode = self.session_view;
@@ -2526,6 +3618,7 @@ impl NativeApp {
                                 });
                             }
                             let mut clicked_session = None;
+                            let mut visible_sessions: Vec<String> = Vec::new();
                             let mut toggle_project = None;
                             let mut toggle_more = None;
                             let mut rename_request: Option<(String, String)> = None;
@@ -2554,10 +3647,12 @@ impl NativeApp {
                                     ),
                                     palette.label_tertiary,
                                 );
-                                let name = ui.painter().layout_no_wrap(
-                                    group.name.clone(),
+                                let name = crate::modules::ellipsized(
+                                    ui,
+                                    group.name.as_str(),
                                     theme.font_id(TextRole::Nav),
                                     palette.label_secondary,
+                                    rect.width() - 24.0 - 44.0,
                                 );
                                 ui.painter().galley(
                                     egui::Pos2::new(
@@ -2580,6 +3675,41 @@ impl NativeApp {
                                     ),
                                     palette.label_quaternary,
                                 );
+                                // Hover reveals a quick "new session here".
+                                let quick = egui::Rect::from_center_size(
+                                    egui::Pos2::new(rect.right() - 28.0, rect.center().y),
+                                    egui::Vec2::splat(22.0),
+                                );
+                                let quick_hovered = ui.ctx().input(|input| {
+                                    input
+                                        .pointer
+                                        .hover_pos()
+                                        .is_some_and(|pos| quick.contains(pos))
+                                });
+                                if response.hovered() || quick_hovered {
+                                    let clicked = egui::Area::new(ui.make_persistent_id((
+                                        "native-project-quick-new",
+                                        &group.id,
+                                    )))
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(quick.min)
+                                    .constrain_to(ui.clip_rect())
+                                    .fade_in(false)
+                                    .show(ui.ctx(), |ui| {
+                                        IconButton::new(Icon::Plus, "在此项目新建会话")
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                    })
+                                    .inner
+                                    .clicked();
+                                    if clicked {
+                                        new_session_request = Some(if group.id == "__none__" {
+                                            None
+                                        } else {
+                                            Some(group.id.clone())
+                                        });
+                                    }
+                                }
                                 response.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::Role::Button,
@@ -2603,13 +3733,21 @@ impl NativeApp {
                                             Some(group.id.clone())
                                         });
                                     }
-                                    if menu_item(ui, "重命名项目", None, None, true).clicked()
+                                    if menu_item(ui, "重命名项目", Some(Icon::TextBox), None, true)
+                                        .clicked()
                                     {
                                         rename_request =
                                             Some((project_id.clone(), project_name.clone()));
                                     }
-                                    if menu_item(ui, "删除项目", Some(Icon::Trash), None, true)
-                                        .clicked()
+                                    menu_separator(ui);
+                                    if menu_item_danger(
+                                        ui,
+                                        "删除项目",
+                                        Some(Icon::Trash),
+                                        None,
+                                        true,
+                                    )
+                                    .clicked()
                                     {
                                         delete_project_request =
                                             Some((project_id.clone(), project_name.clone()));
@@ -2631,30 +3769,51 @@ impl NativeApp {
                                                 session_state(session, &self.activity);
                                             let row = ListRow::new(Self::session_title(session))
                                                 .dot(tone)
+                                                .live(tone == Tone::Accent)
                                                 .trailing(time.as_str())
                                                 .selected(selected);
                                             let response = row.show(ui);
                                             if response.clicked() {
                                                 clicked_session = Some(session.id.clone());
                                             }
+                                            if selected && self.sidebar_keyboard_nav {
+                                                // Keep the row the arrow keys just
+                                                // moved to inside the viewport.
+                                                response.scroll_to_me(Some(egui::Align::Center));
+                                                self.sidebar_keyboard_nav = false;
+                                            }
+                                            visible_sessions.push(session.id.clone());
                                             let session_id = session.id.clone();
                                             let session_title =
                                                 Self::session_title(session).to_owned();
                                             response.context_menu(|ui| {
-                                                if menu_item(ui, "重命名会话", None, None, true)
-                                                    .clicked()
+                                                if menu_item(
+                                                    ui,
+                                                    "重命名会话",
+                                                    Some(Icon::TextBox),
+                                                    None,
+                                                    true,
+                                                )
+                                                .clicked()
                                                 {
                                                     session_rename_request = Some((
                                                         session_id.clone(),
                                                         session_title.clone(),
                                                     ));
                                                 }
-                                                if menu_item(ui, "归档会话", None, None, true)
-                                                    .clicked()
+                                                if menu_item(
+                                                    ui,
+                                                    "归档会话",
+                                                    Some(Icon::Folder),
+                                                    None,
+                                                    true,
+                                                )
+                                                .clicked()
                                                 {
                                                     archive_request = Some(session_id.clone());
                                                 }
-                                                if menu_item(
+                                                menu_separator(ui);
+                                                if menu_item_danger(
                                                     ui,
                                                     "删除会话",
                                                     Some(Icon::Trash),
@@ -2688,7 +3847,10 @@ impl NativeApp {
                                         if group.sessions.is_empty() {
                                             ui.label(
                                                 RichText::new("暂无会话")
-                                                    .size(11.0)
+                                                    .font(
+                                                        danmo_ui::theme(ui.ctx())
+                                                            .font_id(TextRole::Caption),
+                                                    )
                                                     .color(palette.label_quaternary),
                                             );
                                         }
@@ -2697,6 +3859,37 @@ impl NativeApp {
                                 ui.add_space(3.0);
                             }
                             drop(groups);
+                            // While the search box has the keyboard, ↑/↓ walk
+                            // the visible sessions and Enter hands over to the
+                            // composer.
+                            if ui.memory(|memory| memory.focused()) == Some(search_id)
+                                && !visible_sessions.is_empty()
+                            {
+                                let current = visible_sessions
+                                    .iter()
+                                    .position(|id| Some(id.as_str()) == self.selected.as_deref());
+                                let (down, up, enter) = sidebar_keys;
+                                let last = visible_sessions.len() - 1;
+                                let next = if down {
+                                    Some(current.map_or(0, |index| (index + 1).min(last)))
+                                } else if up {
+                                    Some(current.map_or(0, |index| index.saturating_sub(1)))
+                                } else {
+                                    None
+                                };
+                                if let Some(next) = next {
+                                    if current != Some(next) {
+                                        clicked_session = Some(visible_sessions[next].clone());
+                                        self.sidebar_keyboard_nav = true;
+                                        // Walking the list keeps the keyboard in
+                                        // the search box; Enter hands it over.
+                                        self.sidebar_keep_focus = true;
+                                    }
+                                }
+                                if enter {
+                                    self.refocus_composer = true;
+                                }
+                            }
                             if let Some(id) = toggle_project {
                                 if self.expanded_projects.contains(&id) {
                                     self.expanded_projects.remove(&id);
@@ -2741,31 +3934,28 @@ impl NativeApp {
                     });
                 ui.add_space(8.0);
                 let mut module_request: Option<Module> = None;
-                let mut open_settings = false;
-                let mut open_palette = false;
-                let mut refresh = false;
                 ui.horizontal(|ui| {
                     egui::Frame::new()
                         .fill(palette.fill_muted)
                         .corner_radius(egui::CornerRadius::same(12))
                         .inner_margin(Margin::symmetric(6, 3))
                         .show(ui, |ui| {
-                            ui.label(RichText::new("N").size(11.0).color(palette.label_secondary));
+                            ui.label(
+                                RichText::new("N")
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                    .color(palette.label_secondary),
+                            );
                         });
                     Badge::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .bordered(false)
                         .show(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::Sliders, t!("设置"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            open_settings = true;
-                        }
-                        MenuButton::new(t!("模块"))
+                        // One entry point for every module; Settings sits
+                        // beside them, not apart.
+                        MenuButton::new(t!("模块与设置"))
                             .icon(Icon::Grid)
-                            .width(180.0)
+                            .icon_only(true)
+                            .width(200.0)
                             .show(ui, |ui| {
                                 for module in Module::ALL {
                                     if module == Module::Sessions {
@@ -2784,311 +3974,159 @@ impl NativeApp {
                                     }
                                 }
                             });
-                        if IconButton::new(Icon::Command, t!("命令面板"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            open_palette = true;
-                        }
-                        if IconButton::new(Icon::Refresh, t!("刷新会话"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            refresh = true;
-                        }
                     });
                 });
-                if open_settings {
-                    self.open_module(Module::Settings);
-                }
                 if let Some(module) = module_request {
                     self.open_module(module);
                 }
-                if open_palette {
-                    self.palette.open();
-                }
-                if refresh {
-                    self.refresh_sessions();
-                }
-            });
+            },
+        );
+        self.rail_collapsed = !rail_expanded;
 
-        if self.inspector_open && self.module == Module::Sessions {
-            self.load_session_extras();
-            let drawer_width = match self.right_tab {
-                TAB_TRAJECTORY => 900.0,
-                TAB_CHANGES => 520.0,
-                _ => 380.0,
+        if self.module == Module::Sessions {
+            if self.inspector_open {
+                self.load_session_extras();
+            }
+            // Every tab stays draggable; exact_size would disable the splitter
+            // (the Files panel used to freeze the centre/right ratio).
+            let (panel_width, panel_min, panel_max) = match self.right_tab {
+                TAB_BROWSER => (640.0, 420.0, 1200.0),
+                TAB_FILES => (560.0, 380.0, 1200.0),
+                TAB_TRAJECTORY => (640.0, 420.0, 1200.0),
+                TAB_CHANGES => (420.0, 340.0, 1040.0),
+                _ => (400.0, 340.0, 1040.0),
             };
-            let mut drawer_open = self.inspector_open;
-            danmo_ui::widgets::Drawer::new("native-right-drawer", &mut drawer_open)
-                .width(drawer_width)
-                .title(right_tab_label(self.right_tab))
-                .scrim(false)
-                .show(&ctx, |ui| {
-                    let plan_doc = plan::from_events(&self.events);
-                    if self.right_tab == TAB_PLAN {
-                        plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
-                    } else if self.right_tab == TAB_FILES {
-                        file_action = self.file_panel(ui, &theme);
-                    } else if self.right_tab == TAB_MEMORY {
-                        self.memory_panel(ui, &theme);
-                    } else if self.right_tab == TAB_TABLES {
-                        self.tables_panel(ui, &theme);
-                    } else if self.right_tab == TAB_CHANGES {
-                        changes_action = self.changes_panel(ui, &theme);
-                    } else if self.right_tab == TAB_TERMINAL {
-                        self.terminal_panel(ui, &theme);
-                    } else if self.right_tab == TAB_TRAJECTORY {
-                        self.trajectory_panel(ui, &theme);
-                    } else {
-                    let session = self.current().cloned();
-                    Inspector::new("会话检查器")
-                        .subtitle(
-                            session
-                                .as_ref()
-                                .map(Self::session_title)
-                                .unwrap_or("未选择"),
-                        )
+            let mut panel_open = self.inspector_open;
+            // Per-tab panel ids keep each tab's dragged width and default separate.
+            let right_panel =
+                egui::Panel::right(root.make_persistent_id(("native-right-panel", self.right_tab)))
+                    .show_separator_line(false)
+                    .drag_to_open(false)
+                    .resizable(true)
+                    .default_size(panel_width)
+                    .min_size(panel_min)
+                    .max_size(panel_max)
+                    .frame(WorkspacePane::new().margin(4, 8).frame(&theme));
+            right_panel.show_collapsible(root, &mut panel_open, |ui| {
+                let mut activate = None;
+                let mut close = None;
+                let mut add = None;
+                ui.horizontal(|ui| {
+                    let open = self.right_tabs.clone();
+                    // Scrolls only when the open tabs exceed the strip; + and
+                    // collapse stay pinned right.
+                    let tabs_max = (ui.available_width() - 76.0).max(120.0);
+                    ScrollArea::horizontal()
+                        .id_salt("native-right-tabs")
+                        .max_width(tabs_max)
+                        .max_height(30.0)
+                        .auto_shrink([true, false])
                         .show(ui, |ui| {
-                            inspector_section(ui, "meta", t!("元数据"), |ui| {
-                                if let Some(session) = &session {
-                                    inspector_kv(
+                            ui.horizontal(|ui| {
+                                for tab in &open {
+                                    let label = right_tab_label(*tab);
+                                    let active = self.right_tab == *tab;
+                                    let count = self.right_tab_count(*tab);
+                                    let trailing = if count > 0 {
+                                        Some(count.to_string())
+                                    } else {
+                                        None
+                                    };
+                                    let chip = tab_chip(
                                         ui,
-                                        "模型",
-                                        session.model_id.as_deref().unwrap_or("—"),
+                                        &theme,
+                                        active,
+                                        label,
+                                        TabMark::Icon(right_tab_icon(*tab)),
+                                        trailing,
+                                        t!("关闭面板"),
+                                        true,
                                     );
-                                    inspector_kv(
-                                        ui,
-                                        "Agent",
-                                        session.agent_id.as_deref().unwrap_or("—"),
-                                    );
-                                    inspector_kv(ui, t!("状态"), status_label(&session.status));
-                                    inspector_kv(
-                                        ui,
-                                        "项目",
-                                        &session
-                                            .project_id
-                                            .as_deref()
-                                            .map(|id| self.project_label(id))
-                                            .unwrap_or_else(|| "—".to_owned()),
-                                    );
-                                } else {
-                                    inspector_empty(ui, "选择一个会话查看详情。");
-                                }
-                            });
-                            inspector_section(ui, "conn", t!("连接"), |ui| {
-                                inspector_kv(ui, t!("后端"), self.api.base());
-                                inspector_kv(ui, "Turns", &self.turns.len().to_string());
-                                inspector_kv(ui, "Events", &self.events.len().to_string());
-                                ui.add_space(6.0);
-                                inspector_callout(
-                                    ui,
-                                    Tone::Accent,
-                                    "Native 切片",
-                                    "列表与事件走 /sessions、/turns、/events；发送复用现有 /turns，引擎未改动。",
-                                );
-                            });
-                            inspector_section(ui, "usage", "用量", |ui| {
-                                match self.session_usage.value() {
-                                    Some(usage) => {
-                                        inspector_kv(
-                                            ui,
-                                            "总 Tokens",
-                                            &crate::modules::format_compact(
-                                                usage.summary.total_tokens,
-                                            ),
-                                        );
-                                        inspector_kv(
-                                            ui,
-                                            "输入 / 输出",
-                                            &format!(
-                                                "{} / {}",
-                                                crate::modules::format_compact(
-                                                    usage.summary.prompt_tokens
-                                                ),
-                                                crate::modules::format_compact(
-                                                    usage.summary.completion_tokens
-                                                )
-                                            ),
-                                        );
-                                        inspector_kv(
-                                            ui,
-                                            "调用 / 轮次",
-                                            &format!(
-                                                "{} / {}",
-                                                usage.summary.call_count, usage.summary.turn_count
-                                            ),
-                                        );
+                                    if chip.clicked {
+                                        activate = Some(*tab);
                                     }
-                                    None => {
-                                        inspector_empty(ui, "暂无用量统计。");
+                                    if chip.closed {
+                                        close = Some(*tab);
                                     }
-                                }
-                                let session = self.current().cloned();
-                                if let Some(session) = session {
-                                    ui.horizontal(|ui| {
-                                        if let Some(model) = session.model_id.clone() {
-                                            if Button::new("模型下钻")
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                self.modules.usage.preset_drill("model", &model);
-                                                self.open_module(Module::Usage);
-                                            }
-                                        }
-                                        if let Some(agent) = session.agent_id.clone() {
-                                            if Button::new("Agent 下钻")
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                self.modules.usage.preset_drill("agent", &agent);
-                                                self.open_module(Module::Usage);
-                                            }
-                                        }
-                                    });
-                                }
-                            });
-                            inspector_section(ui, "file-changes", t!("文件变更"), |ui| {
-                                let changes = self.file_changes.value().cloned().unwrap_or_default();
-                                if changes.is_empty() {
-                                    inspector_empty(ui, "本会话还没有文件写入。");
-                                }
-                                for change in changes.iter().take(12) {
-                                    ui.horizontal(|ui| {
-                                        Badge::new(change.op.as_str())
-                                            .tone(match change.op.as_str() {
-                                                "create" => Tone::Success,
-                                                "delete" => Tone::Danger,
-                                                _ => Tone::Warning,
-                                            })
-                                            .bordered(false)
-                                            .show(ui);
-                                        ui.label(
-                                            RichText::new(truncate(change.path.as_str(), 40))
-                                                .size(11.0)
-                                                .color(theme.palette.label_secondary),
-                                        );
-                                    });
-                                }
-                            });
-                            inspector_section(ui, "ai-review", t!("AI 审查"), |ui| {
-                                let changes = self.file_changes.value().cloned().unwrap_or_default();
-                                if changes.is_empty() {
-                                    inspector_empty(ui, "本会话还没有文件写入可供审查。");
-                                }
-                                for change in changes.iter().take(8) {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(truncate(change.path.as_str(), 26))
-                                                .size(11.0)
-                                                .color(theme.palette.label_secondary),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if Button::new("接受")
-                                                    .size(ControlSize::Small)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    self.ai_apply(
-                                                        change.turn_id.clone(),
-                                                        change.path.clone(),
-                                                    );
-                                                }
-                                                if Button::new("还原")
-                                                    .size(ControlSize::Small)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    self.ai_revert(
-                                                        change.turn_id.clone(),
-                                                        change.path.clone(),
-                                                    );
-                                                }
-                                                if Button::new("diff")
-                                                    .size(ControlSize::Small)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    self.ai_show_diff(
-                                                        change.turn_id.clone(),
-                                                        change.path.clone(),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    });
-                                }
-                            });
-                            inspector_section(ui, "pending", t!("待发送队列"), |ui| {
-                                ui.horizontal(|ui| {
-                                    Badge::new(self.pending.len().to_string()).show(ui);
-                                    if !self.pending.is_empty()
-                                        && Button::danger("清空")
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                    {
-                                        pending_action = Some(PendingUiAction::Clear);
-                                    }
-                                });
-                                if self.pending.is_empty() {
-                                    inspector_empty(ui, "队列为空；Composer 可「加入队列」。");
-                                }
-                                for item in &self.pending {
-                                    let busy = self.pending_busy.contains(&item.id);
-                                    egui::Frame::new()
-                                        .fill(theme.palette.surface_inset)
-                                        .corner_radius(egui::CornerRadius::same(
-                                            theme.radius.button,
-                                        ))
-                                        .inner_margin(Margin::symmetric(8, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(
-                                                RichText::new(item.content.as_str())
-                                                    .size(12.0)
-                                                    .color(theme.palette.label_secondary),
-                                            );
-                                            ui.horizontal_wrapped(|ui| {
-                                                Badge::new(item.status.as_str()).show(ui);
-                                                if item.status == "queued"
-                                                    && Button::new("插队")
-                                                        .size(ControlSize::Small)
-                                                        .enabled(!busy)
-                                                        .show(ui)
-                                                        .clicked()
-                                                {
-                                                    pending_action = Some(PendingUiAction::Steer {
-                                                        id: item.id.clone(),
-                                                    });
-                                                }
-                                                if Button::new(t!("删除"))
-                                                    .size(ControlSize::Small)
-                                                    .enabled(!busy)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    pending_action = Some(PendingUiAction::Delete {
-                                                        id: item.id.clone(),
-                                                    });
-                                                }
-                                                if busy {
-                                                    Spinner::new().show(ui);
-                                                }
-                                            });
-                                        });
                                 }
                             });
                         });
-                    }
+                    MenuButton::new(t!("打开面板"))
+                        .icon(Icon::Plus)
+                        .icon_only(true)
+                        .width(196.0)
+                        .show(ui, |ui| {
+                            for tab in [
+                                TAB_PLAN,
+                                TAB_FILES,
+                                TAB_MEMORY,
+                                TAB_TABLES,
+                                TAB_CHANGES,
+                                TAB_TERMINAL,
+                                TAB_BROWSER,
+                                TAB_TRAJECTORY,
+                                TAB_INSPECTOR,
+                            ] {
+                                let label = right_tab_label(tab);
+                                let text = if self.right_tabs.contains(&tab) {
+                                    format!("{label} ·")
+                                } else {
+                                    label.to_owned()
+                                };
+                                if menu_item(
+                                    ui,
+                                    text.as_str(),
+                                    Some(right_tab_icon(tab)),
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    add = Some(tab);
+                                }
+                            }
+                        });
                 });
-            self.inspector_open = drawer_open;
+                if let Some(tab) = activate {
+                    self.open_right_tab(tab);
+                }
+                if let Some(tab) = close {
+                    self.close_right_tab(tab);
+                }
+                if let Some(tab) = add {
+                    self.open_right_tab(tab);
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                if !self.right_tabs.contains(&self.right_tab) {
+                    EmptyState::new(Icon::PanelRight, t!("还没有打开的面板"))
+                        .description(t!("点击 + 添加面板"))
+                        .show(ui);
+                    return;
+                }
+                let plan_doc = self.plan_doc_resolved();
+                if self.right_tab == TAB_PLAN {
+                    plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
+                } else if self.right_tab == TAB_FILES {
+                    file_action = self.file_panel(ui, &theme);
+                } else if self.right_tab == TAB_MEMORY {
+                    self.memory_panel(ui, &theme);
+                } else if self.right_tab == TAB_TABLES {
+                    self.tables_panel(ui, &theme);
+                } else if self.right_tab == TAB_CHANGES {
+                    changes_action = self.changes_panel(ui, &theme);
+                } else if self.right_tab == TAB_TERMINAL {
+                    self.terminal_panel(ui, &theme);
+                } else if self.right_tab == TAB_TRAJECTORY {
+                    self.trajectory_panel(ui, &theme);
+                } else if self.right_tab == TAB_BROWSER {
+                    self.web_panel(ui);
+                } else {
+                    pending_action = self.inspector_panel(ui, &theme);
+                }
+            });
+            self.inspector_open = panel_open;
         }
         if let Some(text) = plan_prefill {
             self.draft = text;
@@ -3100,120 +4138,54 @@ impl NativeApp {
         if let Some(action) = changes_action {
             self.handle_changes_action(action);
         }
-        if let Some(action) = pending_action {
-            self.mutate_pending(action);
-        }
-
-        if self.module == Module::Sessions {
-            egui::Panel::top("native-session-tabs")
-                .exact_size(44.0)
-                .frame(egui::Frame::new().fill(palette.bg_page))
-                .show(root, |ui| {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let tabs = self.tabs.clone();
-                        let mut close_tab: Option<String> = None;
-                        let mut activate: Option<String> = None;
-                        for id in &tabs {
-                            let title = self
-                                .sessions
-                                .iter()
-                                .find(|session| &session.id == id)
-                                .map(|session| Self::session_title(session).to_owned())
-                                .unwrap_or_else(|| id.clone());
-                            let active =
-                                self.selected.as_deref() == Some(id.as_str()) && !self.compose_open;
-                            egui::Frame::new()
-                                .fill(if active {
-                                    palette.surface_inset
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(10, 5))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let dot = if active {
-                                            palette.accent
-                                        } else {
-                                            palette.label_quaternary
-                                        };
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::Vec2::splat(6.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(rect.center(), 3.0, dot);
-                                        let label = truncate(title.as_str(), 22);
-                                        if Button::new(label.as_str())
-                                            .variant(ButtonVariant::Ghost)
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            activate = Some(id.clone());
-                                        }
-                                        if IconButton::new(Icon::Close, "关闭标签")
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            close_tab = Some(id.clone());
-                                        }
-                                    });
-                                });
-                        }
-                        if self.compose_open {
-                            egui::Frame::new()
-                                .fill(palette.surface_inset)
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(10, 5))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(t!("新会话"))
-                                            .size(12.0)
-                                            .color(palette.label_primary),
-                                    );
-                                });
-                        }
-                        if IconButton::new(Icon::Plus, "新建标签")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.new_session(None);
-                        }
-                        if let Some(id) = close_tab {
-                            self.tabs.retain(|tab| tab != &id);
-                            if self.selected.as_deref() == Some(id.as_str()) {
-                                if let Some(next) = self.tabs.last().cloned() {
-                                    self.selected = None;
-                                    self.select_session(next);
-                                } else {
-                                    self.selected = None;
-                                    self.new_session(None);
-                                }
-                            }
-                        }
-                        if let Some(id) = activate {
-                            self.select_session(id);
-                        }
-                    });
-                });
-        }
         let mut submitted = false;
         let mut queued = false;
+        let mut stop_turn: Option<String> = None;
         let mut drill_request: Option<String> = None;
         let mut decisions: Vec<UiAction> = Vec::new();
         if self.module == Module::Sessions {
-            egui::Panel::bottom("native-composer")
-                .frame(egui::Frame::new().fill(palette.bg_page))
-                .show(root, |ui| {
+            let center_rect = root.available_rect_before_wrap();
+            let composer_width = (center_rect.width() - 24.0).clamp(180.0, 720.0);
+            // Entrance slide when the dock hands the keyboard back to the composer.
+            let slide = ctx.animate_value_with_time(
+                root.make_persistent_id("native-composer-slide"),
+                if self.had_pending { 0.0 } else { 1.0 },
+                0.18,
+            );
+            let composer_anchor = egui::pos2(
+                center_rect.center().x - composer_width / 2.0,
+                center_rect.bottom() - 12.0 + (1.0 - slide) * 12.0,
+            );
+            let composer_bounds = egui::Rect::from_min_max(
+                egui::pos2(center_rect.left(), center_rect.top() + 56.0),
+                center_rect.max,
+            );
+            let composer_area = egui::Area::new(egui::Id::unique("native-floating-composer"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(composer_anchor)
+                .pivot(egui::Align2::LEFT_BOTTOM)
+                .constrain_to(composer_bounds)
+                .fade_in(false)
+                .show(&ctx, |ui| {
+                    ui.set_width(composer_width);
+                    ui.set_max_width(composer_width);
+
                     ui.add_space(8.0);
+                    let finished_delegates: HashSet<String> = self
+                        .events
+                        .iter()
+                        .filter(|event| event.kind == "delegate.completed")
+                        .map(|event| payload_str(event, "callId"))
+                        .filter(|call| !call.is_empty())
+                        .collect();
                     let experts: Vec<(String, String, bool)> = self
                         .events
                         .iter()
                         .filter(|event| event.kind == "delegate.started")
+                        .filter(|event| {
+                            let call = payload_str(event, "callId");
+                            !finished_delegates.contains(&call)
+                        })
                         .filter_map(|event| {
                             let child = payload_str(event, "childTurnId");
                             if child.is_empty() {
@@ -3223,250 +4195,197 @@ impl NativeApp {
                             let waiting = self.events.iter().any(|other| {
                                 other.turn_id.as_deref() == Some(child.as_str())
                                     && ((other.kind == "permission.ask"
-                                        && !self
-                                            .decided_approvals
-                                            .contains(&payload_str(other, "approvalId")))
+                                        && !self.approval_closed(other))
                                         || (other.kind == "ask_user.pending"
-                                            && !self
-                                                .answered_asks
-                                                .contains(&payload_str(other, "askId"))))
+                                            && !self.ask_closed(other)))
                             });
                             Some((agent, child, waiting))
                         })
                         .collect();
-                    if !experts.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(18.0);
-                            for (agent, child, waiting) in &experts {
-                                let label = if *waiting {
-                                    format!("{agent} · 等待处理")
-                                } else {
-                                    format!("{agent} · 专家回合")
-                                };
-                                if Button::new(label.as_str())
-                                    .icon(Icon::ArrowRight)
-                                    .size(ControlSize::Small)
-                                    .variant(ButtonVariant::Ghost)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    drill_request = Some(child.clone());
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                    }
-                    let mut remove_attachment = None;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(18.0);
-                        if Button::new(t!("添加图片"))
-                            .icon(Icon::Plus)
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.attach_open = true;
-                            self.attach_error = None;
-                        }
-                        let primaries: Vec<(String, &str)> = self
-                            .agents
-                            .iter()
-                            .filter(|agent| agent.mode != "subagent")
-                            .map(|agent| {
-                                let label = if agent.name.is_empty() {
-                                    agent.id.as_str()
-                                } else {
-                                    agent.name.as_str()
-                                };
-                                (agent.id.clone(), label)
-                            })
-                            .collect();
-                        if !primaries.is_empty() {
-                            if self.send_agent.is_empty() {
-                                self.send_agent = primaries[0].0.clone();
-                            }
-                            Select::new("native-send-agent", &mut self.send_agent, &primaries)
-                                .width(140.0)
-                                .show(ui);
-                        }
-                        let models: Vec<(String, &str)> = self
-                            .models
-                            .iter()
-                            .map(|model| (model.id.clone(), model.id.as_str()))
-                            .collect();
-                        if !models.is_empty() {
-                            if self.send_model.is_empty() {
-                                self.send_model = models[0].0.clone();
-                            }
-                            Select::new("native-send-model", &mut self.send_model, &models)
-                                .width(220.0)
-                                .show(ui);
-                        }
-                        let attachments = self.attachments.clone();
-                        for (index, attachment) in attachments.iter().enumerate() {
-                            egui::Frame::new()
-                                .fill(palette.surface_inset)
-                                .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                                .inner_margin(Margin::symmetric(8, 4))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if let Some(texture) = self.attach_thumb(&ctx, attachment) {
-                                            ui.add(
-                                                egui::Image::new(&texture)
-                                                    .fit_to_exact_size(egui::Vec2::splat(28.0))
-                                                    .corner_radius(egui::CornerRadius::same(4)),
-                                            );
-                                        }
-                                        ui.label(
-                                            RichText::new(truncate(attachment.name.as_str(), 28))
-                                                .size(12.0)
-                                                .color(palette.label_secondary),
-                                        );
-                                        Badge::new(attachment.size_label())
-                                            .bordered(false)
-                                            .show(ui);
-                                        if IconButton::new(Icon::Close, "移除附件")
+                    if !experts.is_empty() && !self.compose_open {
+                        egui::Frame::new()
+                            .fill(palette.bg_page)
+                            .inner_margin(Margin::symmetric(0, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add_space(18.0);
+                                    for (agent, child, waiting) in &experts {
+                                        let label = if *waiting {
+                                            format!("{agent} · 等待处理")
+                                        } else {
+                                            format!("{agent} · 专家回合")
+                                        };
+                                        if Button::new(label.as_str())
+                                            .icon(Icon::ArrowRight)
                                             .size(ControlSize::Small)
+                                            .variant(ButtonVariant::Ghost)
                                             .show(ui)
                                             .clicked()
                                         {
-                                            remove_attachment = Some(index);
+                                            drill_request = Some(child.clone());
                                         }
-                                    });
+                                    }
                                 });
-                        }
-                    });
+                            });
+                        ui.add_space(6.0);
+                    }
+                    let mut remove_attachment = None;
+                    let attachments = self.attachments.clone();
+                    if !attachments.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(18.0);
+                            for (index, attachment) in attachments.iter().enumerate() {
+                                egui::Frame::new()
+                                    .fill(palette.surface_inset)
+                                    .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if let Some(texture) =
+                                                self.attach_thumb(&ctx, attachment)
+                                            {
+                                                ui.add(
+                                                    egui::Image::new(&texture)
+                                                        .fit_to_exact_size(egui::Vec2::splat(28.0))
+                                                        .corner_radius(egui::CornerRadius::same(4)),
+                                                );
+                                            }
+                                            ui.label(
+                                                RichText::new(crate::modules::truncate(
+                                                    attachment.name.as_str(),
+                                                    28,
+                                                ))
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Caption),
+                                                )
+                                                .color(palette.label_secondary),
+                                            );
+                                            Badge::new(attachment.size_label())
+                                                .bordered(false)
+                                                .show(ui);
+                                            if IconButton::new(Icon::Close, "移除附件")
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                remove_attachment = Some(index);
+                                            }
+                                        });
+                                    });
+                            }
+                        });
+                    }
                     if let Some(index) = remove_attachment {
                         self.attachments.remove(index);
                     }
-                    let pending: Vec<&EventDto> = self
+                    let running_turn = self
+                        .activity
+                        .get(&self.selected.clone().unwrap_or_default())
+                        .and_then(|activity| activity.running_turn_id.clone())
+                        .or_else(|| {
+                            self.turns
+                                .iter()
+                                .rev()
+                                .find(|turn| turn.status == "running")
+                                .map(|turn| turn.id.clone())
+                        });
+                    let turn_running = !self.compose_open && running_turn.is_some();
+                    let pending: Vec<EventDto> = self
                         .events
                         .iter()
                         .filter(|event| {
-                            (event.kind == "permission.ask"
-                                && !self
-                                    .decided_approvals
-                                    .contains(&payload_str(event, "approvalId")))
-                                || (event.kind == "ask_user.pending"
-                                    && !self.answered_asks.contains(&payload_str(event, "askId")))
+                            (event.kind == "permission.ask" && !self.approval_closed(event))
+                                || (event.kind == "ask_user.pending" && !self.ask_closed(event))
                         })
+                        .cloned()
                         .collect();
-                    if !pending.is_empty() {
-                        egui::Frame::new()
-                            .fill(palette.warning_surface)
-                            .corner_radius(egui::CornerRadius::same(theme.radius.card))
-                            .inner_margin(Margin::symmetric(10, 6))
+                    // A draft session has no requests of its own: the previous
+                    // session's dock must never stand in for the new composer.
+                    let dock_open = !self.compose_open && !pending.is_empty();
+                    if self.had_pending && !dock_open && !self.sidebar_keep_focus {
+                        self.refocus_composer = true;
+                    }
+                    self.had_pending = dock_open;
+                    let m = ui.ctx().animate_value_with_time(
+                        ui.make_persistent_id("native-morph"),
+                        if dock_open { 1.0 } else { 0.0 },
+                        0.18,
+                    );
+                    if m > 0.02 {
+                        ui.set_opacity(m);
+                        ui.add_space((1.0 - m) * 12.0);
+                        // The reference shows the first two decisions and can
+                        // expand the rest. A bounded scroller keeps the queue
+                        // and Composer reachable on shorter windows.
+                        ScrollArea::vertical()
+                            .id_salt("native-request-decisions")
+                            .max_height(if self.show_all_requests { 560.0 } else { 420.0 })
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.set_max_width(860.0);
-                                for event in &pending {
-                                    if event.kind == "permission.ask" {
-                                        let id = payload_str(event, "approvalId");
-                                        ui.horizontal_wrapped(|ui| {
-                                            Badge::new("审批").tone(Tone::Warning).show(ui);
-                                            ui.label(
-                                                RichText::new(truncate(
-                                                    payload_str(event, "tool").as_str(),
-                                                    30,
-                                                ))
-                                                .size(11.0)
-                                                .color(palette.label_secondary),
-                                            );
-                                            if Button::new("允许一次")
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                decisions.push(UiAction::Approval {
-                                                    id: id.clone(),
-                                                    approved: true,
-                                                    scope: "once".to_owned(),
-                                                });
-                                            }
-                                            if Button::danger(t!("删除"))
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                decisions.push(UiAction::Approval {
-                                                    id: id.clone(),
-                                                    approved: false,
-                                                    scope: "once".to_owned(),
-                                                });
-                                            }
-                                        });
+                                let visible = if self.show_all_requests {
+                                    pending.len()
+                                } else if self.pending.is_empty() {
+                                    2
+                                } else {
+                                    // With a queue present, keep the first decision,
+                                    // queue and Composer all visible on shorter windows.
+                                    1
+                                };
+                                for (index, event) in pending.iter().take(visible).enumerate() {
+                                    if let Some(action) =
+                                        self.request_dock(ui, event, (index + 1, pending.len()))
+                                    {
+                                        decisions.push(action);
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                                if pending.len() > 2 {
+                                    let label = if self.show_all_requests {
+                                        t!("收起待处理项").to_owned()
                                     } else {
-                                        let id = payload_str(event, "askId");
-                                        ui.horizontal_wrapped(|ui| {
-                                            Badge::new("提问").tone(Tone::Warning).show(ui);
-                                            ui.label(
-                                                RichText::new(truncate(
-                                                    payload_str(event, "question").as_str(),
-                                                    40,
-                                                ))
-                                                .size(11.0)
-                                                .color(palette.label_secondary),
-                                            );
-                                            for option in payload_strings(event, "options")
-                                                .into_iter()
-                                                .take(3)
-                                            {
-                                                if Button::new(option.as_str())
-                                                    .size(ControlSize::Small)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    decisions.push(UiAction::Ask {
-                                                        id: id.clone(),
-                                                        answer: option.clone(),
-                                                    });
-                                                }
-                                            }
-                                        });
+                                        format!(
+                                            "展开其余 {} 项",
+                                            pending.len().saturating_sub(visible)
+                                        )
+                                    };
+                                    if Button::new(label.as_str())
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        self.show_all_requests = !self.show_all_requests;
                                     }
                                 }
                             });
                         ui.add_space(6.0);
+                    }
+                    ui.set_opacity(1.0);
+                    if !self.compose_open && !self.pending.is_empty() {
+                        if let Some(action) = pending_queue(
+                            ui,
+                            &self.pending,
+                            &self.pending_busy,
+                            &mut self.pending_edit,
+                            turn_running,
+                        ) {
+                            pending_action = Some(action);
+                        }
+                        ui.add_space(8.0);
                     }
                     let skill_tokens: Vec<String> = self
                         .draft
                         .split_whitespace()
                         .take_while(|token| token.starts_with('/'))
                         .map(|token| token.trim_start_matches('/').to_owned())
+                        // A bare "/" is the picker opening, not a skill.
+                        .filter(|token| !token.is_empty())
                         .collect();
-                    if !skill_tokens.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(18.0);
-                            for token in &skill_tokens {
-                                egui::Frame::new()
-                                    .fill(palette.accent_surface)
-                                    .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                                    .inner_margin(Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("/{token}"))
-                                                    .size(11.0)
-                                                    .color(palette.accent),
-                                            );
-                                            if IconButton::new(Icon::Close, "移除技能")
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                self.draft = self
-                                                    .draft
-                                                    .replacen(format!("/{token} ").as_str(), "", 1)
-                                                    .replacen(format!("/{token}").as_str(), "", 1);
-                                            }
-                                        });
-                                    });
-                            }
-                        });
-                    }
                     let experts: Vec<(String, String)> = self
                         .agents
                         .iter()
-                        .filter(|agent| agent.mode == "subagent")
+                        .filter(|agent| self.summon_experts.contains(&agent.id))
                         .map(|agent| {
                             (
                                 agent.id.clone(),
@@ -3478,162 +4397,534 @@ impl NativeApp {
                             )
                         })
                         .collect();
-                    if self.show_experts && !experts.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(18.0);
-                            ui.label(
-                                RichText::new(t!("专家"))
-                                    .size(11.0)
-                                    .color(palette.label_tertiary),
-                            );
-                            for (id, name) in experts.iter().take(8) {
-                                let selected = self.summon_experts.contains(id);
-                                if Button::new(name.as_str())
-                                    .size(ControlSize::Small)
-                                    .variant(ButtonVariant::Ghost)
-                                    .selected(selected)
-                                    .show(ui)
-                                    .clicked()
-                                    && !self.summon_experts.remove(id)
-                                {
-                                    self.summon_experts.insert(id.clone());
-                                }
-                            }
-                        });
+                    let lead_id = if self.compose_open {
+                        self.compose_agent.clone()
+                    } else {
+                        self.send_agent.clone()
+                    };
+                    let can_delegate = self
+                        .agents
+                        .iter()
+                        .find(|agent| agent.id == lead_id.as_str())
+                        .is_some_and(|agent| agent.can_delegate);
+                    let slash_query = if turn_running || dock_open {
+                        None
+                    } else {
+                        self.draft
+                            .strip_prefix('/')
+                            .filter(|rest| !rest.contains(char::is_whitespace))
+                            .map(|rest| rest.to_lowercase())
+                    };
+                    if slash_query.is_some() {
+                        self.show_skills = false;
+                        self.show_experts = false;
+                    } else {
+                        self.slash_dismissed = None;
                     }
-                    let slash_query = self
-                        .draft
-                        .strip_prefix('/')
-                        .filter(|rest| !rest.contains(char::is_whitespace))
-                        .map(|rest| rest.to_lowercase());
-                    if let Some(query) = slash_query {
-                        if self.network {
-                            let api = self.api.clone();
-                            let ctx = self.ctx.clone();
-                            self.skills.ensure(&ctx, move || api.get_json("/skills"));
-                        } else if self.skills.value().is_none() {
-                            self.skills.set(vec![
-                                crate::modules::dto::Skill {
-                                    id: "brainstorming".to_owned(),
-                                    name: "brainstorming".to_owned(),
-                                    description: "Clarify intent before building.".to_owned(),
-                                    ..Default::default()
-                                },
-                                crate::modules::dto::Skill {
-                                    id: "white-model-previz".to_owned(),
-                                    name: "white-model-previz".to_owned(),
-                                    description: "Blender blockout previz.".to_owned(),
-                                    ..Default::default()
-                                },
-                            ]);
-                        }
-                        let skills = self.skills.value().cloned().unwrap_or_default();
-                        let matches: Vec<_> = skills
-                            .iter()
-                            .filter(|skill| {
-                                query.is_empty()
-                                    || skill.id.to_lowercase().contains(&query)
-                                    || skill.name.to_lowercase().contains(&query)
+                    // Escape puts the picker away until the query changes.
+                    if let Some(query) = &slash_query {
+                        if self.slash_dismissed.as_deref() != Some(query.as_str())
+                            && ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                             })
-                            .take(6)
-                            .collect();
-                        if !matches.is_empty() {
-                            egui::Frame::new()
-                                .fill(palette.bg_elevated)
-                                .stroke(Stroke::new(1.0, palette.border_subtle))
-                                .corner_radius(egui::CornerRadius::same(theme.radius.card))
-                                .inner_margin(Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.set_max_width(420.0);
-                                    for skill in matches {
-                                        let label = format!("/{}  {}", skill.id, skill.name);
-                                        if Button::new(label.as_str())
-                                            .variant(ButtonVariant::Ghost)
-                                            .size(ControlSize::Small)
-                                            .full_width()
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            self.draft = format!("/{} ", skill.id);
-                                        }
-                                    }
-                                });
+                        {
+                            self.slash_dismissed = Some(query.clone());
                         }
                     }
+                    // Decisions and the pending queue sit above a live Composer:
+                    // drafts queue while a turn or approval is active.
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
                         ui.add_space(18.0);
                         ui.vertical(|ui| {
-                            ui.set_max_width((ui.available_width() - 18.0).min(980.0));
-                            let mut slash_request = false;
+                            ui.set_max_width((ui.available_width() - 18.0).min(720.0));
+                            let has_skill_chips = !skill_tokens.is_empty();
+                            let has_expert_chips = !experts.is_empty();
+                            let has_attachments = !self.attachments.is_empty();
+                            let pending_count = if dock_open { pending.len() } else { 0 };
+                            let mut remove_skill: Option<String> = None;
+                            let mut remove_expert: Option<String> = None;
+                            let query = slash_query.clone().unwrap_or_default();
+                            let mut pick: Option<String> = None;
+                            let skills = if slash_query.is_some() {
+                                self.ensure_composer_skills();
+                                self.skills.value().cloned().unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            let matches: Vec<_> = if slash_query.is_some() {
+                                skills
+                                    .iter()
+                                    .filter(|skill| {
+                                        query.is_empty()
+                                            || skill.id.to_lowercase().contains(&query)
+                                            || skill.name.to_lowercase().contains(&query)
+                                    })
+                                    .take(6)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let state_id = ui.make_persistent_id("native-slash-picker");
+                            let mut selected: (String, usize) =
+                                ui.data(|data| data.get_temp(state_id)).unwrap_or_default();
+                            if selected.0 != query {
+                                selected = (query.clone(), 0);
+                            }
+                            let count = matches.len();
+                            if !matches.is_empty() {
+                                // ↑/↓ move, Enter or Tab inserts. The keys are taken
+                                // before the composer is drawn, so they never reach
+                                // the text field.
+                                if ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                                }) {
+                                    selected.1 = (selected.1 + 1) % count;
+                                }
+                                if ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                                }) {
+                                    selected.1 = (selected.1 + count - 1) % count;
+                                }
+                                let confirm = ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                        || input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                                });
+                                ui.data_mut(|data| data.insert_temp(state_id, selected.clone()));
+                                pick = if confirm {
+                                    Some(matches[selected.1.min(count - 1)].id.clone())
+                                } else {
+                                    None
+                                };
+                            }
+                            let efforts = self.composer_efforts();
+                            if !efforts.iter().any(|effort| effort == &self.effort) {
+                                self.effort = efforts[0].clone();
+                            }
+                            let model_efforts: Vec<(String, Vec<String>)> = self
+                                .models
+                                .iter()
+                                .map(|model| (model.id.clone(), model.available_efforts.clone()))
+                                .collect();
+                            let mut effort_changed = false;
+                            let mut model_changed = false;
+                            let mut open_plan = false;
+                            let mut skill_anchor: Option<egui::Rect> = None;
+                            let mut expert_anchor: Option<egui::Rect> = None;
+                            let composer_anchor = ui.cursor().min;
+                            let plan_doc = self.plan_doc_resolved();
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
+                                    .floating(true)
+                                    .autofocus(self.refocus_composer)
+                                    .running(turn_running)
+                                    .queue_mode(turn_running || dock_open)
+                                    .has_draft(has_expert_chips || has_attachments)
                                     .placeholder(if self.compose_open {
-                                        "输入会话目标，或键入 / 打开命令..."
+                                        t!("输入会话目标，或键入 / 打开命令…")
+                                    } else if dock_open {
+                                        t!("先处理审批，或输入消息加入队列…")
+                                    } else if turn_running {
+                                        t!("Agent 运行中，可继续输入并加入队列…")
                                     } else {
-                                        "继续输入，或键入 / 打开命令..."
+                                        t!("继续输入，或键入 / 打开命令…")
                                     })
-                                    .rows(3)
+                                    .rows(2)
                                     .enabled(
                                         !self.sending
                                             && (self.selected.is_some() || self.compose_open),
                                     )
+                                    .top(|ui| {
+                                        if turn_running || pending_count > 0 {
+                                            let (fill, color) = if turn_running {
+                                                (palette.accent_surface, palette.label_primary)
+                                            } else {
+                                                (palette.warning_surface, palette.warning)
+                                            };
+                                            egui::Frame::new()
+                                                .fill(fill)
+                                                .inner_margin(Margin::symmetric(14, 8))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        if turn_running {
+                                                            let (slot, _) = ui.allocate_exact_size(
+                                                                egui::Vec2::splat(14.0),
+                                                                egui::Sense::hover(),
+                                                            );
+                                                            danmo_ui::widgets::pulse_dot(
+                                                                ui,
+                                                                slot.center(),
+                                                                palette.accent,
+                                                                3.0,
+                                                            );
+                                                            ui.add_space(6.0);
+                                                            ui.label(
+                                                                RichText::new(t!("Agent 运行中"))
+                                                                    .font(
+                                                                        danmo_ui::theme(ui.ctx())
+                                                                            .font_id(
+                                                                                TextRole::Caption,
+                                                                            ),
+                                                                    )
+                                                                    .strong()
+                                                                    .color(color),
+                                                            );
+                                                        }
+                                                        if pending_count > 0 {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "{} {} 项待处理",
+                                                                    if turn_running {
+                                                                        "·"
+                                                                    } else {
+                                                                        ""
+                                                                    },
+                                                                    pending_count
+                                                                ))
+                                                                .font(
+                                                                    danmo_ui::theme(ui.ctx())
+                                                                        .font_id(TextRole::Caption),
+                                                                )
+                                                                .color(color),
+                                                            );
+                                                        }
+                                                        // Reference todo pill: the step in hand
+                                                        // plus progress, opening the Plan panel.
+                                                        if turn_running {
+                                                            if let Some(doc) = &plan_doc {
+                                                                let unfinished = doc
+                                                                    .todos
+                                                                    .iter()
+                                                                    .filter(|todo| {
+                                                                        !crate::plan::is_finished(
+                                                                            &todo.status,
+                                                                        )
+                                                                    })
+                                                                    .count();
+                                                                if unfinished > 0 {
+                                                                    let current =
+                                                                        crate::plan::current_todo(
+                                                                            &doc.todos,
+                                                                        )
+                                                                        .expect("unfinished");
+                                                                    let done =
+                                                                        doc.todos.len() - unfinished;
+                                                                    ui.add_space(10.0);
+                                                                    let chip = egui::Frame::new()
+                                                                        .fill(palette.bg_base)
+                                                                        .corner_radius(
+                                                                            egui::CornerRadius::same(
+                                                                                theme.radius.button,
+                                                                            ),
+                                                                        )
+                                                                        .inner_margin(
+                                                                            Margin::symmetric(8, 3),
+                                                                        )
+                                                                        .show(ui, |ui| {
+                                                                            ui.horizontal(|ui| {
+                                                                                danmo_ui::widgets::ProgressCircle::new(
+                                                                                    done as f32
+                                                                                        / doc.todos.len()
+                                                                                            as f32,
+                                                                                )
+                                                                                .show(ui);
+                                                                                ui.add_space(6.0);
+                                                                                ui.allocate_ui_with_layout(
+                                                                                    egui::Vec2::new(220.0, 18.0),
+                                                                                    Layout::left_to_right(Align::Center),
+                                                                                    |ui| {
+                                                                                        ui.add(
+                                                                                            egui::Label::new(
+                                                                                                RichText::new(current.content.as_str())
+                                                                                                    .font(theme.font_id(TextRole::Caption))
+                                                                                                    .color(palette.label_primary),
+                                                                                            )
+                                                                                            .truncate(),
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                ui.add_space(6.0);
+                                                                                Badge::new(format!(
+                                                                                    "{done}/{}",
+                                                                                    doc.todos.len()
+                                                                                ))
+                                                                                .tone(Tone::Accent)
+                                                                                .bordered(false)
+                                                                                .show(ui);
+                                                                                let (slot, _) = ui.allocate_exact_size(
+                                                                                    egui::Vec2::splat(12.0),
+                                                                                    egui::Sense::hover(),
+                                                                                );
+                                                                                Icon::ChevronRight.paint(
+                                                                                    ui.painter(),
+                                                                                    egui::Rect::from_center_size(
+                                                                                        slot.center(),
+                                                                                        egui::Vec2::splat(10.0),
+                                                                                    ),
+                                                                                    palette.label_tertiary,
+                                                                                );
+                                                                            });
+                                                                        })
+                                                                        .response
+                                                                        .interact(egui::Sense::click());
+                                                                    chip.widget_info(|| {
+                                                                        egui::WidgetInfo::labeled(
+                                                                            egui::Role::Button,
+                                                                            true,
+                                                                            format!(
+                                                                                "{} {}",
+                                                                                t!("查看计划"),
+                                                                                current.content
+                                                                            ),
+                                                                        )
+                                                                    });
+                                                                    if chip.clicked() {
+                                                                        open_plan = true;
+                                                                    }
+                                                                    chip.on_hover_text(t!("查看计划"));
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                        if has_skill_chips || has_expert_chips {
+                                            egui::Frame::new()
+                                                .inner_margin(Margin::symmetric(14, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for token in &skill_tokens {
+                                                            egui::Frame::new()
+                                                                .fill(palette.accent_surface)
+                                                                .corner_radius(
+                                                                    egui::CornerRadius::same(4),
+                                                                )
+                                                                .inner_margin(Margin::symmetric(
+                                                                    8, 3,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        let (slot, _) = ui.allocate_exact_size(
+                                                                            egui::Vec2::splat(14.0),
+                                                                            egui::Sense::hover(),
+                                                                        );
+                                                                        Icon::Star.paint(
+                                                                            ui.painter(),
+                                                                            egui::Rect::from_center_size(
+                                                                                slot.center(),
+                                                                                egui::Vec2::splat(12.0),
+                                                                            ),
+                                                                            palette.accent,
+                                                                        );
+                                                                        ui.add_space(6.0);
+                                                                        ui.label(
+                                                                    RichText::new(format!(
+                                                                        "/{token}"
+                                                                    ))
+                                                                    .font(
+                                                                        danmo_ui::theme(ui.ctx())
+                                                                            .font_id(
+                                                                                TextRole::Caption,
+                                                                            ),
+                                                                    )
+                                                                    .color(palette.accent),
+                                                                );
+                                                                        if IconButton::new(
+                                                                            Icon::Close,
+                                                                            "移除技能",
+                                                                        )
+                                                                        .size(ControlSize::Small)
+                                                                        .show(ui)
+                                                                        .clicked()
+                                                                        {
+                                                                            remove_skill =
+                                                                                Some(token.clone());
+                                                                        }
+                                                                    });
+                                                                });
+                                                        }
+                                                        for (id, name) in &experts {
+                                                            egui::Frame::new()
+                                                                .fill(palette.accent_surface)
+                                                                .corner_radius(
+                                                                    egui::CornerRadius::same(4),
+                                                                )
+                                                                .inner_margin(Margin::symmetric(
+                                                                    8, 3,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        let (slot, _) = ui.allocate_exact_size(
+                                                                            egui::Vec2::splat(14.0),
+                                                                            egui::Sense::hover(),
+                                                                        );
+                                                                        Icon::Users.paint(
+                                                                            ui.painter(),
+                                                                            egui::Rect::from_center_size(
+                                                                                slot.center(),
+                                                                                egui::Vec2::splat(12.0),
+                                                                            ),
+                                                                            palette.accent,
+                                                                        );
+                                                                        ui.add_space(6.0);
+                                                                        ui.label(
+                                                                    RichText::new(name)
+                                                                        .font(
+                                                                            danmo_ui::theme(
+                                                                                ui.ctx(),
+                                                                            )
+                                                                            .font_id(
+                                                                                TextRole::Caption,
+                                                                            ),
+                                                                        )
+                                                                        .color(palette.accent),
+                                                                );
+                                                                        if IconButton::new(
+                                                                            Icon::Close,
+                                                                            &format!(
+                                                                                "移除专家 {name}"
+                                                                            ),
+                                                                        )
+                                                                        .size(ControlSize::Small)
+                                                                        .show(ui)
+                                                                        .clicked()
+                                                                        {
+                                                                            remove_expert =
+                                                                                Some(id.clone());
+                                                                        }
+                                                                    });
+                                                                });
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                    })
                                     .toolbar_left(|ui| {
                                         if IconButton::new(Icon::Plus, "添加附件")
+                                            .size(ControlSize::Large)
                                             .show(ui)
                                             .clicked()
                                         {
                                             self.attach_open = true;
                                             self.attach_error = None;
                                         }
-                                        if IconButton::new(Icon::Star, "技能命令")
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            slash_request = true;
+                                        let skill_button = IconButton::new(Icon::Star, "选择技能")
+                                            .size(ControlSize::Large)
+                                            .selected(self.show_skills || has_skill_chips)
+                                            .enabled(!turn_running && !dock_open)
+                                            .show(ui);
+                                        skill_anchor = Some(skill_button.rect);
+                                        if skill_button.clicked() {
+                                            self.show_skills = !self.show_skills;
+                                            self.show_experts = false;
+                                            self.skill_query.clear();
                                         }
-                                        if IconButton::new(Icon::Users, t!("专家"))
-                                            .selected(self.show_experts)
-                                            .show(ui)
-                                            .clicked()
-                                        {
+                                        let expert_button = IconButton::new(Icon::Users, "选择专家")
+                                            .size(ControlSize::Large)
+                                            .selected(self.show_experts || has_expert_chips)
+                                            .enabled(can_delegate && !turn_running && !dock_open)
+                                            .show(ui);
+                                        expert_anchor = Some(expert_button.rect);
+                                        if expert_button.clicked() {
                                             self.show_experts = !self.show_experts;
+                                            self.show_skills = false;
+                                            self.expert_query.clear();
                                         }
                                     })
                                     .toolbar_right(|ui| {
-                                        let efforts = [
-                                            ("off".to_owned(), "off"),
-                                            ("low".to_owned(), "low"),
-                                            ("medium".to_owned(), "medium"),
-                                            ("high".to_owned(), "high"),
-                                        ];
-                                        Select::new("native-effort", &mut self.effort, &efforts)
-                                            .width(90.0)
-                                            .show(ui);
-                                        let models: Vec<(String, String)> = self
+                                        let effort_options: Vec<(String, &str)> = efforts
+                                            .iter()
+                                            .map(|effort| (effort.clone(), effort.as_str()))
+                                            .collect();
+                                        if Select::new(
+                                            "native-effort",
+                                            &mut self.effort,
+                                            &effort_options,
+                                        )
+                                        .width(78.0)
+                                        .ghost(true)
+                                        .show(ui)
+                                        .changed()
+                                        {
+                                            effort_changed = true;
+                                        }
+                                        let model_labels: Vec<(String, String)> = self
                                             .models
                                             .iter()
                                             .map(|model| (model.id.clone(), model.id.clone()))
                                             .collect();
-                                        if !models.is_empty() {
-                                            if self.send_model.is_empty() {
-                                                self.send_model = models[0].0.clone();
+                                        if !model_labels.is_empty() {
+                                            let mut selected_model = if self.compose_open {
+                                                self.compose_model.clone()
+                                            } else {
+                                                self.send_model.clone()
+                                            };
+                                            if selected_model.is_empty() {
+                                                selected_model = model_labels[0].0.clone();
+                                                if self.compose_open {
+                                                    self.compose_model = selected_model.clone();
+                                                } else {
+                                                    self.send_model = selected_model.clone();
+                                                }
                                             }
-                                            let options: Vec<(String, &str)> = models
+                                            let options: Vec<(String, &str)> = model_labels
                                                 .iter()
-                                                .map(|(id, _)| (id.clone(), id.as_str()))
+                                                .map(|(id, label)| (id.clone(), label.as_str()))
                                                 .collect();
-                                            Select::new(
+                                            if Select::new(
                                                 "native-send-model",
-                                                &mut self.send_model,
+                                                &mut selected_model,
                                                 &options,
                                             )
-                                            .width(220.0)
-                                            .show(ui);
+                                            .width(176.0)
+                                            .ghost(true)
+                                            .show(ui)
+                                            .changed()
+                                            {
+                                                if self.compose_open {
+                                                    self.compose_model = selected_model.clone();
+                                                } else {
+                                                    self.send_model = selected_model.clone();
+                                                }
+                                                if let Some((_, allowed)) = model_efforts
+                                                    .iter()
+                                                    .find(|(id, _)| id == &selected_model)
+                                                {
+                                                    if !allowed.iter().any(|e| e == &self.effort) {
+                                                        self.effort = allowed[0].clone();
+                                                    }
+                                                }
+                                                model_changed = true;
+                                            }
                                         }
                                     })
                                     .footer(|ui| {
                                         ui.horizontal(|ui| {
+                                            if self.compose_open && !self.projects.is_empty() {
+                                                let projects: Vec<(String, &str)> = self
+                                                    .projects
+                                                    .iter()
+                                                    .map(|project| {
+                                                        (project.id.clone(), project.name.as_str())
+                                                    })
+                                                    .collect();
+                                                let mut project = self
+                                                    .compose_project
+                                                    .clone()
+                                                    .unwrap_or_else(|| projects[0].0.clone());
+                                                if Select::new(
+                                                    "native-compose-project",
+                                                    &mut project,
+                                                    &projects,
+                                                )
+                                                .width(126.0)
+                                                .ghost(true)
+                                                .show(ui)
+                                                .changed()
+                                                {
+                                                    self.compose_project = Some(project);
+                                                }
+                                            }
                                             let primaries: Vec<(String, String)> = self
                                                 .agents
                                                 .iter()
@@ -3650,35 +4941,87 @@ impl NativeApp {
                                                 })
                                                 .collect();
                                             if !primaries.is_empty() {
-                                                if self.send_agent.is_empty() {
-                                                    self.send_agent = primaries[0].0.clone();
+                                                let mut agent = if self.compose_open {
+                                                    self.compose_agent.clone()
+                                                } else {
+                                                    self.send_agent.clone()
+                                                };
+                                                if agent.is_empty() {
+                                                    agent = primaries[0].0.clone();
+                                                    if self.compose_open {
+                                                        self.compose_agent = agent.clone();
+                                                    } else {
+                                                        self.send_agent = agent.clone();
+                                                    }
                                                 }
-                                                let options: Vec<(String, &str)> = primaries
+                                                let mut agent_index = primaries
                                                     .iter()
-                                                    .map(|(id, name)| (id.clone(), name.as_str()))
-                                                    .collect();
-                                                let mut agent = self.send_agent.clone();
-                                                if Select::new(
-                                                    "native-send-agent",
-                                                    &mut agent,
-                                                    &options,
-                                                )
-                                                .width(120.0)
-                                                .show(ui)
-                                                .changed()
-                                                {
-                                                    self.send_agent = agent.clone();
-                                                    if let Some(id) = self.selected.clone() {
-                                                        if self.network {
-                                                            let api = self.api.clone();
-                                                            let ctx = self.ctx.clone();
-                                                            std::thread::spawn(move || {
-                                                                let _ = api.patch_session(
-                                                            &id,
-                                                            serde_json::json!({ "agentId": agent }),
-                                                        );
-                                                                ctx.request_repaint();
-                                                            });
+                                                    .position(|(id, _)| id == &agent)
+                                                    .unwrap_or(0);
+                                                let changed = if primaries.len() == 1 {
+                                                    // One primary agent: nothing to choose, so a
+                                                    // quiet label instead of a boxed control inside
+                                                    // the footer frame (nested double outline).
+                                                    ui.label(
+                                                        RichText::new(primaries[0].1.as_str())
+                                                            .font(theme.font_id(TextRole::Nav))
+                                                            .color(palette.label_secondary),
+                                                    );
+                                                    false
+                                                } else if primaries.len() <= 4 {
+                                                    let options: Vec<(usize, &str)> = primaries
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(index, (_, name))| {
+                                                            (index, name.as_str())
+                                                        })
+                                                        .collect();
+                                                    Segmented::new(
+                                                        "native-send-agent",
+                                                        &mut agent_index,
+                                                        &options,
+                                                    )
+                                                    .show(ui)
+                                                    .changed()
+                                                } else {
+                                                    let options: Vec<(String, &str)> = primaries
+                                                        .iter()
+                                                        .map(|(id, name)| {
+                                                            (id.clone(), name.as_str())
+                                                        })
+                                                        .collect();
+                                                    Select::new(
+                                                        "native-send-agent",
+                                                        &mut agent,
+                                                        &options,
+                                                    )
+                                                    .width(120.0)
+                                                    .ghost(true)
+                                                    .show(ui)
+                                                    .changed()
+                                                };
+                                                if changed {
+                                                    if primaries.len() <= 4 {
+                                                        agent = primaries[agent_index].0.clone();
+                                                    }
+                                                    if self.compose_open {
+                                                        self.compose_agent = agent.clone();
+                                                    } else {
+                                                        self.send_agent = agent.clone();
+                                                        if let Some(id) = self.selected.clone() {
+                                                            if self.network {
+                                                                let api = self.api.clone();
+                                                                let ctx = self.ctx.clone();
+                                                                std::thread::spawn(move || {
+                                                                    let _ = api.patch_session(
+                                                                        &id,
+                                                                        serde_json::json!({
+                                                                            "agentId": agent
+                                                                        }),
+                                                                    );
+                                                                    ctx.request_repaint();
+                                                                });
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3693,9 +5036,11 @@ impl NativeApp {
                                                         let ctx = self.ctx.clone();
                                                         std::thread::spawn(move || {
                                                             let _ = api.patch_session(
-                                                        &id,
-                                                        serde_json::json!({ "planMode": plan }),
-                                                    );
+                                                                &id,
+                                                                serde_json::json!({
+                                                                    "planMode": plan
+                                                                }),
+                                                            );
                                                             ctx.request_repaint();
                                                         });
                                                     }
@@ -3712,69 +5057,336 @@ impl NativeApp {
                                                         .map(|changes| changes.branch.clone())
                                                 })
                                                 .unwrap_or_default();
-                                            if !branch.is_empty() {
-                                                Badge::new(format!("⌥ {branch}"))
-                                                    .bordered(false)
-                                                    .show(ui);
+                                            if composer_width >= 420.0 && !branch.is_empty() {
+                                                let (slot, _) = ui.allocate_exact_size(
+                                                    egui::Vec2::splat(16.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                Icon::GitBranch.paint(
+                                                    ui.painter(),
+                                                    egui::Rect::from_center_size(
+                                                        slot.center(),
+                                                        egui::Vec2::splat(12.0),
+                                                    ),
+                                                    palette.label_tertiary,
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(branch)
+                                                        .font(
+                                                            danmo_ui::theme(ui.ctx())
+                                                                .font_id(TextRole::Caption),
+                                                        )
+                                                        .color(palette.label_tertiary),
+                                                );
                                             }
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let prompt = self
-                                                        .events
-                                                        .iter()
-                                                        .rev()
-                                                        .find(|event| event.kind == "llm.usage")
-                                                        .map(|event| {
-                                                            event.payload["promptTokens"]
-                                                                .as_i64()
-                                                                .unwrap_or(0)
-                                                        })
-                                                        .unwrap_or(0);
-                                                    let total: i64 = self
-                                                        .events
-                                                        .iter()
-                                                        .filter(|event| event.kind == "llm.usage")
-                                                        .map(|event| {
-                                                            event.payload["promptTokens"]
-                                                                .as_i64()
-                                                                .unwrap_or(0)
-                                                                + event.payload["completionTokens"]
+                                            if composer_width >= 420.0 {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        let prompt = self
+                                                            .events
+                                                            .iter()
+                                                            .rev()
+                                                            .find(|event| event.kind == "llm.usage")
+                                                            .map(|event| {
+                                                                event.payload["promptTokens"]
                                                                     .as_i64()
                                                                     .unwrap_or(0)
-                                                        })
-                                                        .sum();
-                                                    let pct = (prompt as f64 / 1_000_000.0 * 100.0)
-                                                        .round()
-                                                        as i64;
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{}/1.0M  {}%  Σ{}",
-                                                            crate::modules::format_compact(prompt),
-                                                            pct,
-                                                            crate::modules::format_compact(total)
-                                                        ))
-                                                        .size(11.0)
-                                                        .color(palette.label_quaternary),
-                                                    );
-                                                },
-                                            );
+                                                            })
+                                                            .unwrap_or(0);
+                                                        let total: i64 = self
+                                                            .events
+                                                            .iter()
+                                                            .filter(|event| {
+                                                                event.kind == "llm.usage"
+                                                            })
+                                                            .map(|event| {
+                                                                event.payload["promptTokens"]
+                                                                    .as_i64()
+                                                                    .unwrap_or(0)
+                                                                    + event.payload
+                                                                        ["completionTokens"]
+                                                                        .as_i64()
+                                                                        .unwrap_or(0)
+                                                            })
+                                                            .sum();
+                                                        let pct = (prompt as f64 / 1_000_000.0
+                                                            * 100.0)
+                                                            .round()
+                                                            as i64;
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{}/1.0M  {}%  Σ{}",
+                                                                crate::modules::format_compact(
+                                                                    prompt
+                                                                ),
+                                                                pct,
+                                                                crate::modules::format_compact(
+                                                                    total
+                                                                )
+                                                            ))
+                                                            .font(
+                                                                danmo_ui::theme(ui.ctx())
+                                                                    .font_id(TextRole::Caption),
+                                                            )
+                                                            .color(palette.label_quaternary),
+                                                        );
+                                                    },
+                                                );
+                                            }
                                         });
                                     });
                             if !self.compose_open {
-                                composer = composer.queue_label(t!("加入队列"));
+                                composer = composer.queue_label(t!("排队"));
                             }
                             let result = composer.show(ui);
+                            if effort_changed || model_changed {
+                                self.persist_session_model();
+                            }
+                            if open_plan {
+                                self.open_right_tab(TAB_PLAN);
+                            }
+                            // Pickers float above the Composer like the reference popovers;
+                            // they must never push the timeline content around.
+                            let picker_pos = egui::pos2(composer_anchor.x, composer_anchor.y - 8.0);
+                            let click_pos = ui.input(|i| {
+                                i.pointer
+                                    .any_click()
+                                    .then(|| i.pointer.interact_pos())
+                                    .flatten()
+                            });
+                            if self.show_skills && !turn_running && !dock_open {
+                                self.ensure_composer_skills();
+                                let skills = self.skills.value().cloned().unwrap_or_default();
+                                let mut result = crate::widgets::PickerResult::default();
+                                let response = egui::Area::new(
+                                    ui.make_persistent_id("native-skill-popover"),
+                                )
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(picker_pos)
+                                .pivot(egui::Align2::LEFT_BOTTOM)
+                                .show(ui.ctx(), |ui| {
+                                    let max_w = composer_width.max(240.0);
+                                    ui.set_max_width(max_w.min(720.0));
+                                    result = skill_picker(
+                                        ui,
+                                        &skills,
+                                        &skill_tokens,
+                                        &mut self.skill_query,
+                                    );
+                                })
+                                .response;
+                                if let Some(id) = result.picked {
+                                    toggle_skill_token(&mut self.draft, &id);
+                                }
+                                if result.closed {
+                                    self.show_skills = false;
+                                }
+                                if let Some(pos) = click_pos {
+                                    if !response.rect.contains(pos)
+                                        && !skill_anchor.is_some_and(|rect| rect.contains(pos))
+                                    {
+                                        self.show_skills = false;
+                                    }
+                                }
+                                if ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                }) {
+                                    self.show_skills = false;
+                                }
+                            }
+                            if self.show_experts && can_delegate && !turn_running && !dock_open {
+                                let experts = self.agents.clone();
+                                let mut result = crate::widgets::PickerResult::default();
+                                let response = egui::Area::new(
+                                    ui.make_persistent_id("native-expert-popover"),
+                                )
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(picker_pos)
+                                .pivot(egui::Align2::LEFT_BOTTOM)
+                                .show(ui.ctx(), |ui| {
+                                    let max_w = composer_width.max(240.0);
+                                    ui.set_max_width(max_w.min(720.0));
+                                    result = expert_picker(
+                                        ui,
+                                        &experts,
+                                        &self.summon_experts,
+                                        lead_id.as_str(),
+                                        &mut self.expert_query,
+                                    );
+                                })
+                                .response;
+                                if let Some(id) = result.picked {
+                                    if !self.summon_experts.remove(&id) {
+                                        self.summon_experts.insert(id);
+                                    }
+                                }
+                                if result.closed {
+                                    self.show_experts = false;
+                                }
+                                if let Some(pos) = click_pos {
+                                    if !response.rect.contains(pos)
+                                        && !expert_anchor.is_some_and(|rect| rect.contains(pos))
+                                    {
+                                        self.show_experts = false;
+                                    }
+                                }
+                                if ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                }) {
+                                    self.show_experts = false;
+                                }
+                            }
+                            if let Some(query) = slash_query.clone() {
+                                if self.slash_dismissed.as_deref() != Some(query.as_str())
+                                    && !matches.is_empty()
+                                {
+                                    let response = egui::Area::new(
+                                        ui.make_persistent_id("native-slash-popover"),
+                                    )
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(picker_pos)
+                                    .pivot(egui::Align2::LEFT_BOTTOM)
+                                    .show(ui.ctx(), |ui| {
+                                        let max_w = composer_width.max(240.0);
+                                        ui.set_max_width(max_w.min(460.0));
+                                WorkspacePane::new()
+                                            .floating(true)
+                                            .padding(6, 6)
+                                            .margin(0, 0)
+                                            .frame(&theme)
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width().min(440.0));
+                                                for (index, skill) in matches.iter().enumerate() {
+                                                    let active = index == selected.1;
+                                                    let (rect, response) = ui.allocate_exact_size(
+                                                        egui::Vec2::new(ui.available_width(), 32.0),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    let painter = ui.painter();
+                                                    if active || response.hovered() {
+                                                        painter.rect_filled(
+                                                            rect,
+                                                            egui::CornerRadius::same(
+                                                                theme.radius.button,
+                                                            ),
+                                                            if active {
+                                                                palette.accent_tint
+                                                            } else {
+                                                                palette.surface_inset_hover
+                                                            },
+                                                        );
+                                                    }
+                                                    let icon_color = if active {
+                                                        palette.accent
+                                                    } else {
+                                                        palette.label_tertiary
+                                                    };
+                                                    Icon::Star.paint(
+                                                        painter,
+                                                        egui::Rect::from_center_size(
+                                                            egui::Pos2::new(
+                                                                rect.left() + 14.0,
+                                                                rect.center().y,
+                                                            ),
+                                                            egui::Vec2::splat(13.0),
+                                                        ),
+                                                        icon_color,
+                                                    );
+                                                    let name = format!("/{}", skill.id);
+                                                    let name_galley = painter.layout_no_wrap(
+                                                        name.clone(),
+                                                        theme.font_id(TextRole::MonoSmall),
+                                                        palette.label_primary,
+                                                    );
+                                                    painter.galley(
+                                                        egui::Pos2::new(
+                                                            rect.left() + 28.0,
+                                                            rect.center().y
+                                                                - name_galley.size().y / 2.0,
+                                                        ),
+                                                        name_galley.clone(),
+                                                        palette.label_primary,
+                                                    );
+                                                    let desc_x = rect.left()
+                                                        + 28.0
+                                                        + name_galley.size().x
+                                                        + 10.0;
+                                                    let desc = crate::modules::ellipsized(
+                                                        ui,
+                                                        skill.description.as_str(),
+                                                        theme.font_id(TextRole::Caption),
+                                                        palette.label_tertiary,
+                                                        (rect.right() - 10.0 - desc_x).max(0.0),
+                                                    );
+                                                    painter.galley(
+                                                        egui::Pos2::new(
+                                                            desc_x,
+                                                            rect.center().y - desc.size().y / 2.0,
+                                                        ),
+                                                        desc,
+                                                        palette.label_tertiary,
+                                                    );
+                                                    response.widget_info(|| {
+                                                        egui::WidgetInfo::labeled(
+                                                            egui::Role::Button,
+                                                            true,
+                                                            name.clone(),
+                                                        )
+                                                    });
+                                                    if response.clicked() {
+                                                        pick = Some(skill.id.clone());
+                                                    }
+                                                }
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    RichText::new("↑↓ 选择 · Enter 插入")
+                                                        .font(
+                                                            danmo_ui::theme(ui.ctx())
+                                                                .font_id(TextRole::Caption),
+                                                        )
+                                                        .color(palette.label_quaternary),
+                                                );
+                                });
+                                    })
+                                    .response;
+                                    if let Some(pos) = click_pos {
+                                        if !response.rect.contains(pos) {
+                                            self.slash_dismissed = Some(query);
+                                        }
+                                    }
+                                    if let Some(id) = pick {
+                                        self.draft = format!("/{id} ");
+                                    }
+                                }
+                            }
+
+                            self.refocus_composer = false;
                             submitted = result.submitted;
                             queued = result.queued;
-                            if slash_request && !self.draft.starts_with('/') {
-                                self.draft = format!("/{}", self.draft);
+                            if result.stop_requested {
+                                stop_turn = running_turn;
+                            }
+                            if let Some(id) = remove_skill {
+                                toggle_skill_token(&mut self.draft, &id);
+                            }
+                            if let Some(id) = remove_expert {
+                                self.summon_experts.remove(&id);
                             }
                         });
                         ui.add_space(18.0);
                     });
+                    ui.set_opacity(1.0);
                     ui.add_space(10.0);
                 });
+            if let Some(action) = pending_action {
+                self.mutate_pending(action);
+            }
+            self.composer_height = composer_area.response.rect.height();
+            if let Some(turn) = stop_turn {
+                self.cancel_running_turn(turn);
+            }
         }
         if let Some(turn) = drill_request {
             if self.drill_stack.last() != Some(&turn) {
@@ -3793,7 +5405,7 @@ impl NativeApp {
         let mut actions = Vec::new();
         let mut cancel_compose = false;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(palette.bg_page))
+            .frame(WorkspacePane::new().margin(4, 8).frame(&theme))
             .show(root, |ui| {
                 if self.module == Module::Settings {
                     self.settings_view(ui, &theme);
@@ -3805,9 +5417,11 @@ impl NativeApp {
                 }
                 ui.add_space(14.0);
                 ui.horizontal_top(|ui| {
-                    ui.add_space(22.0);
+                    let content_width = (ui.available_width() - 48.0).clamp(180.0, 696.0);
+                    let gutter = ((ui.available_width() - content_width) / 2.0).max(0.0);
+                    ui.add_space(gutter);
                     ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 22.0).min(860.0));
+                        ui.set_max_width(content_width);
                         if self.compose_open {
                             if self.compose_header(ui, &theme) {
                                 cancel_compose = true;
@@ -3821,24 +5435,53 @@ impl NativeApp {
                         }
                     });
                 });
-                ScrollArea::vertical()
+                let timeline_id = if self.compose_open {
+                    "native-timeline-draft".to_owned()
+                } else {
+                    format!(
+                        "native-timeline-{}",
+                        self.selected.as_deref().unwrap_or("none")
+                    )
+                };
+                let mut timeline_scroll = ScrollArea::vertical()
+                    .id_salt(timeline_id)
                     .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.add_space(8.0);
-                        ui.horizontal_top(|ui| {
-                            ui.add_space(22.0);
-                            ui.vertical(|ui| {
-                                ui.set_max_width((ui.available_width() - 22.0).min(860.0));
-                                if self.compose_open {
-                                    self.compose_welcome(ui, &theme);
-                                } else {
-                                    self.timeline(ui, &theme, &mut actions);
-                                }
-                                ui.add_space(32.0);
-                            });
+                    // Web assigns scrollTop directly. Smoothly chasing every new
+                    // event leaves the transcript in perpetual motion.
+                    .animated(false)
+                    .stick_to_bottom(self.timeline_follow && !self.had_pending);
+                if self.timeline_scroll_to_bottom {
+                    timeline_scroll = timeline_scroll.vertical_scroll_offset(10_000_000.0);
+                }
+                let timeline_output = timeline_scroll.show(ui, |ui| {
+                    ui.add_space(8.0);
+                    ui.horizontal_top(|ui| {
+                        let content_width = (ui.available_width() - 48.0).clamp(180.0, 696.0);
+                        let gutter = ((ui.available_width() - content_width) / 2.0).max(0.0);
+                        ui.add_space(gutter);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(content_width);
+                            if self.compose_open {
+                                self.compose_welcome(ui, &theme);
+                            } else {
+                                self.timeline(ui, &theme, &mut actions);
+                            }
+                            ui.add_space(self.composer_height + 24.0);
                         });
                     });
+                });
+                let max_offset =
+                    (timeline_output.content_size.y - timeline_output.inner_rect.height()).max(0.0);
+                let bottom_distance =
+                    (max_offset - timeline_output.state.clamped_offset().y).max(0.0);
+                // Match Web's 120px smart-follow threshold. Once the reader has
+                // moved farther up, incoming events never yank the viewport.
+                self.timeline_follow = bottom_distance <= 120.0;
+                if self.timeline_scroll_to_bottom
+                    && (self.compose_open || (!self.loading_session && !self.events.is_empty()))
+                {
+                    self.timeline_scroll_to_bottom = false;
+                }
             });
         if cancel_compose {
             self.cancel_compose();
@@ -3862,7 +5505,7 @@ impl NativeApp {
                 .show(&ctx, &mut open, |ui| {
                     ui.label(
                         RichText::new(path.as_str())
-                            .size(12.0)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(theme.palette.label_secondary),
                     );
                     ui.add_space(6.0);
@@ -3891,7 +5534,7 @@ impl NativeApp {
                                 });
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(truncate(hunk.as_str(), 400))
+                                        RichText::new(crate::modules::truncate(hunk.as_str(), 400))
                                             .font(theme.font_id(TextRole::MonoSmall))
                                             .color(theme.palette.label_secondary),
                                     )
@@ -3928,14 +5571,27 @@ impl NativeApp {
                 self.ai_apply_selected(path, indexes, false);
             }
         }
+        if self.sidebar_keep_focus {
+            // A keyboard walk owns the search box until Enter moves on.
+            if let Some(id) = self.sidebar_search_id {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
+            self.sidebar_keep_focus = false;
+        }
         self.show_sidebar_dialogs(&ctx);
+        // Menus register as open while they are drawn, so the next frame's
+        // Escape check reads what this frame showed.
+        self.popup_open_last_frame = ctx.any_popup_open();
         self.toasts.show(&ctx);
         let prefs = crate::prefs::Prefs {
             rail_collapsed: self.rail_collapsed,
             right_tab: self.right_tab,
-            drawer_open: self.inspector_open,
+            right_tabs: self.right_tabs.clone(),
+            panel_open: self.inspector_open,
             session_view: self.session_view,
             fold_tools: self.traj_fold_tools,
+            theme_id: self.theme_id.to_owned(),
+            theme_dark: self.theme_dark,
         };
         if prefs != self.prefs_saved {
             crate::prefs::save(&prefs);
@@ -3949,7 +5605,7 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(t!("新会话"))
-                    .size(22.0)
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Display))
                     .strong()
                     .color(theme.palette.label_primary),
             );
@@ -3967,36 +5623,6 @@ impl NativeApp {
             });
         });
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            let mut ordered: Vec<&AgentDto> = self.agents.iter().collect();
-            ordered.sort_by_key(|agent| agent.mode == "subagent");
-            let agents: Vec<(String, &str)> = ordered
-                .into_iter()
-                .map(|agent| {
-                    let label = if agent.name.is_empty() {
-                        agent.id.as_str()
-                    } else {
-                        agent.name.as_str()
-                    };
-                    (agent.id.clone(), label)
-                })
-                .collect();
-            if !agents.is_empty() {
-                Select::new("native-compose-agent", &mut self.compose_agent, &agents)
-                    .width(180.0)
-                    .show(ui);
-            }
-            let models: Vec<(String, &str)> = self
-                .models
-                .iter()
-                .map(|model| (model.id.clone(), model.id.as_str()))
-                .collect();
-            if !models.is_empty() {
-                Select::new("native-compose-model", &mut self.compose_model, &models)
-                    .width(240.0)
-                    .show(ui);
-            }
-        });
         ui.add_space(12.0);
         cancel
     }
@@ -4006,7 +5632,7 @@ impl NativeApp {
         ui.vertical_centered(|ui| {
             ui.label(
                 RichText::new("开始新会话")
-                    .size(20.0)
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Display))
                     .strong()
                     .color(theme.palette.label_primary),
             );
@@ -4020,7 +5646,7 @@ impl NativeApp {
             };
             ui.label(
                 RichText::new(description)
-                    .size(13.0)
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
                     .color(theme.palette.label_secondary),
             );
             ui.add_space(20.0);
@@ -4049,7 +5675,7 @@ impl NativeApp {
             ui.add_space(12.0);
             ui.label(
                 RichText::new("准备就绪 — 在下方 Composer 输入并发送。")
-                    .size(12.0)
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                     .color(theme.palette.label_tertiary),
             );
         });
@@ -4183,11 +5809,15 @@ impl NativeApp {
     }
 
     fn download_turn_log(&mut self) {
-        let Some(session) = self.selected.clone() else {
-            return;
-        };
         let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
             self.toasts.danger(&self.ctx, "没有可下载的回合");
+            return;
+        };
+        self.download_turn_log_for(turn);
+    }
+
+    fn download_turn_log_for(&mut self, turn: String) {
+        let Some(session) = self.selected.clone() else {
             return;
         };
         if !self.network {
@@ -4263,13 +5893,7 @@ impl NativeApp {
         });
     }
 
-    fn toggle_right_drawer(&mut self, tab: usize) {
-        if self.inspector_open && self.right_tab == tab {
-            self.inspector_open = false;
-            return;
-        }
-        self.right_tab = tab;
-        self.inspector_open = true;
+    fn load_right_tab(&mut self, tab: usize) {
         if tab == TAB_CHANGES && self.changes.is_none() && !self.changes_loading {
             self.load_changes();
         }
@@ -4278,6 +5902,45 @@ impl NativeApp {
         }
         if tab == TAB_TABLES {
             self.load_tables();
+        }
+    }
+
+    /// Open (or focus) a right-column panel tab.
+    fn open_right_tab(&mut self, tab: usize) {
+        if !self.right_tabs.contains(&tab) {
+            self.right_tabs.push(tab);
+        }
+        self.right_tab = tab;
+        self.inspector_open = true;
+        self.load_right_tab(tab);
+    }
+
+    /// Close one panel tab and focus its nearest neighbour.
+    fn close_right_tab(&mut self, tab: usize) {
+        let Some(index) = self.right_tabs.iter().position(|value| *value == tab) else {
+            return;
+        };
+        self.right_tabs.remove(index);
+        if self.right_tab == tab {
+            let next = index.min(self.right_tabs.len().saturating_sub(1));
+            self.right_tab = self.right_tabs.get(next).copied().unwrap_or(TAB_PLAN);
+        }
+    }
+
+    fn right_tab_count(&mut self, tab: usize) -> usize {
+        match tab {
+            TAB_PLAN => self
+                .plan_doc_resolved()
+                .map(|doc| doc.todos.len())
+                .unwrap_or(0),
+            TAB_MEMORY => self.memories.value().map(|items| items.len()).unwrap_or(0),
+            TAB_TABLES => self.tables.value().map(|items| items.len()).unwrap_or(0),
+            TAB_CHANGES => self
+                .changes
+                .as_ref()
+                .map(|changes| changes.changes.len())
+                .unwrap_or(0),
+            _ => 0,
         }
     }
 
@@ -4333,7 +5996,7 @@ impl NativeApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(label)
-                        .size(11.0)
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(ui.danmo_theme().palette.label_tertiary),
                 );
                 Badge::new(items.len().to_string()).bordered(false).show(ui);
@@ -4345,6 +6008,7 @@ impl NativeApp {
                 let (tone, state_label) = session_state(session, &self.activity);
                 let mut row = ListRow::new(Self::session_title(session))
                     .dot(tone)
+                    .live(tone == Tone::Accent)
                     .trailing(time.as_str())
                     .selected(selected);
                 if !state_label.is_empty() {
@@ -4361,7 +6025,7 @@ impl NativeApp {
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(t!("暂无匹配会话"))
-                        .size(12.0)
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(ui.danmo_theme().palette.label_tertiary),
                 );
             });
@@ -4376,51 +6040,6 @@ impl NativeApp {
         let Some(session) = self.current().cloned() else {
             return;
         };
-        ui.label(
-            RichText::new(Self::session_title(&session))
-                .size(22.0)
-                .strong()
-                .color(theme.palette.label_primary),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            Badge::new(status_label(&session.status))
-                .tone(status_tone(&session.status))
-                .show(ui);
-            if let Some(model) = &session.model_id {
-                Badge::new(model.as_str()).show(ui);
-            }
-            if let Some(agent) = &session.agent_id {
-                Badge::new(agent.as_str()).show(ui);
-            }
-            ui.label(
-                RichText::new(session.id.as_str())
-                    .size(11.0)
-                    .color(theme.palette.label_quaternary),
-            );
-            if IconButton::new(Icon::Copy, t!("复制会话 ID"))
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                self.ctx.copy_text(session.id.clone());
-                self.toasts.success(&self.ctx, "已复制会话 ID");
-            }
-            if IconButton::new(Icon::FileText, t!("下载回合日志"))
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                self.download_turn_log();
-            }
-            if IconButton::new(Icon::Check, t!("创建快照"))
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                self.create_snapshots();
-            }
-        });
         let running_turn = self
             .activity
             .get(&session.id)
@@ -4445,10 +6064,37 @@ impl NativeApp {
             .map(|turn| turn.id.clone());
         let mut cancel = None;
         let mut resume = None;
-        if running_turn.is_some() || resumable.is_some() {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if let Some(turn) = running_turn {
+        // One compact header row like the Web original: title + status on the
+        // left, the turn action and session actions on the right. Model / agent
+        // / raw ID live in the inspector and composer tray, not here.
+        ui.horizontal(|ui| {
+            let full_title = Self::session_title(&session);
+            let title_max = (ui.available_width() - 300.0).max(120.0);
+            let shown_title =
+                clamp_text_width(ui, full_title, &theme.font_id(TextRole::Title), title_max);
+            ui.add(egui::Label::new(
+                RichText::new(shown_title)
+                    .font(theme.font_id(TextRole::Title))
+                    .strong()
+                    .color(theme.palette.label_primary),
+            ))
+            .on_hover_text(full_title);
+            let header_status = if running_turn.is_some() {
+                "running"
+            } else {
+                self.turns
+                    .last()
+                    .map(|turn| turn.status.as_str())
+                    .unwrap_or(session.status.as_str())
+            };
+            Badge::new(status_label(header_status))
+                .tone(status_tone(header_status))
+                .show(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.turn_busy {
+                    Spinner::new().show(ui);
+                }
+                if let Some(turn) = running_turn.clone() {
                     if Button::danger(t!("取消运行"))
                         .icon(Icon::Stop)
                         .size(ControlSize::Small)
@@ -4458,8 +6104,8 @@ impl NativeApp {
                     {
                         cancel = Some(turn);
                     }
-                } else if let Some(turn) = resumable {
-                    if Button::new(t!("继续运行"))
+                } else if let Some(turn) = resumable.clone() {
+                    if Button::primary(t!("继续运行"))
                         .icon(Icon::Play)
                         .size(ControlSize::Small)
                         .enabled(!self.turn_busy)
@@ -4469,63 +6115,37 @@ impl NativeApp {
                         resume = Some(turn);
                     }
                 }
-                if self.turn_busy {
-                    Spinner::new().show(ui);
+                if running_turn.is_some() || resumable.is_some() {
+                    let (rule, _) =
+                        ui.allocate_exact_size(egui::Vec2::new(9.0, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        egui::Rect::from_center_size(rule.center(), egui::Vec2::new(1.0, 14.0)),
+                        egui::CornerRadius::ZERO,
+                        theme.palette.border_hairline,
+                    );
                 }
-            });
-        }
-        ui.add_space(8.0);
-        let todo_count = plan::from_events(&self.events)
-            .map(|doc| doc.todos.len())
-            .unwrap_or(0);
-        let change_count = self
-            .changes
-            .as_ref()
-            .map(|changes| changes.changes.len())
-            .unwrap_or(0);
-        let memory_count = self.memories.value().map(|items| items.len()).unwrap_or(0);
-        let table_count = self.tables.value().map(|items| items.len()).unwrap_or(0);
-        let toolbar: [(usize, Icon, &str, usize); 8] = [
-            (TAB_PLAN, Icon::Sparkles, "计划", todo_count),
-            (TAB_FILES, Icon::FileText, "文件", 0),
-            (TAB_MEMORY, Icon::List, "记忆", memory_count),
-            (TAB_TABLES, Icon::Grid, "表格", table_count),
-            (TAB_CHANGES, Icon::GitBranch, "变更", change_count),
-            (TAB_TERMINAL, Icon::Terminal, "终端", 0),
-            (TAB_TRAJECTORY, Icon::Code, "轨迹", 0),
-            (TAB_INSPECTOR, Icon::Sliders, "检查器", 0),
-        ];
-        let mut toggle_tab = None;
-        egui::Frame::new()
-            .fill(theme.palette.surface_inset)
-            .corner_radius(egui::CornerRadius::same(theme.radius.pill))
-            .inner_margin(Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (index, icon, label, count) in toolbar {
-                        let active = self.inspector_open && self.right_tab == index;
-                        let text = if count > 0 {
-                            format!("{label} {count}")
-                        } else {
-                            label.to_owned()
-                        };
-                        if Button::new(text.as_str())
-                            .icon(icon)
-                            .size(ControlSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .selected(active)
-                            .show(ui)
+                MenuButton::new(t!("会话操作"))
+                    .icon_only(true)
+                    .show(ui, |ui| {
+                        if menu_item(ui, t!("复制会话 ID"), Some(Icon::Copy), None, true).clicked()
+                        {
+                            self.ctx.copy_text(session.id.clone());
+                            self.toasts.success(&self.ctx, "已复制会话 ID");
+                        }
+                        if menu_item(ui, t!("下载回合日志"), Some(Icon::Download), None, true)
                             .clicked()
                         {
-                            toggle_tab = Some(index);
+                            self.download_turn_log();
                         }
-                    }
-                });
+                        menu_separator(ui);
+                        if menu_item(ui, t!("创建快照"), Some(Icon::Check), None, true).clicked()
+                        {
+                            self.create_snapshots();
+                        }
+                    });
             });
-        ui.add_space(14.0);
-        if let Some(index) = toggle_tab {
-            self.toggle_right_drawer(index);
-        }
+        });
+        ui.add_space(16.0);
         if let Some(turn) = cancel {
             self.cancel_running_turn(turn);
         }
@@ -4533,10 +6153,84 @@ impl NativeApp {
             self.resume_turn(turn);
         }
     }
+    /// Rebuild expensive event grouping only when the stream changes. In
+    /// particular, do not deep-clone large tool output payloads on hover frames.
+    fn ensure_timeline_cache(&mut self) {
+        if self.timeline_cache.session == self.selected
+            && self.timeline_cache.seq == self.last_seq
+            && self.timeline_cache.event_len == self.events.len()
+        {
+            return;
+        }
+        let mut cache = TimelineCache {
+            session: self.selected.clone(),
+            seq: self.last_seq,
+            event_len: self.events.len(),
+            ..Default::default()
+        };
+        for event in &self.events {
+            if event.kind.starts_with("tool.") {
+                cache.latest_tool.insert(tool_key(event), event.seq);
+            }
+            if event.kind == "delegate.started" {
+                let call = payload_str(event, "callId");
+                let child = payload_str(event, "childTurnId");
+                if !call.is_empty() && !child.is_empty() {
+                    cache.child_links.insert(call, child);
+                }
+            }
+        }
+
+        // Web matches delegate cards to child turns by callId, else FIFO.
+        let fifo: Vec<String> = self
+            .events
+            .iter()
+            .filter(|event| event.kind == "delegate.started")
+            .map(|event| payload_str(event, "childTurnId"))
+            .filter(|child| !child.is_empty())
+            .collect();
+        let mut fifo_index = 0usize;
+        for event in &self.events {
+            if !event.kind.starts_with("tool.") || tool_name(event) != "delegate_agent" {
+                continue;
+            }
+            let call = payload_str(event, "callId");
+            if cache.child_links.contains_key(&call) {
+                continue;
+            }
+            if let Some(child) = fifo.get(fifo_index) {
+                cache
+                    .child_links
+                    .insert(format!("seq:{}", event.seq), child.clone());
+                fifo_index += 1;
+            }
+        }
+
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        for event in &self.events {
+            if is_noise(&event.kind) {
+                continue;
+            }
+            let key = event
+                .turn_id
+                .clone()
+                .filter(|turn| !turn.is_empty())
+                .unwrap_or_else(|| "turn".to_owned());
+            let index = *positions.entry(key.clone()).or_insert_with(|| {
+                cache.groups.push((key, Vec::new()));
+                cache.groups.len() - 1
+            });
+            cache.groups[index].1.push((*event).clone());
+        }
+        self.timeline_cache = cache;
+    }
 
     fn timeline(&mut self, ui: &mut egui::Ui, theme: &Theme, actions: &mut Vec<UiAction>) {
         self.load_session_extras();
-        if self.loading_session && self.events.is_empty() {
+        // Do not animate the SSE history replay as if it were live output.
+        // The turns snapshot also supplies nested/root metadata, so rendering
+        // before it arrives races and briefly exposes incorrect groups.
+        if self.loading_session {
             for _ in 0..4 {
                 Skeleton::new(ui.available_width() * 0.7, 14.0).show(ui);
                 ui.add_space(8.0);
@@ -4547,7 +6241,7 @@ impl NativeApp {
             if !self.turns.is_empty() {
                 ui.label(
                     RichText::new("该会话没有缓冲事件，以下为 Turn 记录：")
-                        .size(12.0)
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(theme.palette.label_tertiary),
                 );
                 ui.add_space(8.0);
@@ -4575,27 +6269,24 @@ impl NativeApp {
             return;
         }
 
-        let mut latest_tool: HashMap<String, i64> = HashMap::new();
-        for event in &self.events {
-            if event.kind.starts_with("tool.") {
-                latest_tool.insert(tool_key(event), event.seq);
-            }
-        }
-
-        let mut child_links: HashMap<String, String> = HashMap::new();
+        self.ensure_timeline_cache();
+        let latest_tool = self.timeline_cache.latest_tool.clone();
+        let child_links = self.timeline_cache.child_links.clone();
+        // Take the cached groups while rendering because event rows can mutate
+        // product UI state. The complete, unfiltered cache is restored below.
+        let groups = std::mem::take(&mut self.timeline_cache.groups);
+        let nested: HashSet<String> = self
+            .turns
+            .iter()
+            .filter(|turn| turn.nested)
+            .map(|turn| turn.id.clone())
+            .collect();
         let mut attention: HashSet<String> = HashSet::new();
         for event in &self.events {
             match event.kind.as_str() {
-                "delegate.started" => {
-                    let call = payload_str(event, "callId");
-                    let child = payload_str(event, "childTurnId");
-                    if !call.is_empty() && !child.is_empty() {
-                        child_links.insert(call, child);
-                    }
-                }
                 "permission.ask" => {
                     let id = payload_str(event, "approvalId");
-                    if !id.is_empty() && !self.decided_approvals.contains(&id) {
+                    if !id.is_empty() && !self.approval_closed(event) {
                         if let Some(turn) = &event.turn_id {
                             attention.insert(turn.clone());
                         }
@@ -4606,7 +6297,7 @@ impl NativeApp {
                     if id.is_empty() {
                         id = payload_str(event, "callId");
                     }
-                    if !id.is_empty() && !self.answered_asks.contains(&id) {
+                    if !id.is_empty() && !self.ask_closed(event) {
                         if let Some(turn) = &event.turn_id {
                             attention.insert(turn.clone());
                         }
@@ -4616,70 +6307,109 @@ impl NativeApp {
             }
         }
 
-        let mut groups: Vec<(String, Vec<EventDto>)> = Vec::new();
-        let mut positions: HashMap<String, usize> = HashMap::new();
-        for event in &self.events {
-            if is_noise(&event.kind) {
-                continue;
-            }
-            let key = event
-                .turn_id
-                .clone()
-                .filter(|turn| !turn.is_empty())
-                .unwrap_or_else(|| "turn".to_owned());
-            let index = *positions.entry(key.clone()).or_insert_with(|| {
-                groups.push((key, Vec::new()));
-                groups.len() - 1
-            });
-            groups[index].1.push((*event).clone());
-        }
-
-        if let Some(drill) = self.drill_stack.last().cloned() {
-            ui.horizontal(|ui| {
-                Badge::new(format!("专家回合 · 第 {} 层", self.drill_stack.len()))
-                    .tone(Tone::Accent)
-                    .show(ui);
-                ui.label(
-                    RichText::new(drill.as_str())
-                        .size(11.0)
-                        .color(theme.palette.label_quaternary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Button::new(t!("返回全部回合"))
-                        .icon(Icon::ChevronLeft)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.drill_stack.clear();
-                    }
-                    if self.drill_stack.len() > 1
-                        && Button::new(t!("上一层"))
+        if !self.drill_stack.is_empty() {
+            let drill_id = self.drill_stack.last().cloned().unwrap_or_default();
+            let drill_turn = self.turns.iter().find(|turn| turn.id == drill_id).cloned();
+            let agent = drill_turn
+                .as_ref()
+                .map(|turn| turn.agent_id.clone())
+                .unwrap_or_default();
+            let status = drill_turn
+                .as_ref()
+                .map(|turn| turn.status.clone())
+                .unwrap_or_default();
+            let goal = drill_turn
+                .as_ref()
+                .map(|turn| turn.goal.clone())
+                .filter(|goal| !goal.is_empty())
+                .unwrap_or_else(|| drill_id.clone());
+            egui::Frame::new()
+                .fill(theme.palette.surface_inset)
+                .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if Button::new(t!("返回全部回合"))
+                            .icon(Icon::ChevronLeft)
+                            .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
-                    {
-                        actions.push(UiAction::Undrill);
-                    }
+                        {
+                            self.drill_stack.clear();
+                        }
+                        ui.label(
+                            RichText::new("/")
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_quaternary),
+                        );
+                        ui.label(
+                            RichText::new(t!("专家回合"))
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        );
+                        if !agent.is_empty() {
+                            Badge::new(agent.as_str())
+                                .tone(Tone::Accent)
+                                .bordered(false)
+                                .show(ui);
+                        }
+                        let goal_max = (ui.available_width() - 90.0).max(80.0);
+                        let shown = clamp_text_width(
+                            ui,
+                            goal.as_str(),
+                            &theme.font_id(TextRole::Body),
+                            goal_max,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(shown)
+                                    .font(theme.font_id(TextRole::Body))
+                                    .color(theme.palette.label_primary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(goal.as_str());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !status.is_empty() {
+                                Badge::new(status_label(status.as_str()))
+                                    .tone(status_tone(status.as_str()))
+                                    .bordered(false)
+                                    .show(ui);
+                            }
+                            if self.drill_stack.len() > 1
+                                && Button::new(t!("上一层"))
+                                    .size(ControlSize::Small)
+                                    .show(ui)
+                                    .clicked()
+                            {
+                                self.drill_stack.pop();
+                            }
+                        });
+                    });
                 });
-            });
             ui.add_space(8.0);
-            groups.retain(|(key, _)| key == &drill);
-            if groups.is_empty() {
+            let drill = self.drill_stack.last().cloned().unwrap_or_default();
+            if !groups.iter().any(|(key, _)| key == &drill) {
                 EmptyState::new(Icon::Sparkles, t!("该专家回合还没有事件"))
                     .description(t!("返回全部回合查看上下文。"))
                     .show(ui);
+                self.timeline_cache.groups = groups;
                 return;
             }
         }
 
-        for (index, (key, events)) in groups.iter().enumerate() {
+        let drill_filter = self.drill_stack.last().cloned();
+        for (key, events) in groups.iter().filter(|(key, _)| match &drill_filter {
+            Some(drill) => key == drill,
+            None => !nested.contains(key),
+        }) {
             self.render_turn_group(
                 ui,
                 theme,
                 key,
                 events,
-                index,
                 &latest_tool,
                 &child_links,
                 &attention,
@@ -4687,6 +6417,7 @@ impl NativeApp {
             );
             ui.add_space(16.0);
         }
+        self.timeline_cache.groups = groups;
     }
 
     /// Consecutive same-kind tool calls fold into one card, as the reference
@@ -4814,10 +6545,10 @@ impl NativeApp {
             return;
         }
         if run_kind == "files" {
-            self.render_file_run(ui, theme, run);
+            self.render_file_run(ui, theme, run, actions);
         } else if run.len() > 1 && run_kind == "repeat" {
             let last = run[run.len() - 1];
-            let summary = format!("{} ×{}", tool_summary(last), run.len());
+            let summary = format!("{} ×{}", merged_tool_summary(&self.events, last), run.len());
             self.render_tool_card(
                 ui,
                 theme,
@@ -4837,7 +6568,13 @@ impl NativeApp {
         run_repeat.clear();
     }
 
-    fn render_file_run(&mut self, ui: &mut egui::Ui, theme: &Theme, run: &[&EventDto]) {
+    fn render_file_run(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        run: &[&EventDto],
+        actions: &mut Vec<UiAction>,
+    ) {
         let changes = self.file_changes.value().cloned().unwrap_or_default();
         let mut paths: Vec<(String, String)> = Vec::new();
         for event in run {
@@ -4870,7 +6607,7 @@ impl NativeApp {
                     ui.add_space(18.0);
                     ui.label(
                         RichText::new(title)
-                            .size(12.0)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(theme.palette.label_secondary),
                     );
                 });
@@ -4911,14 +6648,24 @@ impl NativeApp {
                         _ => "修改",
                     };
                     let row_title = format!("{op_label} {path}  +{add} -{del}");
-                    let row_id = format!("native-file-row-{}-{path}", run[0].seq);
+                    let row_id = format!("native-file-row-{}-{path}", tool_key(run[0]));
                     Collapse::new(row_id.as_str(), row_title.as_str())
                         .open(false)
                         .show(ui, |ui| {
+                            if self.current_project().is_some()
+                                && Button::new("在文件面板中打开")
+                                    .icon(Icon::ExternalLink)
+                                    .variant(ButtonVariant::Link)
+                                    .size(ControlSize::Small)
+                                    .show(ui)
+                                    .clicked()
+                            {
+                                actions.push(UiAction::OpenFile { path: path.clone() });
+                            }
                             if joined.trim().is_empty() {
                                 ui.label(
                                     RichText::new("没有可显示的 diff。")
-                                        .size(11.0)
+                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                         .color(theme.palette.label_quaternary),
                                 );
                                 return;
@@ -4935,6 +6682,25 @@ impl NativeApp {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn child_awaiting_label(&self, child: Option<&str>) -> &'static str {
+        let Some(child) = child else {
+            return "";
+        };
+        for event in &self.events {
+            if event.turn_id.as_deref() != Some(child) {
+                continue;
+            }
+            if event.kind == "permission.ask" && !self.approval_closed(event) {
+                return t!("等待审批");
+            }
+            if event.kind == "ask_user.pending" && !self.ask_closed(event) {
+                return t!("等待回答");
+            }
+        }
+        t!("等待处理")
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_tool_card(
         &self,
         ui: &mut egui::Ui,
@@ -4945,83 +6711,187 @@ impl NativeApp {
         attention: &HashSet<String>,
         actions: &mut Vec<UiAction>,
     ) {
-        let name = tool_name(event);
-        let status = tool_status(event);
-        let summary = if summary_override.is_empty() {
-            tool_summary(event)
-        } else {
-            summary_override.to_owned()
-        };
-        let id = format!("native-tool-{}", event.seq);
-        let output = payload_str(event, "output");
-        let detail = if !output.is_empty() {
-            output
-        } else if let Some(input) = event.payload.get("input") {
-            serde_json::to_string_pretty(input).unwrap_or_default()
+        let raw_name = tool_name(event);
+        let delegate_agent_id = if raw_name == "delegate_agent" {
+            let from_input = event
+                .payload
+                .get("input")
+                .and_then(|input| input.get("agent_id").or_else(|| input.get("agentId")))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if !from_input.is_empty() {
+                from_input.to_owned()
+            } else {
+                let from_payload = payload_str(event, "agentId");
+                if !from_payload.is_empty() {
+                    from_payload
+                } else {
+                    payload_str(event, "description")
+                        .split_once(':')
+                        .map(|(agent, _)| agent.trim().to_owned())
+                        .unwrap_or_default()
+                }
+            }
         } else {
             String::new()
         };
-        let preview = detail
-            .lines()
-            .next()
-            .map(|line| truncate(line, 90))
-            .unwrap_or_default();
+        let delegate_display_name = if raw_name == "delegate_agent" {
+            self.agents
+                .iter()
+                .find(|agent| agent.id == delegate_agent_id)
+                .map(|agent| agent.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(delegate_agent_id.clone())
+        } else {
+            String::new()
+        };
+        // Every collapsed tool row uses the same raw-name presentation.
+        // Expert/question identity belongs to the expanded body only.
+        let name = raw_name.clone();
+        let status = tool_status(event);
+        let summary = if !summary_override.is_empty() {
+            summary_override.to_owned()
+        } else {
+            merged_tool_summary(&self.events, event)
+        };
+        let id = tool_view_id(event);
+        let output = payload_str(event, "output");
+        let error = payload_str(event, "error");
         let child = payload_str(event, "callId");
-        let child_turn = child_links.get(&child).cloned();
+        let child_turn = child_links
+            .get(&child)
+            .or_else(|| child_links.get(&format!("seq:{}", event.seq)))
+            .cloned();
         let awaiting = child_turn
             .as_deref()
             .is_some_and(|turn| attention.contains(turn));
         let mut card = ToolCard::new(&id, name.as_str())
             .status(status)
-            .summary(summary.as_str())
-            .preview(preview.as_str());
-        if name == "delegate_agent" {
-            card = card.awaiting(awaiting).awaiting_label("等待处理");
-            if child_turn.is_some() {
-                card = card.link("查看专家工作").default_open(true);
-            }
+            .summary(summary.as_str());
+        if status == ToolStatus::Cancelled {
+            card = card.status_label(t!("已取消"));
+        }
+
+        // A read tool's target can be opened in the Files panel.
+        let file_path = if is_read_tool(&name) && self.current_project().is_some() {
+            tool_path(event)
+        } else {
+            String::new()
+        };
+        if raw_name != "delegate_agent" && !file_path.is_empty() {
+            card = card.link("查看文件");
         }
         let result = card.show(ui, |ui| {
-            if name == "delegate_agent" {
-                let agent = payload_str(event, "agentId");
-                let goal = payload_str(event, "goal");
-                ui.horizontal_wrapped(|ui| {
-                    if !agent.is_empty() {
-                        Badge::new(agent.as_str()).tone(Tone::Accent).show(ui);
-                    }
-                    if !goal.is_empty() {
-                        ui.label(
-                            RichText::new(truncate(goal.as_str(), 80))
-                                .size(11.0)
-                                .color(theme.palette.label_tertiary),
-                        );
-                    }
-                });
-                ui.add_space(4.0);
+            if raw_name == "delegate_agent" {
                 if let Some(turn) = child_turn.clone() {
-                    if Button::new(t!("查看专家工作"))
-                        .icon(Icon::ArrowRight)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        actions.push(UiAction::Drill { turn_id: turn });
-                    }
-                    ui.add_space(4.0);
+                    let child_status = if awaiting {
+                        self.child_awaiting_label(Some(turn.as_str()))
+                    } else {
+                        self.turns
+                            .iter()
+                            .find(|item| item.id == turn)
+                            .map(|item| status_label(item.status.as_str()))
+                            .unwrap_or("")
+                    };
+                    egui::Frame::new()
+                        .fill(theme.palette.accent_surface)
+                        .corner_radius(egui::CornerRadius::same(theme.radius.control))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                Icon::Users.paint(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(
+                                            ui.cursor().left() + 8.0,
+                                            ui.cursor().center().y,
+                                        ),
+                                        egui::Vec2::splat(15.0),
+                                    ),
+                                    theme.palette.accent,
+                                );
+                                ui.add_space(20.0);
+                                let expert = if delegate_display_name.is_empty() {
+                                    t!("专家回合").to_owned()
+                                } else {
+                                    delegate_display_name.clone()
+                                };
+                                let meta = if child_status.is_empty() {
+                                    format!("{expert} · {}", t!("专家回合"))
+                                } else {
+                                    format!("{expert} · {} · {child_status}", t!("专家回合"))
+                                };
+                                ui.label(
+                                    RichText::new(meta)
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.label_secondary),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if Button::new(t!("查看专家工作"))
+                                        .icon(Icon::ArrowRight)
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        actions.push(UiAction::Drill {
+                                            turn_id: turn.clone(),
+                                        });
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(6.0);
                 }
             }
-            if !detail.is_empty() {
-                ui.label(
-                    RichText::new(detail.as_str())
-                        .font(theme.font_id(TextRole::MonoSmall))
-                        .size(11.0)
-                        .color(theme.palette.label_secondary),
+            let input = merged_tool_input(&self.events, event);
+            if raw_name == "ask_user" {
+                let call_id = tool_key(event);
+                let outcome = self
+                    .events
+                    .iter()
+                    .find(|other| {
+                        other.kind == "ask_user.pending"
+                            && (payload_str(other, "askId") == call_id
+                                || payload_str(other, "callId") == call_id)
+                    })
+                    .map(|other| self.ask_outcome(other));
+                render_ask_user_tool(
+                    ui,
+                    theme,
+                    event,
+                    input.as_ref(),
+                    &output,
+                    status,
+                    outcome.as_ref(),
                 );
+            } else {
+                if let Some(input) = input.as_ref() {
+                    render_tool_input(ui, theme, input);
+                }
+                if !output.is_empty() {
+                    tool_section_label(ui, theme, t!("输出"));
+                    if raw_name == "delegate_agent" {
+                        if let Some(summary) = clean_session_result(&output) {
+                            let mut markdown = MarkdownView::new(summary).selectable(true);
+                            markdown.show(ui);
+                        } else {
+                            render_tool_text_block(ui, theme, &output, false);
+                        }
+                    } else {
+                        render_tool_text_block(ui, theme, &output, false);
+                    }
+                }
+                if !error.is_empty() && status != ToolStatus::Cancelled {
+                    tool_section_label(ui, theme, t!("错误"));
+                    render_tool_text_block(ui, theme, &error, true);
+                }
             }
         });
         if result.link_clicked {
             if let Some(turn) = child_turn {
                 actions.push(UiAction::Drill { turn_id: turn });
+            } else if !file_path.is_empty() {
+                actions.push(UiAction::OpenFile { path: file_path });
             }
         }
         ui.add_space(8.0);
@@ -5034,125 +6904,307 @@ impl NativeApp {
         theme: &Theme,
         key: &str,
         events: &[EventDto],
-        turn_index: usize,
         latest_tool: &HashMap<String, i64>,
         child_links: &HashMap<String, String>,
         attention: &HashSet<String>,
         actions: &mut Vec<UiAction>,
     ) {
-        let turn = self.turns.iter().find(|turn| turn.id == key);
-        let tokens: i64 = events
-            .iter()
-            .filter(|event| event.kind == "llm.usage")
-            .map(|event| {
-                event.payload["promptTokens"].as_i64().unwrap_or(0)
-                    + event.payload["completionTokens"].as_i64().unwrap_or(0)
-            })
-            .sum();
-        if let Some(turn) = turn {
-            ui.horizontal_wrapped(|ui| {
-                Badge::new(status_label(&turn.status))
-                    .tone(status_tone(&turn.status))
-                    .show(ui);
-                if !turn.agent_id.is_empty() {
-                    Badge::new(turn.agent_id.as_str()).bordered(false).show(ui);
-                }
-                if !turn.goal.is_empty() {
-                    ui.label(
-                        RichText::new(truncate(turn.goal.as_str(), 60))
-                            .size(12.0)
-                            .color(theme.palette.label_secondary),
-                    );
-                }
-                if tokens > 0 {
-                    Badge::new(format!("{} tokens", crate::modules::format_compact(tokens)))
-                        .bordered(false)
-                        .show(ui);
-                }
-            });
-            ui.add_space(6.0);
-        }
         let process: Vec<&EventDto> = events
             .iter()
             .filter(|event| is_process_kind(&event.kind) && event.kind != "report")
             .collect();
         let mut process_drawn = false;
+        let folded = self.process_fold.contains(key);
+        let last_message_seq = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "agent.message")
+            .map(|event| event.seq);
+        // Count the rows the process renderer will actually draw, not raw
+        // pending/running/completed events. File runs and identical repeats
+        // collapse into one card, matching render_tool_runs.
+        let mut foldable = 0usize;
         for event in events {
+            if event.kind == "permission.ask" && self.approval_closed(event) {
+                foldable += 1;
+            }
+            if event.kind == "agent.message" && Some(event.seq) != last_message_seq {
+                foldable += 1;
+            }
+        }
+        let mut last_kind = "";
+        let mut last_repeat = String::new();
+        for event in &process {
+            if !event.kind.starts_with("tool.") {
+                foldable += 1;
+                last_kind = "";
+                continue;
+            }
+            if plan::is_plan_tool(event) {
+                continue;
+            }
+            if latest_tool.get(&tool_key(event)) != Some(&event.seq) {
+                continue;
+            }
+            let name = tool_name(event);
+            if is_file_tool(&name) {
+                if last_kind != "files" {
+                    foldable += 1;
+                    last_kind = "files";
+                }
+                continue;
+            }
+            let repeat_key = format!(
+                "{}|{}",
+                name,
+                event
+                    .payload
+                    .get("input")
+                    .map(|value| value.to_string())
+                    .unwrap_or_default()
+            );
+            if (last_kind == "single" || last_kind == "repeat") && last_repeat == repeat_key {
+                last_kind = "repeat";
+            } else {
+                foldable += 1;
+                last_kind = "single";
+                last_repeat = repeat_key;
+            }
+        }
+        for event in events {
+            if event.kind == "user.message" {
+                self.render_event(ui, theme, event, child_links, attention, actions);
+            }
+        }
+        if foldable > 0 {
+            let label = if folded {
+                format!("展开 {} 条事件", foldable)
+            } else {
+                format!("折叠 {} 条事件", foldable)
+            };
+            if Button::new(label.as_str())
+                .icon(if folded {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                })
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                if folded {
+                    self.process_fold.remove(key);
+                } else {
+                    self.process_fold.insert(key.to_owned());
+                }
+                // Release focus so the scroller does not keep jumping
+                // back to the fold control (reference blurs on toggle).
+                ui.memory_mut(|memory| memory.surrender_focus(ui.scope_id()));
+            }
+            ui.add_space(4.0);
+        }
+        for event in events {
+            if event.kind == "user.message" {
+                continue;
+            }
+            if folded
+                && ((is_process_kind(&event.kind) && event.kind != "report")
+                    || matches!(event.kind.as_str(), "permission.ask" | "ask_user.pending")
+                    || (event.kind == "agent.message" && Some(event.seq) != last_message_seq))
+            {
+                continue;
+            }
             if is_process_kind(&event.kind) && event.kind != "report" {
                 if process_drawn {
                     continue;
                 }
                 process_drawn = true;
-                let tool_ids: HashSet<String> = process
-                    .iter()
-                    .filter(|event| event.kind.starts_with("tool.") && !plan::is_plan_tool(event))
-                    .map(|event| tool_key(event))
-                    .collect();
-                let has_pending_action = events.iter().any(|event| {
-                    if event.kind == "permission.ask" {
-                        let id = payload_str(event, "approvalId");
-                        !id.is_empty() && !self.decided_approvals.contains(&id)
-                    } else if event.kind == "ask_user.pending" {
-                        let mut id = payload_str(event, "askId");
-                        if id.is_empty() {
-                            id = payload_str(event, "callId");
-                        }
-                        !id.is_empty() && !self.answered_asks.contains(&id)
-                    } else {
-                        false
-                    }
-                });
-                let running = process.iter().any(|event| {
-                    event.kind == "tool.running"
-                        && latest_tool.get(&tool_key(event)) == Some(&event.seq)
-                });
-                let open = has_pending_action || running;
-                let id = format!("native-turn-process-{key}");
-                let turn_tokens: i64 = events
-                    .iter()
-                    .filter(|event| event.kind == "llm.usage")
-                    .map(|event| {
-                        event.payload["promptTokens"].as_i64().unwrap_or(0)
-                            + event.payload["completionTokens"].as_i64().unwrap_or(0)
-                    })
-                    .sum();
-                let title = format!(
-                    "TURN {}  ·  {} tools  ·  {}",
-                    turn_index + 1,
-                    tool_ids.len(),
-                    crate::modules::format_compact(turn_tokens)
+                self.render_tool_runs(
+                    ui,
+                    theme,
+                    &process,
+                    latest_tool,
+                    child_links,
+                    attention,
+                    actions,
                 );
-                Collapse::new(id.as_str(), title.as_str())
-                    .open(open)
-                    .show(ui, |ui| {
-                        self.render_tool_runs(
-                            ui,
-                            theme,
-                            &process,
-                            latest_tool,
-                            child_links,
-                            attention,
-                            actions,
-                        );
-                    });
                 ui.add_space(10.0);
             } else {
                 self.render_event(ui, theme, event, child_links, attention, actions);
             }
         }
+        self.render_turn_footer(ui, theme, key, events, &process, latest_tool, actions);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_footer(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        turn_id: &str,
+        events: &[EventDto],
+        process: &[&EventDto],
+        latest_tool: &HashMap<String, i64>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let turn = self.turns.iter().find(|turn| turn.id == turn_id).cloned();
+        let status = turn.as_ref().map(|turn| turn.status.as_str()).unwrap_or("");
+        if !matches!(
+            status,
+            "completed" | "done" | "failed" | "error" | "cancelled" | "canceled"
+        ) {
+            return;
+        }
+        let report = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "agent.message")
+            .map(|event| {
+                strip_session_result(&unescape_newlines(
+                    &payload_text(&event.payload).unwrap_or_default(),
+                ))
+            })
+            .filter(|text| !text.trim().is_empty());
+        let usage = usage_for_turn(self.session_usage.value(), &self.events, turn_id);
+        let elapsed = duration_for_turn(&self.events, turn_id);
+        let tool_ids: HashSet<String> = process
+            .iter()
+            .filter(|event| event.kind.starts_with("tool.") && !plan::is_plan_tool(event))
+            .map(|event| tool_key(event))
+            .collect();
+        let failed = process
+            .iter()
+            .filter(|event| {
+                event.kind.starts_with("tool.")
+                    && latest_tool.get(&tool_key(event)) == Some(&event.seq)
+                    && tool_status(event) == ToolStatus::Error
+            })
+            .count();
+
+        let mut stats = Vec::new();
+        if !tool_ids.is_empty() {
+            stats.push(format!("{} {}", tool_ids.len(), t!("工具")));
+        }
+        if failed > 0 {
+            stats.push(format!("{} {}", failed, t!("失败")));
+        }
+        if let Some(seconds) = elapsed {
+            stats.push(format!("{} {}", t!("耗时"), duration(seconds)));
+        }
+        if usage.total_tokens > 0 {
+            stats.push(format!(
+                "{} {} tokens",
+                t!("累计"),
+                crate::modules::format_compact(usage.total_tokens)
+            ));
+        }
+        let mut detail = Vec::new();
+        if usage.prompt_tokens > 0 || usage.completion_tokens > 0 {
+            detail.push(format!(
+                "{} {} · {} {}",
+                t!("输入"),
+                crate::modules::format_compact(usage.prompt_tokens),
+                t!("输出"),
+                crate::modules::format_compact(usage.completion_tokens)
+            ));
+        }
+        if usage.cache_read_tokens > 0 {
+            detail.push(format!(
+                "{} {}",
+                t!("缓存读取"),
+                crate::modules::format_compact(usage.cache_read_tokens)
+            ));
+        }
+        if usage.call_count > 0 {
+            detail.push(format!("LLM {} {}", usage.call_count, t!("调用")));
+        }
+        if usage.max_prompt_tokens > 0 {
+            detail.push(format!(
+                "{} {}",
+                t!("峰值输入"),
+                crate::modules::format_compact(usage.max_prompt_tokens)
+            ));
+        }
+        if !usage.model.is_empty() {
+            detail.push(format!("{} {}", t!("模型"), usage.model));
+        }
+
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(report) = report {
+                if Button::new(t!("复制报告"))
+                    .icon(Icon::Copy)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.ctx.copy_text(report);
+                    self.toasts.success(&self.ctx, t!("已复制报告"));
+                }
+            }
+            if Button::new(t!("日志"))
+                .icon(Icon::Download)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(UiAction::DownloadTurn {
+                    turn_id: turn_id.to_owned(),
+                });
+            }
+            if Button::new(t!("轨迹"))
+                .icon(Icon::List)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(UiAction::Trajectory {
+                    turn_id: turn_id.to_owned(),
+                });
+            }
+            let resumable = self.turns.last().is_some_and(|latest| latest.id == turn_id)
+                && matches!(status, "failed" | "error" | "cancelled" | "canceled");
+            if resumable
+                && Button::primary(t!("继续运行"))
+                    .icon(Icon::Play)
+                    .size(ControlSize::Small)
+                    .enabled(!self.turn_busy)
+                    .show(ui)
+                    .clicked()
+            {
+                self.resume_turn(turn_id.to_owned());
+            }
+            if !stats.is_empty() {
+                ui.add_space(8.0);
+                let response = ui.label(
+                    RichText::new(stats.join(" · "))
+                        .font(theme.font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+                if !detail.is_empty() {
+                    response.on_hover_text(detail.join("\n"));
+                }
+            }
+        });
+        ui.add_space(12.0);
+    }
     fn render_event(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         theme: &Theme,
         event: &EventDto,
         _child_links: &HashMap<String, String>,
         _attention: &HashSet<String>,
-        actions: &mut Vec<UiAction>,
+        _actions: &mut Vec<UiAction>,
     ) {
         let kind = event.kind.as_str();
-        let text = payload_text(&event.payload).unwrap_or_default();
+        let text = strip_session_result(&unescape_newlines(
+            &payload_text(&event.payload).unwrap_or_default(),
+        ));
         match kind {
             "user.message" => {
                 let content = if text.is_empty() {
@@ -5170,63 +7222,127 @@ impl NativeApp {
                 if text.trim().is_empty() {
                     return;
                 }
-                MessageBubble::new(MessageRole::Agent)
-                    .author("Danmo")
-                    .time(short_time(event.created_at.as_deref()).as_str())
-                    .show(ui, |ui| {
-                        let mut markdown = MarkdownView::new(text.clone()).selectable(true);
-                        markdown.show(ui);
-                    });
+                // Web's AgentMessageBlock is the plain Markdown body. Actions
+                // and metrics live in the normal-flow footer after the turn.
+                MessageBubble::new(MessageRole::Agent).show(ui, |ui| {
+                    let mut markdown = MarkdownView::new(text.clone()).selectable(true);
+                    markdown.show(ui);
+                });
                 ui.add_space(14.0);
             }
             kind if kind.starts_with("tool.") => {
                 let name = tool_name(event);
                 let status = tool_status(event);
-                let summary = tool_summary(event);
-                let id = format!("native-tool-{}", event.seq);
+                let summary = merged_tool_summary(&self.events, event);
+                let id = tool_view_id(event);
                 let output = payload_str(event, "output");
-                let detail = if !output.is_empty() {
-                    output
-                } else if let Some(input) = event.payload.get("input") {
-                    serde_json::to_string_pretty(input).unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                let preview = detail
-                    .lines()
-                    .next()
-                    .map(|line| truncate(line, 90))
-                    .unwrap_or_default();
-                ToolCard::new(&id, name.as_str())
+                let error = payload_str(event, "error");
+                let mut card = ToolCard::new(&id, name.as_str())
                     .status(status)
-                    .summary(summary.as_str())
-                    .preview(preview.as_str())
-                    .show(ui, |ui| {
-                        if !detail.is_empty() {
-                            ui.label(
-                                RichText::new(detail.as_str())
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                            );
+                    .summary(summary.as_str());
+                if status == ToolStatus::Cancelled {
+                    card = card.status_label(t!("已取消"));
+                }
+                card.show(ui, |ui| {
+                    let input = merged_tool_input(&self.events, event);
+                    if name == "ask_user" {
+                        let call_id = tool_key(event);
+                        let outcome = self
+                            .events
+                            .iter()
+                            .find(|other| {
+                                other.kind == "ask_user.pending"
+                                    && (payload_str(other, "askId") == call_id
+                                        || payload_str(other, "callId") == call_id)
+                            })
+                            .map(|other| self.ask_outcome(other));
+                        render_ask_user_tool(
+                            ui,
+                            theme,
+                            event,
+                            input.as_ref(),
+                            &output,
+                            status,
+                            outcome.as_ref(),
+                        );
+                    } else {
+                        if let Some(input) = input.as_ref() {
+                            render_tool_input(ui, theme, input);
                         }
-                    });
+                        if !output.is_empty() {
+                            tool_section_label(ui, theme, t!("输出"));
+                            render_tool_text_block(ui, theme, &output, false);
+                        }
+                        if !error.is_empty() && status != ToolStatus::Cancelled {
+                            tool_section_label(ui, theme, t!("错误"));
+                            render_tool_text_block(ui, theme, &error, true);
+                        }
+                    }
+                });
                 ui.add_space(10.0);
             }
             "report" => {
+                let report_summary = payload_str(event, "summary");
+                let duplicated = self.events.iter().any(|other| {
+                    other.kind == "agent.message"
+                        && payload_text(&other.payload)
+                            .map(|text| text.trim() == report_summary.trim())
+                            .unwrap_or(false)
+                });
+                // The backend copies final assistant text into report.summary.
+                // When so, the whole report row would duplicate the answer and
+                // leave an orphan meta strip; skip it entirely.
+                if duplicated && !report_summary.trim().is_empty() {
+                    return;
+                }
                 let status = payload_str(event, "status");
                 let steps = event
                     .payload
                     .get("stepsUsed")
                     .and_then(serde_json::Value::as_i64)
                     .unwrap_or(0);
-                let summary = format!("status={status} · steps={steps}");
-                Notice::success("报告已生成")
-                    .body(summary.as_str())
-                    .show(ui);
+                let confidence = event
+                    .payload
+                    .get("confidence")
+                    .and_then(serde_json::Value::as_f64);
+                let (label, tone) = match status.as_str() {
+                    "done" | "completed" => (t!("已完成"), Tone::Success),
+                    "failed" => (t!("失败"), Tone::Danger),
+                    "blocked" => (t!("受阻"), Tone::Warning),
+                    "" => (t!("未知"), Tone::Neutral),
+                    other => (other, Tone::Neutral),
+                };
+                ui.horizontal(|ui| {
+                    Badge::new(label).tone(tone).bordered(false).show(ui);
+                    if let Some(confidence) = confidence {
+                        ui.label(
+                            RichText::new(format!("{} {:.2}", t!("置信度"), confidence))
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        );
+                    }
+                    if steps > 0 {
+                        ui.label(
+                            RichText::new(format!("{} {}", steps, t!("步")))
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                if !report_summary.is_empty() {
+                    let report_id = format!("native-report-{}", event.seq);
+                    Collapse::new(report_id.as_str(), t!("报告摘要"))
+                        .open(false)
+                        .show(ui, |ui| {
+                            let mut markdown = MarkdownView::new(report_summary).selectable(true);
+                            markdown.show(ui);
+                        });
+                }
                 ui.add_space(10.0);
             }
             "error" => {
-                Notice::danger(kind)
+                Notice::danger(t!("错误"))
                     .body(if text.is_empty() {
                         "发生错误"
                     } else {
@@ -5236,21 +7352,113 @@ impl NativeApp {
                 ui.add_space(10.0);
             }
             "permission.ask" => {
-                self.approval_card(ui, theme, event, actions);
-                ui.add_space(10.0);
+                let id = payload_str(event, "approvalId");
+                let tool = payload_str(event, "tool");
+                let description = payload_str(event, "description");
+                let outcome = self.approval_outcome(event);
+                if outcome == RequestOutcome::Waiting {
+                    return;
+                }
+                request_row(
+                    ui,
+                    id.as_str(),
+                    RequestKind::Permission,
+                    tool.as_str(),
+                    description.as_str(),
+                    &outcome,
+                );
+                ui.add_space(2.0);
             }
-            "ask_user.pending" => {
-                self.ask_card(ui, theme, event, actions);
-                ui.add_space(10.0);
+            // The blocking question lives only in the Composer decision dock.
+            // Once settled, the ordinary ask_user tool owns its folded row and
+            // personalized expanded question/answer details.
+            "ask_user.pending" => {}
+            // Delegation is represented by the delegate_agent tool card plus
+            // the persistent child link; the raw lifecycle events add no row.
+            "delegate.started" | "delegate.completed" => {}
+            "agent.thinking" => {
+                let open = self.thinking_open.contains(&event.seq);
+                let preview = text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| crate::modules::truncate(line.trim(), 72))
+                    .unwrap_or_default();
+                let label = if preview.is_empty() {
+                    "思考".to_owned()
+                } else {
+                    preview
+                };
+                let response = ui
+                    .horizontal(|ui| {
+                        let (slot, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                        Icon::Sparkles.paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(13.0)),
+                            if open {
+                                theme.palette.accent
+                            } else {
+                                theme.palette.label_quaternary
+                            },
+                        );
+                        ui.add_space(4.0);
+                        let response = ui.add(
+                            egui::Label::new(
+                                RichText::new(label)
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(if open {
+                                        theme.palette.label_secondary
+                                    } else {
+                                        theme.palette.label_tertiary
+                                    }),
+                            )
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                        );
+                        response.on_hover_text(if open { "收起思考" } else { "展开思考" })
+                    })
+                    .inner;
+                if response.clicked() {
+                    if open {
+                        self.thinking_open.remove(&event.seq);
+                    } else {
+                        self.thinking_open.insert(event.seq);
+                    }
+                    ui.memory_mut(|memory| memory.surrender_focus(ui.scope_id()));
+                }
+                if open && !text.trim().is_empty() {
+                    let mut markdown = MarkdownView::new(text.clone()).selectable(true);
+                    markdown.show(ui);
+                }
+                ui.add_space(6.0);
             }
-            "agent.thinking" | "context.compacted" | "capability.activated" => {
-                MessageBubble::new(MessageRole::System).show(ui, |ui| {
+            "capability.activated" => {
+                ui.horizontal(|ui| {
+                    let (slot, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                    Icon::Star.paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(14.0)),
+                        theme.palette.accent,
+                    );
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("{kind} · {text}"))
-                            .size(12.0)
-                            .color(theme.palette.label_tertiary),
+                        RichText::new(tool_name(event))
+                            .font(theme.font_id(TextRole::MonoSmall))
+                            .color(theme.palette.label_secondary),
                     );
                 });
+                ui.add_space(6.0);
+            }
+            "context.compacted" => {
+                let detail = payload_str(event, "summary");
+                Notice::info(t!("上下文压缩"))
+                    .body(if detail.is_empty() {
+                        text.as_str()
+                    } else {
+                        detail.as_str()
+                    })
+                    .show(ui);
                 ui.add_space(8.0);
             }
             _ => {
@@ -5258,7 +7466,7 @@ impl NativeApp {
                     MessageBubble::new(MessageRole::System).show(ui, |ui| {
                         ui.label(
                             RichText::new(text.as_str())
-                                .size(12.0)
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                 .color(theme.palette.label_secondary),
                         );
                     });
@@ -5285,32 +7493,36 @@ impl NativeApp {
             ui.add_space(22.0);
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - 22.0).min(1000.0));
-                eprintln!(
-                    "MODULE view avail={} max={:?}",
-                    ui.available_width(),
-                    ui.max_rect()
-                );
-                let ctx = ModuleCtx {
+                let mut ctx = ModuleCtx {
                     api: &self.api,
                     ctx: &self.ctx,
                     theme,
                     network: self.network,
+                    toasts: &mut self.toasts,
                 };
-                match self.module {
-                    Module::Workers => self.modules.agents.ui(ui, &ctx),
-                    Module::Knowledge => self.modules.knowledge.ui(ui, &ctx),
-                    Module::Skills => self.modules.skills.ui(ui, &ctx),
-                    Module::Plugins => self.modules.plugins.ui(ui, &ctx),
-                    Module::Mcp => self.modules.mcp.ui(ui, &ctx),
-                    Module::Automations => self.modules.automations.ui(ui, &ctx),
+                // ⌘S saves the active module, matching the footer's hint.
+                if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+                    self.modules.save_active(self.module, &mut ctx);
+                }
+                let back = match self.module {
+                    Module::Workers => self.modules.agents.ui(ui, &mut ctx),
+                    Module::Knowledge => self.modules.knowledge.ui(ui, &mut ctx),
+                    Module::Skills => self.modules.skills.ui(ui, &mut ctx),
+                    Module::Plugins => self.modules.plugins.ui(ui, &mut ctx),
+                    Module::Mcp => self.modules.mcp.ui(ui, &mut ctx),
+                    Module::Automations => self.modules.automations.ui(ui, &mut ctx),
                     Module::Usage => {
-                        self.modules.usage.ui(ui, &ctx);
+                        let back = self.modules.usage.ui(ui, &mut ctx);
                         if let Some(session) = self.modules.usage.session_request.take() {
                             self.select_session(session);
                             self.open_module(Module::Sessions);
                         }
+                        back
                     }
-                    _ => {}
+                    _ => false,
+                };
+                if back {
+                    self.module = Module::Sessions;
                 }
             });
         });
@@ -5328,101 +7540,127 @@ impl NativeApp {
         let current = tab;
         let mut back = false;
         let mut refresh = false;
-        crate::modules::split_page(
+        crate::modules::page_shell(
             ui,
-            "native-settings-split",
+            theme,
+            Icon::Sliders,
+            t!("设置"),
+            t!("提供商、模型、渠道与外观；密钥只保存在后端。"),
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(t!("设置"))
-                            .size(14.0)
-                            .strong()
-                            .color(theme.palette.label_primary),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::ChevronLeft, "返回会话")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            back = true;
-                        }
-                        if IconButton::new(Icon::Refresh, "刷新设置")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            refresh = true;
-                        }
-                    });
-                });
-                ui.add_space(10.0);
-                let items = [
-                    (0usize, Icon::Sliders, "提供商"),
-                    (1, Icon::Code, "模型参数"),
-                    (2, Icon::Search, "搜索"),
-                    (3, Icon::Sliders, "运行时"),
-                    (4, Icon::Terminal, "微信"),
-                    (5, Icon::Terminal, "飞书"),
-                    (6, Icon::Terminal, "企业微信"),
-                    (7, Icon::Terminal, "QQ"),
-                    (8, Icon::Terminal, "Hub"),
-                    (9, Icon::Grid, "市场"),
-                    (10, Icon::Palette, "外观"),
-                    (11, Icon::Info, "关于"),
-                ];
-                for (index, icon, label) in items {
-                    let active = tab == index;
-                    if Button::new(label)
-                        .icon(icon)
-                        .variant(ButtonVariant::Ghost)
-                        .selected(active)
-                        .full_width()
-                        .show(ui)
-                        .clicked()
-                    {
-                        tab = index;
-                    }
-                    ui.add_space(2.0);
+                if Button::new(t!("刷新"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if Button::new(t!("返回会话"))
+                    .icon(Icon::ChevronLeft)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back = true;
                 }
             },
             |ui| {
-                ui.add_space(12.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(ui.available_width() - 32.0);
-                        match current {
-                            0 => self.settings_providers(ui, theme),
-                            1 => self.settings_models(ui, theme),
-                            2 => self.settings_search(ui, theme),
-                            3 => self.settings_runtime(ui, theme),
-                            4 => self.settings_channel(ui, theme, "weixin", "微信"),
-                            5 => self.settings_channel(ui, theme, "feishu", "飞书"),
-                            6 => self.settings_channel(ui, theme, "wecom", "企业微信"),
-                            7 => self.settings_channel(ui, theme, "qq", "QQ"),
-                            8 => self.settings_channel(ui, theme, "hub", "Hub"),
-                            9 => self.settings_market(ui, theme),
-                            10 => self.settings_general(ui, theme),
-                            _ => {
-                                crate::modules::field_label(ui, theme, "关于");
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Danmo Work native v{}",
-                                        env!("CARGO_PKG_VERSION")
-                                    ))
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                                );
-                                ui.label(
-                                    RichText::new("原生壳复用现有 /api/v1；引擎未改动。")
-                                        .size(12.0)
-                                        .color(theme.palette.label_tertiary),
-                                );
+                crate::modules::split_page(
+                    ui,
+                    "native-settings-split",
+                    |ui| {
+                        type NavGroup<'a> = (&'a str, &'a [(usize, Icon, &'a str)]);
+                        let groups: [NavGroup<'_>; 4] = [
+                            (
+                                t!("模型"),
+                                &[
+                                    (0, Icon::Sliders, t!("提供商")),
+                                    (1, Icon::Code, t!("模型参数")),
+                                    (2, Icon::Search, t!("搜索")),
+                                ],
+                            ),
+                            (
+                                t!("运行时"),
+                                &[
+                                    (3, Icon::Sliders, t!("运行时")),
+                                    (9, Icon::Grid, t!("市场")),
+                                ],
+                            ),
+                            (
+                                t!("渠道"),
+                                &[
+                                    (4, Icon::Terminal, t!("微信")),
+                                    (5, Icon::Terminal, t!("飞书")),
+                                    (6, Icon::Terminal, t!("企业微信")),
+                                    (7, Icon::Terminal, t!("QQ")),
+                                    (8, Icon::Terminal, "Hub"),
+                                ],
+                            ),
+                            (
+                                t!("通用"),
+                                &[
+                                    (10, Icon::Palette, t!("外观")),
+                                    (11, Icon::Info, t!("关于")),
+                                ],
+                            ),
+                        ];
+                        for (label, items) in groups {
+                            crate::modules::group_label(ui, theme, label);
+                            for (index, icon, label) in items {
+                                if crate::modules::nav_row(ui, theme, tab == *index, *icon, label)
+                                    .clicked()
+                                {
+                                    tab = *index;
+                                }
                             }
                         }
-                    });
-                });
+                    },
+                    |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("native-settings-content")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match current {
+                                0 => self.settings_providers(ui, theme),
+                                1 => self.settings_models(ui, theme),
+                                2 => self.settings_search(ui, theme),
+                                3 => self.settings_runtime(ui, theme),
+                                4 => self.settings_channel(ui, theme, "weixin", t!("微信")),
+                                5 => self.settings_channel(ui, theme, "feishu", t!("飞书")),
+                                6 => self.settings_channel(ui, theme, "wecom", t!("企业微信")),
+                                7 => self.settings_channel(ui, theme, "qq", t!("QQ")),
+                                8 => self.settings_channel(ui, theme, "hub", "Hub"),
+                                9 => self.settings_market(ui, theme),
+                                10 => self.settings_general(ui, theme),
+                                _ => {
+                                    crate::modules::pane_title(ui, theme, t!("关于"), "");
+                                    crate::modules::section(ui, theme, "Danmo Work", "", |ui| {
+                                        crate::modules::info_row(
+                                            ui,
+                                            theme,
+                                            t!("版本"),
+                                            env!("CARGO_PKG_VERSION"),
+                                        );
+                                        ui.add_space(10.0);
+                                        crate::modules::info_row(
+                                            ui,
+                                            theme,
+                                            t!("后端"),
+                                            self.api.base(),
+                                        );
+                                    });
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        RichText::new("原生壳复用现有 /api/v1；引擎未改动。")
+                                            .font(
+                                                danmo_ui::theme(ui.ctx())
+                                                    .font_id(TextRole::Caption),
+                                            )
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                }
+                            });
+                    },
+                );
             },
         );
         self.settings_tab = tab;
@@ -5434,15 +7672,8 @@ impl NativeApp {
             self.module = Module::Sessions;
         }
     }
-
     fn settings_search(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.label(
-            RichText::new("搜索")
-                .size(18.0)
-                .strong()
-                .color(theme.palette.label_primary),
-        );
-        ui.add_space(8.0);
+        crate::modules::pane_title(ui, theme, t!("搜索"), t!("联网搜索服务；留空则不启用。"));
         let api = self.api.clone();
         let ctx = self.ctx.clone();
         self.search_cfg.ensure(&ctx, move || api.search_config());
@@ -5452,26 +7683,31 @@ impl NativeApp {
             }
         }
         let mut save = false;
-        crate::modules::field_label(ui, theme, "Provider");
-        TextInput::new(&mut self.search_form.provider)
-            .accessible_name("Provider")
-            .show(ui);
-        ui.add_space(8.0);
-        crate::modules::field_label(ui, theme, "Base URL");
-        TextInput::new(&mut self.search_form.base_url)
-            .accessible_name("Base URL")
-            .show(ui);
-        ui.add_space(8.0);
-        crate::modules::field_label(ui, theme, "Max Results");
-        let mut max = self.search_form.max_results as f32;
-        if Slider::new(&mut max)
-            .range(1.0, 20.0)
-            .step(1.0)
-            .show(ui)
-            .changed()
-        {
-            self.search_form.max_results = max as i64;
-        }
+        crate::modules::section(ui, theme, t!("搜索服务"), "", |ui| {
+            crate::modules::setting_row(ui, theme, "Provider", "", |ui| {
+                TextInput::new(&mut self.search_form.provider)
+                    .accessible_name("Provider")
+                    .show(ui)
+            });
+            ui.add_space(12.0);
+            crate::modules::setting_row(ui, theme, "Base URL", "", |ui| {
+                TextInput::new(&mut self.search_form.base_url)
+                    .accessible_name("Base URL")
+                    .show(ui)
+            });
+            ui.add_space(12.0);
+            crate::modules::setting_row(ui, theme, "Max Results", "", |ui| {
+                let mut max = self.search_form.max_results as f32;
+                if Slider::new(&mut max)
+                    .range(1.0, 20.0)
+                    .step(1.0)
+                    .show(ui)
+                    .changed()
+                {
+                    self.search_form.max_results = max as i64;
+                }
+            });
+        });
         crate::modules::bottom_bar(ui, theme, "⌘S 保存", |ui| {
             if Button::primary("保存").show(ui).clicked() {
                 save = true;
@@ -5490,65 +7726,39 @@ impl NativeApp {
             self.toasts.success(&self.ctx, "已保存搜索配置");
         }
     }
-
     fn settings_runtime(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.label(
-            RichText::new("运行时")
-                .size(18.0)
-                .strong()
-                .color(theme.palette.label_primary),
-        );
-        ui.add_space(8.0);
+        crate::modules::pane_title(ui, theme, t!("运行时"), t!("来自后端配置，只读。"));
         let api = self.api.clone();
         let ctx = self.ctx.clone();
         self.app_cfg.ensure(&ctx, move || api.app_config());
         let cfg = self.app_cfg.value().cloned().unwrap_or_default();
         let runtime = &cfg["runtime"];
-        ScrollArea::vertical()
-            .id_salt("native-settings-runtime")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if let Some(obj) = runtime.as_object() {
-                    for (key, value) in obj {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(key.as_str())
-                                    .size(12.0)
-                                    .color(theme.palette.label_tertiary),
-                            );
-                            ui.add_space(16.0);
-                            ui.label(
-                                RichText::new(value.to_string())
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                            );
-                        });
-                        ui.add_space(4.0);
-                    }
-                } else {
+        crate::modules::section(ui, theme, t!("运行时"), "", |ui| {
+            if let Some(obj) = runtime.as_object() {
+                if obj.is_empty() {
                     ui.label(
                         RichText::new("无运行时配置")
-                            .size(12.0)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(theme.palette.label_tertiary),
                     );
                 }
-            });
+                for (index, (key, value)) in obj.iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(10.0);
+                    }
+                    crate::modules::info_row(ui, theme, key.as_str(), &value.to_string());
+                }
+            } else {
+                ui.label(
+                    RichText::new("无运行时配置")
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+            }
+        });
     }
-
     fn settings_channel(&mut self, ui: &mut egui::Ui, theme: &Theme, channel: &str, title: &str) {
-        ui.label(
-            RichText::new(title)
-                .size(18.0)
-                .strong()
-                .color(theme.palette.label_primary),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("配置该渠道的接入与消息转发。")
-                .size(12.0)
-                .color(theme.palette.label_tertiary),
-        );
-        ui.add_space(12.0);
+        crate::modules::pane_title(ui, theme, title, t!("配置该渠道的接入与消息转发。"));
         let api = self.api.clone();
         let ctx = self.ctx.clone();
         self.channels_cfg.ensure(&ctx, move || {
@@ -5564,107 +7774,100 @@ impl NativeApp {
         let cfg = self.channels_cfg.value().cloned().unwrap_or_default();
         let value = &cfg[channel];
         let enabled = value["enabled"].as_bool().unwrap_or(false);
-        ui.horizontal(|ui| {
-            crate::modules::field_label(ui, theme, "状态");
-            Badge::new(if enabled { "已启用" } else { "未启用" })
-                .tone(if enabled {
-                    Tone::Success
-                } else {
-                    Tone::Neutral
-                })
-                .bordered(false)
-                .show(ui);
+        crate::modules::section(ui, theme, t!("状态"), "", |ui| {
+            crate::modules::setting_row(ui, theme, t!("状态"), "", |ui| {
+                Badge::new(if enabled { "已启用" } else { "未启用" })
+                    .tone(if enabled {
+                        Tone::Success
+                    } else {
+                        Tone::Neutral
+                    })
+                    .bordered(false)
+                    .show(ui);
+            });
         });
-        ui.add_space(10.0);
-        ScrollArea::vertical()
-            .id_salt(("native-settings-channel", channel))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if let Some(obj) = value.as_object() {
-                    for (key, val) in obj {
-                        if key == "enabled" {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(key.as_str())
-                                    .size(12.0)
-                                    .color(theme.palette.label_tertiary),
-                            );
-                            ui.add_space(16.0);
-                            ui.label(
-                                RichText::new(val.to_string())
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                            );
-                        });
-                        ui.add_space(4.0);
+        ui.add_space(12.0);
+        crate::modules::section(ui, theme, t!("详情"), "", |ui| {
+            if let Some(obj) = value.as_object() {
+                let mut first = true;
+                for (key, val) in obj {
+                    if key == "enabled" {
+                        continue;
                     }
-                } else {
+                    if !first {
+                        ui.add_space(10.0);
+                    }
+                    first = false;
+                    crate::modules::info_row(ui, theme, key.as_str(), &val.to_string());
+                }
+                if first {
                     ui.label(
                         RichText::new("未配置")
-                            .size(12.0)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(theme.palette.label_tertiary),
                     );
                 }
-            });
+            } else {
+                ui.label(
+                    RichText::new("未配置")
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+            }
+        });
     }
-
     fn settings_market(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.label(
-            RichText::new("市场")
-                .size(18.0)
-                .strong()
-                .color(theme.palette.label_primary),
-        );
-        ui.add_space(8.0);
+        crate::modules::pane_title(ui, theme, t!("市场"), t!("技能、插件与连接器的来源。"));
         let api = self.api.clone();
         let ctx = self.ctx.clone();
         self.market_sources
             .ensure(&ctx, move || api.get_json("/market/sources"));
         let sources = self.market_sources.value().cloned().unwrap_or_default();
-        ScrollArea::vertical()
-            .id_salt("native-settings-market")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if let Some(items) = sources["sources"].as_array() {
-                    for source in items {
-                        ui.horizontal(|ui| {
-                            ui.label(
+        crate::modules::section(ui, theme, t!("市场来源"), "", |ui| {
+            if let Some(items) = sources["sources"].as_array() {
+                if items.is_empty() {
+                    ui.label(
+                        RichText::new("市场未配置")
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    );
+                }
+                for (index, source) in items.iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(10.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
                                 RichText::new(source["name"].as_str().unwrap_or_default())
-                                    .size(12.0)
-                                    .color(theme.palette.label_secondary),
-                            );
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                                    .color(theme.palette.label_primary),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             Badge::new(source["kind"].as_str().unwrap_or_default())
                                 .bordered(false)
                                 .show(ui);
                         });
-                        ui.add_space(6.0);
-                    }
-                } else {
-                    ui.label(
-                        RichText::new("市场未配置")
-                            .size(12.0)
-                            .color(theme.palette.label_tertiary),
-                    );
+                    });
                 }
-            });
+            } else {
+                ui.label(
+                    RichText::new("市场未配置")
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+            }
+        });
     }
-
     fn settings_providers(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.label(
-            RichText::new("提供商")
-                .size(18.0)
-                .strong()
-                .color(theme.palette.label_primary),
+        crate::modules::pane_title(
+            ui,
+            theme,
+            t!("提供商"),
+            t!("管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。"),
         );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。")
-                .size(12.0)
-                .color(theme.palette.label_tertiary),
-        );
-        ui.add_space(12.0);
         let configs = self.llm_configs.clone();
         let mut edit: Option<String> = None;
         let mut delete: Option<String> = None;
@@ -5674,54 +7877,60 @@ impl NativeApp {
             .max_height(ui.available_height() - 70.0)
             .show(ui, |ui| {
                 for config in &configs {
-                    ui.horizontal(|ui| {
-                        crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(config.name.as_str())
-                                    .size(13.0)
-                                    .strong()
-                                    .color(theme.palette.label_primary),
-                            );
-                            ui.label(
-                                RichText::new(protocol_label(&config.default_protocol_dialect))
-                                    .size(11.0)
-                                    .color(theme.palette.label_quaternary),
-                            );
+                    crate::modules::section(ui, theme, "", "", |ui| {
+                        ui.horizontal(|ui| {
+                            crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(config.name.as_str())
+                                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                                            .strong()
+                                            .color(theme.palette.label_primary),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.label(
+                                    RichText::new(protocol_label(&config.default_protocol_dialect))
+                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                        .color(theme.palette.label_quaternary),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if Button::danger("删除")
+                                    .size(ControlSize::Small)
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    delete = Some(config.id.clone());
+                                }
+                                if Button::new("编辑")
+                                    .size(ControlSize::Small)
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    edit = Some(config.id.clone());
+                                }
+                            });
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if Button::danger("删除")
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                delete = Some(config.id.clone());
-                            }
-                            if Button::new("编辑")
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                edit = Some(config.id.clone());
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for model in &config.models {
-                            if model.enabled {
-                                Badge::new(model.name.as_str()).show(ui);
-                            } else {
-                                Badge::new(format!("{} 已禁用", model.name))
-                                    .tone(Tone::Neutral)
-                                    .bordered(false)
-                                    .show(ui);
-                            }
+                        if !config.models.is_empty() {
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for model in &config.models {
+                                    if model.enabled {
+                                        Badge::new(model.name.as_str()).show(ui);
+                                    } else {
+                                        Badge::new(format!("{} 已禁用", model.name))
+                                            .tone(Tone::Neutral)
+                                            .bordered(false)
+                                            .show(ui);
+                                    }
+                                }
+                            });
                         }
                     });
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
+                    ui.add_space(12.0);
                 }
             });
         let mut add = false;
@@ -5756,8 +7965,13 @@ impl NativeApp {
             self.delete_provider(id);
         }
     }
-
     fn settings_models(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        crate::modules::pane_title(
+            ui,
+            theme,
+            t!("模型参数"),
+            t!("为每个模型服务开关可用模型。"),
+        );
         if self.settings_loading {
             for _ in 0..4 {
                 Skeleton::new(ui.available_width(), 14.0).show(ui);
@@ -5777,64 +7991,46 @@ impl NativeApp {
                 .show(ui);
             return;
         }
-        if Button::new(t!("添加模型服务"))
-            .icon(Icon::Plus)
-            .size(ControlSize::Small)
-            .show(ui)
-            .clicked()
-        {
-            self.provider_open = true;
-        }
-        ui.add_space(8.0);
         let configs = self.llm_configs.clone();
         for config in &configs {
             let enabled_count = config.models.iter().filter(|model| model.enabled).count();
             let mut delete_request = None;
             let mut toggles: Vec<(String, bool)> = Vec::new();
-            Card::new()
-                .title(config.name.as_str())
-                .subtitle(config.id.as_str())
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if !config.provider.is_empty() {
-                            Badge::new(config.provider.as_str())
-                                .tone(Tone::Accent)
-                                .show(ui);
-                        }
-                        Badge::new(format!("{enabled_count} 个可用模型")).show(ui);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if IconButton::new(Icon::Trash, t!("删除服务"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                delete_request = Some(config.id.clone());
-                            }
-                        });
-                    });
-                    if !config.base_url.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(config.base_url.as_str())
-                                .size(11.0)
-                                .color(theme.palette.label_quaternary),
-                        );
+            crate::modules::section(ui, theme, config.name.as_str(), config.id.as_str(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if !config.provider.is_empty() {
+                        Badge::new(config.provider.as_str())
+                            .tone(Tone::Accent)
+                            .show(ui);
                     }
-                    if self.provider_delete.as_deref() == Some(config.id.as_str()) {
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("删除该模型服务？会话历史不受影响。")
-                                    .size(11.0)
-                                    .color(theme.palette.label_secondary),
-                            );
-                            if Button::new(t!("取消"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                self.provider_delete = None;
-                            }
+                    Badge::new(format!("{enabled_count} 个可用模型")).show(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if IconButton::new(Icon::Trash, t!("删除服务"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            delete_request = Some(config.id.clone());
+                        }
+                    });
+                });
+                if !config.base_url.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(config.base_url.as_str())
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_quaternary),
+                    );
+                }
+                if self.provider_delete.as_deref() == Some(config.id.as_str()) {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("删除该模型服务？会话历史不受影响。")
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if Button::danger(t!("删除"))
                                 .size(ControlSize::Small)
                                 .show(ui)
@@ -5842,27 +8038,36 @@ impl NativeApp {
                             {
                                 self.delete_provider(config.id.clone());
                             }
-                        });
-                    }
-                    ui.add_space(6.0);
-                    for model in &config.models {
-                        let busy = self.model_busy.contains(&model.name);
-                        let mut enabled = model.enabled;
-                        ui.horizontal(|ui| {
-                            if Switch::new(&mut enabled, model.name.as_str())
-                                .enabled(!busy)
+                            if Button::new(t!("取消"))
+                                .size(ControlSize::Small)
                                 .show(ui)
-                                .changed()
+                                .clicked()
                             {
-                                toggles.push((model.name.clone(), enabled));
-                            }
-                            if busy {
-                                Spinner::new().show(ui);
+                                self.provider_delete = None;
                             }
                         });
+                    });
+                }
+                ui.add_space(10.0);
+                for model in &config.models {
+                    let busy = self.model_busy.contains(&model.name);
+                    let mut enabled = model.enabled;
+                    if crate::modules::setting_toggle(
+                        ui,
+                        theme,
+                        model.name.as_str(),
+                        "",
+                        &mut enabled,
+                    ) {
+                        toggles.push((model.name.clone(), enabled));
                     }
-                });
-            ui.add_space(10.0);
+                    if busy {
+                        Spinner::new().show(ui);
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+            ui.add_space(12.0);
             if let Some(id) = delete_request {
                 self.provider_delete = Some(id);
             }
@@ -5871,7 +8076,6 @@ impl NativeApp {
             }
         }
     }
-
     fn toggle_model(&mut self, config_id: String, model: String, enabled: bool) {
         self.model_busy.insert(model.clone());
         if !self.network {
@@ -6014,70 +8218,68 @@ impl NativeApp {
     }
 
     fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(t!("语言"))
-                    .size(12.0)
-                    .color(theme.palette.label_secondary),
-            );
-            let mut locale = crate::i18n::locale();
-            let options = [
-                (crate::i18n::Locale::Zh, t!("中文")),
-                (crate::i18n::Locale::En, t!("英文")),
-            ];
-            if Select::new("native-locale", &mut locale, &options)
-                .width(120.0)
-                .show(ui)
-                .changed()
-            {
-                crate::i18n::set_locale(locale);
-            }
-        });
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("主题")
-                    .size(12.0)
-                    .color(theme.palette.label_secondary),
-            );
-            let mut preset = self.preset;
-            let options: Vec<(ThemePreset, &str)> = ThemePreset::ALL
-                .iter()
-                .map(|preset| (*preset, preset.label()))
-                .collect();
-            let changed = Select::new("native-settings-theme", &mut preset, &options)
-                .width(160.0)
-                .show(ui)
-                .changed();
-            if changed {
-                self.set_preset(preset);
-            }
-        });
-        ui.add_space(10.0);
-        egui::Frame::new()
-            .fill(theme.palette.surface_inset)
-            .corner_radius(egui::CornerRadius::same(theme.radius.card))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                inspector_kv(ui, t!("后端"), self.api.base());
-                inspector_kv(
-                    ui,
-                    "连接",
-                    if !self.network {
-                        "演示数据"
-                    } else if self.stream_alive {
-                        "SSE 已连接"
-                    } else {
-                        "未连接"
-                    },
-                );
-                inspector_kv(ui, t!("版本"), env!("CARGO_PKG_VERSION"));
-                inspector_kv(ui, t!("会话"), &self.sessions.len().to_string());
-                inspector_kv(ui, t!("项目"), &self.projects.len().to_string());
-                inspector_kv(ui, t!("模型"), &self.models.len().to_string());
+        crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、主题与连接状态。"));
+        crate::modules::section(ui, theme, t!("界面"), "", |ui| {
+            crate::modules::setting_row(ui, theme, t!("语言"), "", |ui| {
+                let mut locale = crate::i18n::locale();
+                let options = [
+                    (crate::i18n::Locale::Zh, t!("中文")),
+                    (crate::i18n::Locale::En, t!("英文")),
+                ];
+                if Select::new("native-locale", &mut locale, &options)
+                    .width(120.0)
+                    .show(ui)
+                    .changed()
+                {
+                    crate::i18n::set_locale(locale);
+                }
             });
-        ui.add_space(10.0);
+            ui.add_space(12.0);
+            crate::modules::setting_row(ui, theme, t!("主题"), "", |ui| {
+                let mut theme_id = self.theme_id;
+                let info = all_themes();
+                let options: Vec<(&str, &str)> =
+                    info.iter().map(|info| (info.id, info.name)).collect();
+                if Select::new("native-settings-theme", &mut theme_id, &options)
+                    .width(160.0)
+                    .show(ui)
+                    .changed()
+                {
+                    self.set_theme(theme_id, self.theme_dark);
+                }
+            });
+            ui.add_space(12.0);
+            let mut dark = self.theme_dark;
+            if crate::modules::setting_toggle(ui, theme, t!("深色模式"), "", &mut dark) {
+                self.set_theme(self.theme_id, dark);
+            }
+        });
+        ui.add_space(12.0);
+        crate::modules::section(ui, theme, t!("连接"), "", |ui| {
+            crate::modules::info_row(ui, theme, t!("后端"), self.api.base());
+            ui.add_space(10.0);
+            crate::modules::info_row(
+                ui,
+                theme,
+                t!("连接"),
+                if !self.network {
+                    "演示数据"
+                } else if self.stream_alive {
+                    "SSE 已连接"
+                } else {
+                    "未连接"
+                },
+            );
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("版本"), env!("CARGO_PKG_VERSION"));
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("会话"), &self.sessions.len().to_string());
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("项目"), &self.projects.len().to_string());
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("模型"), &self.models.len().to_string());
+        });
+        ui.add_space(12.0);
         inspector_callout(
             ui,
             Tone::Accent,
@@ -6085,7 +8287,6 @@ impl NativeApp {
             "设置页目前只展示现有配置；写入与 OAuth 仍走 Web 设置，引擎未改动。",
         );
     }
-
     fn load_session_extras(&mut self) {
         let Some(id) = self.selected.clone() else {
             return;
@@ -6148,7 +8349,7 @@ impl NativeApp {
             };
             let _ = tx.send(message);
             if let (Ok(turns), Ok(pending)) = (api.turns(&id), api.pending(&id)) {
-                let _ = tx.send(Loaded::Session { id, turns, pending });
+                let _ = tx.send(Loaded::Turns { id, turns, pending });
             }
             ctx.request_repaint();
         });
@@ -6185,7 +8386,7 @@ impl NativeApp {
             };
             let _ = tx.send(message);
             if let (Ok(turns), Ok(pending)) = (api.turns(&id), api.pending(&id)) {
-                let _ = tx.send(Loaded::Session { id, turns, pending });
+                let _ = tx.send(Loaded::Turns { id, turns, pending });
             }
             ctx.request_repaint();
         });
@@ -6307,7 +8508,7 @@ impl NativeApp {
                                     .show(ui);
                                 ui.label(
                                     RichText::new(memory.key.as_str())
-                                        .size(12.0)
+                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                         .color(theme.palette.label_primary),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -6321,16 +8522,22 @@ impl NativeApp {
                                 });
                             });
                             ui.label(
-                                RichText::new(truncate(memory.content.as_str(), 220))
-                                    .size(11.0)
-                                    .color(theme.palette.label_secondary),
+                                RichText::new(crate::modules::truncate(
+                                    memory.content.as_str(),
+                                    220,
+                                ))
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
                             );
                             if self.memory_confirm.as_deref() == Some(memory.id.as_str()) {
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new("删除这条记忆？")
-                                            .size(11.0)
+                                            .font(
+                                                danmo_ui::theme(ui.ctx())
+                                                    .font_id(TextRole::Caption),
+                                            )
                                             .color(theme.palette.label_secondary),
                                     );
                                     if Button::new(t!("取消"))
@@ -6529,6 +8736,8 @@ impl NativeApp {
         self.table_row_dialog(ui, theme);
         let mut refresh = false;
         let mut back = false;
+        let mut copy_table = false;
+        let mut new_row = false;
         ui.horizontal(|ui| {
             if let Some(table) = &self.table_selected {
                 if IconButton::new(Icon::ChevronLeft, t!("返回表格列表"))
@@ -6539,6 +8748,7 @@ impl NativeApp {
                     back = true;
                 }
                 Badge::new(table.table.as_str()).tone(Tone::Accent).show(ui);
+                Badge::new(table.scope.as_str()).bordered(false).show(ui);
             } else {
                 Badge::new(format!(
                     "{} 张表",
@@ -6554,136 +8764,66 @@ impl NativeApp {
                 {
                     refresh = true;
                 }
+                if self.table_selected.is_some() {
+                    if IconButton::new(Icon::Copy, t!("复制表格 JSON"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        copy_table = true;
+                    }
+                    if Button::new(t!("新建行"))
+                        .icon(Icon::Plus)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        new_row = true;
+                    }
+                }
             });
         });
         ui.add_space(6.0);
         if back {
             self.table_selected = None;
             self.table_rows.reset();
+            self.table_filter.clear();
+            self.table_sort = None;
+            self.table_row_selected = None;
+            self.table_selected_key = None;
         }
         if refresh {
             self.tables.reset();
             self.table_rows.reset();
+            self.table_row_selected = None;
+            self.table_selected_key = None;
             self.load_tables();
         }
+        if new_row {
+            if let Some(table) = self.table_selected.clone() {
+                self.row_editor = Some((table, String::new(), "{}".to_owned()));
+            }
+        }
+        if copy_table {
+            if let Some(rows) = self.table_rows.value() {
+                let json = serde_json::Value::Array(
+                    rows.iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "key": row.key,
+                                "data": row.data,
+                                "updated_at": row.updated_at,
+                            })
+                        })
+                        .collect(),
+                );
+                self.ctx
+                    .copy_text(serde_json::to_string_pretty(&json).unwrap_or_default());
+                self.toasts.success(&self.ctx, t!("已复制表格 JSON"));
+            }
+        }
         if self.table_selected.is_some() {
-            if let Some(error) = self.table_rows.error().cloned() {
-                Notice::danger(t!("读取表格行失败"))
-                    .body(error.as_str())
-                    .show(ui);
-                return;
-            }
-            let Some(rows) = self.table_rows.value().cloned() else {
-                if self.table_rows.loading() {
-                    for _ in 0..4 {
-                        Skeleton::text().show(ui);
-                        ui.add_space(6.0);
-                    }
-                }
-                return;
-            };
-            if Button::new(t!("新建行"))
-                .icon(Icon::Plus)
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                if let Some(table) = self.table_selected.clone() {
-                    self.row_editor = Some((table, String::new(), "{}".to_owned()));
-                }
-            }
-            ui.add_space(6.0);
-            if rows.is_empty() {
-                EmptyState::new(Icon::Grid, t!("这张表还没有行")).show(ui);
-                return;
-            }
-            ScrollArea::vertical()
-                .id_salt("native-table-rows")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for row in &rows {
-                        egui::Frame::new()
-                            .fill(theme.palette.surface_inset)
-                            .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(row.key.as_str())
-                                            .size(12.0)
-                                            .color(theme.palette.label_primary),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if IconButton::new(Icon::Trash, t!("删除行"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            if let Some(table) = self.table_selected.clone() {
-                                                self.row_delete = Some((table, row.key.clone()));
-                                            }
-                                        }
-                                        if IconButton::new(Icon::Code, t!("编辑行"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            if let Some(table) = self.table_selected.clone() {
-                                                self.row_editor = Some((
-                                                    table,
-                                                    row.key.clone(),
-                                                    serde_json::to_string_pretty(&row.data)
-                                                        .unwrap_or_default(),
-                                                ));
-                                            }
-                                        }
-                                    });
-                                });
-                                if self
-                                    .row_delete
-                                    .as_ref()
-                                    .is_some_and(|(_, key)| key == &row.key)
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new("删除该行？")
-                                                .size(11.0)
-                                                .color(theme.palette.label_secondary),
-                                        );
-                                        if Button::new(t!("取消"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            self.row_delete = None;
-                                        }
-                                        if Button::danger(t!("删除"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            if let Some((table, key)) = self.row_delete.take() {
-                                                self.delete_table_row(table, key);
-                                            }
-                                        }
-                                    });
-                                }
-                                let pretty =
-                                    serde_json::to_string_pretty(&row.data).unwrap_or_default();
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(truncate(pretty.as_str(), 400))
-                                            .font(theme.font_id(TextRole::MonoSmall))
-                                            .color(theme.palette.label_secondary),
-                                    )
-                                    .selectable(true)
-                                    .wrap(),
-                                );
-                            });
-                        ui.add_space(6.0);
-                    }
-                });
+            self.table_rows_view(ui, theme);
             return;
         }
         if let Some(error) = self.tables.error().cloned() {
@@ -6707,45 +8847,889 @@ impl NativeApp {
                 .show(ui);
             return;
         }
+        TextInput::new(&mut self.tables_filter)
+            .icon(Icon::Search)
+            .placeholder(t!("筛选表格"))
+            .accessible_name("筛选表格")
+            .show(ui);
+        ui.add_space(6.0);
+        let query = self.tables_filter.trim().to_lowercase();
+        let filtered: Vec<&TableInfoDto> = tables
+            .iter()
+            .filter(|table| {
+                query.is_empty()
+                    || table.table.to_lowercase().contains(&query)
+                    || table.scope.to_lowercase().contains(&query)
+            })
+            .collect();
+        if filtered.is_empty() {
+            if EmptyState::new(Icon::Search, t!("没有匹配的表"))
+                .action(t!("清除筛选"))
+                .show(ui)
+                .is_some()
+            {
+                self.tables_filter.clear();
+            }
+            return;
+        }
+        let counts: Vec<String> = filtered
+            .iter()
+            .map(|table| format!("{} 行", table.count))
+            .collect();
         let mut open: Option<TableInfoDto> = None;
         ScrollArea::vertical()
             .id_salt("native-table-list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for table in &tables {
-                    let response = egui::Frame::new()
-                        .fill(theme.palette.surface_inset)
-                        .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(table.table.as_str())
-                                        .size(12.0)
-                                        .color(theme.palette.label_primary),
-                                );
-                                Badge::new(table.scope.as_str()).bordered(false).show(ui);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    Badge::new(format!("{} 行", table.count))
-                                        .tone(Tone::Accent)
-                                        .show(ui);
-                                });
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
+                for (table, count) in filtered.iter().zip(&counts) {
+                    let response = ListRow::new(table.table.as_str())
+                        .icon(Icon::Grid)
+                        .badge(table.scope.as_str(), Tone::Neutral)
+                        .trailing(count.as_str())
+                        .show(ui);
                     if response.clicked() {
-                        open = Some(table.clone());
+                        open = Some((*table).clone());
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                 }
             });
         if let Some(table) = open {
             self.table_selected = Some(table);
             self.table_rows.reset();
-            self.load_tables();
+            self.table_filter.clear();
+            self.table_sort = None;
+            self.table_row_selected = None;
+            self.table_selected_key = None;
         }
+    }
+
+    /// Schema-free rows as a real grid: union of the row keys becomes columns,
+    /// headers sort, the filter matches any cell, and the selected row exposes
+    /// edit / copy / delete instead of per-row chrome on every card.
+    fn table_rows_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        if let Some(error) = self.table_rows.error().cloned() {
+            Notice::danger(t!("读取表格行失败"))
+                .body(error.as_str())
+                .show(ui);
+            return;
+        }
+        let Some(rows) = self.table_rows.value().cloned() else {
+            if self.table_rows.loading() {
+                for _ in 0..4 {
+                    Skeleton::text().show(ui);
+                    ui.add_space(6.0);
+                }
+            }
+            return;
+        };
+        TextInput::new(&mut self.table_filter)
+            .icon(Icon::Search)
+            .placeholder(t!("筛选行"))
+            .accessible_name("筛选行")
+            .show(ui);
+        ui.add_space(6.0);
+        if rows.is_empty() {
+            EmptyState::new(Icon::Grid, t!("这张表还没有行")).show(ui);
+            return;
+        }
+        let mut fields: Vec<String> = Vec::new();
+        for row in &rows {
+            if let Some(object) = row.data.as_object() {
+                for key in object.keys() {
+                    if !fields.iter().any(|field| field == key) {
+                        fields.push(key.clone());
+                    }
+                }
+            }
+        }
+        let has_updated = rows.iter().any(|row| !row.updated_at.is_empty());
+        let mut columns = vec![TableColumn::new("Key").width(150.0)];
+        for field in &fields {
+            columns.push(TableColumn::new(field.as_str()));
+        }
+        if has_updated {
+            columns.push(TableColumn::new(t!("更新时间")).width(150.0));
+        }
+        let cell = |row: &TableRowDto, column: usize| -> String {
+            if column == 0 {
+                return row.key.clone();
+            }
+            if has_updated && column == columns.len() - 1 {
+                return row.updated_at.clone();
+            }
+            match row.data.get(fields[column - 1].as_str()) {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(serde_json::Value::Null) | None => String::new(),
+                Some(value) => value.to_string(),
+            }
+        };
+        let query = self.table_filter.trim().to_lowercase();
+        let mut view: Vec<usize> = (0..rows.len())
+            .filter(|&index| {
+                query.is_empty()
+                    || (0..columns.len())
+                        .any(|column| cell(&rows[index], column).to_lowercase().contains(&query))
+            })
+            .collect();
+        if let Some((column, ascending)) = self.table_sort {
+            view.sort_by(|a, b| {
+                let left = cell(&rows[*a], column);
+                let right = cell(&rows[*b], column);
+                let ordering = match (left.parse::<f64>(), right.parse::<f64>()) {
+                    (Ok(left), Ok(right)) => left
+                        .partial_cmp(&right)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                    _ => left.cmp(&right),
+                };
+                if ascending {
+                    ordering
+                } else {
+                    ordering.reverse()
+                }
+            });
+        }
+        let mut selection = self
+            .table_selected_key
+            .as_ref()
+            .and_then(|key| view.iter().position(|&index| &rows[index].key == key));
+        if selection.is_some_and(|selected| selected >= view.len()) {
+            selection = None;
+        }
+        if let Some(selected) = selection {
+            let row = &rows[view[selected]];
+            let mut edit = false;
+            let mut copy = false;
+            let mut delete = false;
+            ui.horizontal(|ui| {
+                Badge::new(row.key.as_str())
+                    .tone(Tone::Accent)
+                    .bordered(false)
+                    .show(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if IconButton::new(Icon::Trash, t!("删除行"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        delete = true;
+                    }
+                    if IconButton::new(Icon::Copy, t!("复制行 JSON"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        copy = true;
+                    }
+                    if IconButton::new(Icon::Code, t!("编辑行"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        edit = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let table = self.table_selected.clone().expect("table selected");
+            if edit {
+                self.row_editor = Some((
+                    table.clone(),
+                    row.key.clone(),
+                    serde_json::to_string_pretty(&row.data).unwrap_or_default(),
+                ));
+            }
+            if copy {
+                let json = serde_json::to_string_pretty(&row.data).unwrap_or_default();
+                self.ctx.copy_text(json);
+                self.toasts.success(&self.ctx, t!("已复制行 JSON"));
+            }
+            if delete {
+                self.row_delete = Some((table, row.key.clone()));
+            }
+        }
+        if let Some((table, key)) = self.row_delete.clone() {
+            let mut cancel = false;
+            let mut confirm = false;
+            egui::Frame::new()
+                .fill(theme.palette.surface_inset)
+                .stroke(egui::Stroke::new(1.0, theme.palette.danger))
+                .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("{} {key}", t!("删除行")))
+                            .font(theme.font_id(TextRole::Caption))
+                            .strong()
+                            .color(theme.palette.label_primary),
+                    );
+                    ui.label(
+                        RichText::new(t!("删除后不可恢复。"))
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if Button::new(t!("取消"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                        if Button::danger(t!("删除"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+            if cancel {
+                self.row_delete = None;
+            }
+            if confirm {
+                self.row_delete = None;
+                self.table_row_selected = None;
+                self.table_selected_key = None;
+                self.delete_table_row(table, key);
+            }
+        }
+        if view.is_empty() {
+            if EmptyState::new(Icon::Search, t!("没有匹配的行"))
+                .action(t!("清除筛选"))
+                .show(ui)
+                .is_some()
+            {
+                self.table_filter.clear();
+            }
+            return;
+        }
+        let cells: Vec<Vec<String>> = view
+            .iter()
+            .map(|&index| {
+                (0..columns.len())
+                    .map(|column| cell(&rows[index], column))
+                    .collect()
+            })
+            .collect();
+        let min_width = 150.0 + if has_updated { 150.0 } else { 0.0 } + 120.0 * fields.len() as f32;
+        let mut sort = self.table_sort;
+        Table::new("native-table-grid", &columns, view.len())
+            .row_height(30.0)
+            .max_height((ui.available_height() - 64.0).max(120.0))
+            .min_width(min_width)
+            .selection(&mut selection)
+            .sort(&mut sort)
+            .show(ui, |ui, row, column| {
+                let text = &cells[row][column];
+                if text.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("—")
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                    return;
+                }
+                let (font, color) = if column == 0 {
+                    (
+                        theme.font_id(TextRole::Caption),
+                        theme.palette.label_primary,
+                    )
+                } else if has_updated && column == columns.len() - 1 {
+                    (
+                        theme.font_id(TextRole::Caption),
+                        theme.palette.label_tertiary,
+                    )
+                } else {
+                    (theme.font_id(TextRole::Body), theme.palette.label_secondary)
+                };
+                let mut rich = RichText::new(text.as_str()).font(font).color(color);
+                if column == 0 {
+                    rich = rich.strong();
+                }
+                ui.add(egui::Label::new(rich).truncate().selectable(false))
+                    .on_hover_text(crate::modules::truncate(text.as_str(), 400));
+            });
+        self.table_row_selected = selection;
+        self.table_selected_key = selection.map(|selected| rows[view[selected]].key.clone());
+        self.table_sort = sort;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("显示 {} / {} 行", view.len(), rows.len()))
+                    .font(theme.font_id(TextRole::Caption))
+                    .color(theme.palette.label_tertiary),
+            );
+            ui.label(
+                RichText::new(t!("点击表头排序"))
+                    .font(theme.font_id(TextRole::Caption))
+                    .color(theme.palette.label_quaternary),
+            );
+        });
+    }
+
+    /// Session inspector: overview, usage & context, turn/tool health, file
+    /// changes, AI review, queue and connection — actionable, not decorative.
+    fn inspector_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<PendingUiAction> {
+        let session = self.current().cloned();
+        let mut pending_action = None;
+        Inspector::new(t!("会话检查器"))
+            .subtitle(
+                session
+                    .as_ref()
+                    .map(Self::session_title)
+                    .unwrap_or(t!("未选择")),
+            )
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("native-inspector")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        inspector_section(ui, "overview", t!("概览"), |ui| {
+                            let Some(session) = &session else {
+                                inspector_empty(ui, t!("选择一个会话查看详情。"));
+                                return;
+                            };
+                            ui.horizontal(|ui| {
+                                Badge::new(status_label(&session.status))
+                                    .tone(match session.status.as_str() {
+                                        "running" => Tone::Accent,
+                                        "completed" => Tone::Success,
+                                        "failed" | "error" => Tone::Danger,
+                                        _ => Tone::Neutral,
+                                    })
+                                    .bordered(false)
+                                    .show(ui);
+                                if session.plan_mode {
+                                    Badge::new(t!("计划"))
+                                        .tone(Tone::Accent)
+                                        .bordered(false)
+                                        .show(ui);
+                                }
+                            });
+                            ui.add_space(6.0);
+                            let agent = session
+                                .agent_id
+                                .as_deref()
+                                .map(|id| {
+                                    self.agents
+                                        .iter()
+                                        .find(|agent| agent.id == id)
+                                        .map(|agent| agent.name.clone())
+                                        .unwrap_or_else(|| id.to_owned())
+                                })
+                                .unwrap_or_else(|| "—".to_owned());
+                            inspector_kv(ui, "Agent", &agent);
+                            let model = session
+                                .model_id
+                                .as_deref()
+                                .map(|model| {
+                                    let (base, effort) = split_model_effort(model);
+                                    match effort {
+                                        Some(effort) => format!("{base} · {effort}"),
+                                        None => base,
+                                    }
+                                })
+                                .unwrap_or_else(|| "—".to_owned());
+                            inspector_kv(ui, t!("模型"), &model);
+                            let project = session
+                                .project_id
+                                .as_deref()
+                                .map(|id| self.project_label(id))
+                                .unwrap_or_else(|| "—".to_owned());
+                            let branch = self
+                                .git_branches
+                                .value()
+                                .map(|branches| branches.current.clone())
+                                .filter(|branch| !branch.is_empty());
+                            inspector_kv(
+                                ui,
+                                t!("项目"),
+                                &match branch {
+                                    Some(branch) => format!("{project} · {branch}"),
+                                    None => project,
+                                },
+                            );
+                            inspector_kv(
+                                ui,
+                                t!("更新"),
+                                &relative_time(session.updated_at.as_deref()),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(session.id.as_str())
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_tertiary),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if IconButton::new(Icon::Copy, t!("复制会话 ID"))
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        self.ctx.copy_text(session.id.clone());
+                                        self.toasts.success(&self.ctx, t!("已复制会话 ID"));
+                                    }
+                                });
+                            });
+                        });
+                        inspector_section(ui, "usage", t!("用量与上下文"), |ui| {
+                            let Some(usage) = self.session_usage.value().cloned() else {
+                                inspector_empty(ui, t!("暂无用量统计。"));
+                                return;
+                            };
+                            let cache: i64 =
+                                usage.turns.iter().map(|row| row.cache_read_tokens).sum();
+                            inspector_kv(
+                                ui,
+                                t!("总 Tokens"),
+                                &crate::modules::format_compact(usage.summary.total_tokens),
+                            );
+                            inspector_kv(
+                                ui,
+                                t!("输入 / 输出"),
+                                &format!(
+                                    "{} / {}",
+                                    crate::modules::format_compact(usage.summary.prompt_tokens),
+                                    crate::modules::format_compact(usage.summary.completion_tokens)
+                                ),
+                            );
+                            if cache > 0 {
+                                inspector_kv(
+                                    ui,
+                                    t!("缓存读取"),
+                                    &crate::modules::format_compact(cache),
+                                );
+                            }
+                            inspector_kv(
+                                ui,
+                                t!("调用 / 回合"),
+                                &format!("{} / {}", usage.summary.call_count, usage.turns.len()),
+                            );
+                            let series: Vec<f64> = usage
+                                .turns
+                                .iter()
+                                .rev()
+                                .take(24)
+                                .rev()
+                                .map(|row| row.total_tokens as f64)
+                                .collect();
+                            if series.len() > 1 {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(t!("每回合 Tokens"))
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.label_tertiary),
+                                );
+                                ui.add_space(2.0);
+                                Sparkline::new(&series)
+                                    .size(ui.available_width(), 28.0)
+                                    .show(ui);
+                            }
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if let Some(model) =
+                                    session.as_ref().and_then(|s| s.model_id.clone())
+                                {
+                                    if Button::new(t!("模型下钻"))
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        self.modules.usage.preset_drill("model", &model);
+                                        self.open_module(Module::Usage);
+                                    }
+                                }
+                                if let Some(agent) =
+                                    session.as_ref().and_then(|s| s.agent_id.clone())
+                                {
+                                    if Button::new(t!("Agent 下钻"))
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        self.modules.usage.preset_drill("agent", &agent);
+                                        self.open_module(Module::Usage);
+                                    }
+                                }
+                            });
+                        });
+                        inspector_section_default(
+                            ui,
+                            "health",
+                            t!("回合与工具"),
+                            false,
+                            |ui| {
+                                let completed = self
+                                    .turns
+                                    .iter()
+                                    .filter(|turn| turn.status == "completed")
+                                    .count();
+                                let running = self
+                                    .turns
+                                    .iter()
+                                    .filter(|turn| turn.status == "running")
+                                    .count();
+                                let failed = self
+                                    .turns
+                                    .iter()
+                                    .filter(|turn| {
+                                        turn.status == "failed" || turn.status == "error"
+                                    })
+                                    .count();
+                                ui.horizontal_wrapped(|ui| {
+                                    Badge::new(format!("{} {}", t!("完成"), completed))
+                                        .tone(Tone::Success)
+                                        .bordered(false)
+                                        .show(ui);
+                                    if running > 0 {
+                                        Badge::new(format!("{} {}", t!("进行"), running))
+                                            .tone(Tone::Accent)
+                                            .bordered(false)
+                                            .show(ui);
+                                    }
+                                    if failed > 0 {
+                                        Badge::new(format!("{} {}", t!("失败"), failed))
+                                            .tone(Tone::Danger)
+                                            .bordered(false)
+                                            .show(ui);
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                let mut durations: Vec<i64> = Vec::new();
+                                for turn in &self.turns {
+                                    let times: Vec<i64> = self
+                                        .events
+                                        .iter()
+                                        .filter(|event| {
+                                            event.turn_id.as_deref() == Some(turn.id.as_str())
+                                        })
+                                        .filter_map(|event| {
+                                            event
+                                                .created_at
+                                                .as_deref()
+                                                .and_then(crate::trajectory::parse_ms)
+                                        })
+                                        .collect();
+                                    if let (Some(first), Some(last)) =
+                                        (times.iter().min(), times.iter().max())
+                                    {
+                                        if last > first {
+                                            durations.push(last - first);
+                                        }
+                                    }
+                                }
+                                if !durations.is_empty() {
+                                    let total: i64 = durations.iter().sum();
+                                    let avg = total / durations.len() as i64;
+                                    inspector_kv(
+                                        ui,
+                                        t!("平均回合"),
+                                        &format!("{:.1}s", avg as f64 / 1000.0),
+                                    );
+                                    inspector_kv(
+                                        ui,
+                                        t!("累计时长"),
+                                        &format!("{:.1}s", total as f64 / 1000.0),
+                                    );
+                                }
+                                let mut tools: Vec<(String, usize)> = Vec::new();
+                                for event in &self.events {
+                                    if event.kind != "tool.completed" {
+                                        continue;
+                                    }
+                                    let name = tool_name(event);
+                                    if crate::plan::is_plan_tool(event) || name.is_empty() {
+                                        continue;
+                                    }
+                                    match tools.iter_mut().find(|(tool, _)| *tool == name) {
+                                        Some((_, count)) => *count += 1,
+                                        None => tools.push((name, 1)),
+                                    }
+                                }
+                                tools.sort_by_key(|tool| std::cmp::Reverse(tool.1));
+                                if !tools.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(t!("工具调用"))
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                    ui.add_space(2.0);
+                                    let max = tools[0].1.max(1) as f32;
+                                    for (name, count) in tools.iter().take(5) {
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(name.as_str())
+                                                        .font(theme.font_id(TextRole::MonoSmall))
+                                                        .color(theme.palette.label_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(count.to_string())
+                                                            .font(
+                                                                theme.font_id(TextRole::MonoSmall),
+                                                            )
+                                                            .color(theme.palette.label_tertiary),
+                                                    );
+                                                    let (bar, _) = ui.allocate_exact_size(
+                                                        egui::vec2(48.0, 4.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        bar,
+                                                        2.0,
+                                                        theme.palette.surface_inset,
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        egui::Rect::from_min_size(
+                                                            bar.min,
+                                                            egui::vec2(
+                                                                48.0 * (*count as f32 / max),
+                                                                4.0,
+                                                            ),
+                                                        ),
+                                                        2.0,
+                                                        theme.palette.accent,
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(2.0);
+                                    }
+                                }
+                            },
+                        );
+                        inspector_section(ui, "file-changes", t!("文件变更"), |ui| {
+                            let changes = self.file_changes.value().cloned().unwrap_or_default();
+                            if changes.is_empty() {
+                                inspector_empty(ui, t!("本会话还没有文件写入。"));
+                                return;
+                            }
+                            let creates = changes.iter().filter(|c| c.op == "create").count();
+                            let deletes = changes.iter().filter(|c| c.op == "delete").count();
+                            let edits = changes.len() - creates - deletes;
+                            ui.horizontal_wrapped(|ui| {
+                                Badge::new(format!("{} {}", t!("新建"), creates))
+                                    .tone(Tone::Success)
+                                    .bordered(false)
+                                    .show(ui);
+                                Badge::new(format!("{} {}", t!("修改"), edits))
+                                    .tone(Tone::Warning)
+                                    .bordered(false)
+                                    .show(ui);
+                                if deletes > 0 {
+                                    Badge::new(format!("{} {}", t!("删除"), deletes))
+                                        .tone(Tone::Danger)
+                                        .bordered(false)
+                                        .show(ui);
+                                }
+                            });
+                            ui.add_space(6.0);
+                            for change in changes.iter().take(8) {
+                                let response = ListRow::new(change.path.as_str())
+                                    .icon(
+                                        danmo_ui::document::DocumentKind::from_path(&change.path)
+                                            .icon(),
+                                    )
+                                    .badge(
+                                        change.op.as_str(),
+                                        match change.op.as_str() {
+                                            "create" => Tone::Success,
+                                            "delete" => Tone::Danger,
+                                            _ => Tone::Warning,
+                                        },
+                                    )
+                                    .show(ui);
+                                if response.clicked() {
+                                    self.reveal_file(&change.path);
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
+                        inspector_section_default(ui, "ai-review", t!("AI 审查"), false, |ui| {
+                            let changes = self.file_changes.value().cloned().unwrap_or_default();
+                            if changes.is_empty() {
+                                inspector_empty(ui, t!("本会话还没有文件写入可供审查。"));
+                                return;
+                            }
+                            for change in changes.iter().take(8) {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(crate::modules::truncate(
+                                            change.path.as_str(),
+                                            26,
+                                        ))
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.label_secondary),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if IconButton::new(Icon::Refresh, t!("还原"))
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.ai_revert(
+                                                change.turn_id.clone(),
+                                                change.path.clone(),
+                                            );
+                                        }
+                                        if IconButton::new(Icon::Check, t!("接受"))
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.ai_apply(
+                                                change.turn_id.clone(),
+                                                change.path.clone(),
+                                            );
+                                        }
+                                        if IconButton::new(Icon::Code, t!("查看 diff"))
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            self.ai_show_diff(
+                                                change.turn_id.clone(),
+                                                change.path.clone(),
+                                            );
+                                        }
+                                    });
+                                });
+                                ui.add_space(2.0);
+                            }
+                        });
+                        inspector_section_default(
+                            ui,
+                            "pending",
+                            t!("待发送队列"),
+                            false,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    Badge::new(self.pending.len().to_string()).show(ui);
+                                    if !self.pending.is_empty()
+                                        && Button::danger(t!("清空"))
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                    {
+                                        pending_action = Some(PendingUiAction::Clear);
+                                    }
+                                });
+                                if self.pending.is_empty() {
+                                    inspector_empty(
+                                        ui,
+                                        t!("队列为空；运行中或等待审批时，Composer 可「排队」。"),
+                                    );
+                                    return;
+                                }
+                                for item in &self.pending {
+                                    let busy = self.pending_busy.contains(&item.id);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(crate::modules::truncate(
+                                                item.content.as_str(),
+                                                26,
+                                            ))
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(theme.palette.label_secondary),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if busy {
+                                                    Spinner::new().show(ui);
+                                                }
+                                                if IconButton::new(Icon::Trash, t!("删除"))
+                                                    .size(ControlSize::Small)
+                                                    .enabled(!busy)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    pending_action =
+                                                        Some(PendingUiAction::Delete {
+                                                            id: item.id.clone(),
+                                                        });
+                                                }
+                                                if item.status == "queued"
+                                                    && IconButton::new(Icon::ArrowUp, t!("插队"))
+                                                        .size(ControlSize::Small)
+                                                        .enabled(!busy)
+                                                        .show(ui)
+                                                        .clicked()
+                                                {
+                                                    pending_action = Some(PendingUiAction::Steer {
+                                                        id: item.id.clone(),
+                                                    });
+                                                }
+                                                Badge::new(item.status.as_str())
+                                                    .bordered(false)
+                                                    .show(ui);
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(2.0);
+                                }
+                            },
+                        );
+                        inspector_section_default(ui, "conn", t!("连接"), false, |ui| {
+                            inspector_kv(ui, t!("后端"), self.api.base());
+                            inspector_kv(ui, t!("事件"), &self.events.len().to_string());
+                            inspector_kv(
+                                ui,
+                                t!("最近事件"),
+                                &relative_time(
+                                    self.events
+                                        .last()
+                                        .and_then(|event| event.created_at.as_deref()),
+                                ),
+                            );
+                        });
+                    });
+            });
+        pending_action
+    }
+
+    /// Plan artifact session-wide; todos fall back to the active turn's latest
+    /// todowrite, exactly like the reference Plan panel.
+    fn plan_doc_resolved(&self) -> Option<crate::plan::PlanDoc> {
+        let mut doc = crate::plan::from_events(&self.events)?;
+        if doc.todos.is_empty() {
+            let turn = self
+                .traj_turn
+                .clone()
+                .or_else(|| {
+                    self.turns
+                        .iter()
+                        .rev()
+                        .find(|turn| !turn.nested && turn.status == "running")
+                        .map(|turn| turn.id.clone())
+                })
+                .or_else(|| {
+                    self.turns
+                        .iter()
+                        .rev()
+                        .find(|turn| !turn.nested)
+                        .map(|turn| turn.id.clone())
+                });
+            doc.todos = crate::plan::latest_todowrite(&self.events, turn.as_deref());
+        }
+        Some(doc)
     }
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -6755,17 +9739,19 @@ impl NativeApp {
                 .show(ui);
             return;
         };
+        if !self.terminal_bound {
+            self.terminal_bound = true;
+            self.terminal.bind_context(ui.ctx());
+        }
         if self.network {
             if !self.terminal.connected && self.terminal.idle() {
-                let base = self
-                    .api
-                    .base()
-                    .replace("https://", "wss://")
-                    .replace("http://", "ws://");
-                self.terminal.connect(format!(
-                    "{base}/projects/{project}/terminal?cols=120&rows=32"
-                ));
-                self.terminal.resize(120, 32);
+                let dir = self
+                    .projects
+                    .iter()
+                    .find(|candidate| candidate.id == project)
+                    .map(|candidate| candidate.directory.clone())
+                    .unwrap_or_else(|| self.project_directory.clone());
+                self.terminal.connect(dir);
             }
             self.terminal.poll();
         } else if !self.terminal_demo_seeded {
@@ -6773,13 +9759,24 @@ impl NativeApp {
             self.terminal
                 .feed("$ cargo test --workspace\r\n\x1b[32mtest result: ok\x1b[0m\r\n$ ");
         }
+
+        let focus_id = ui.make_persistent_id("native-terminal-focus");
+        let focused = ui.memory(|memory| memory.has_focus(focus_id));
+        let at_bottom = self.terminal.at_bottom();
+        // Fit the PTY to the panel using mono cell metrics over the space left
+        // after chrome, so shell output wraps at the real panel width.
+        let font = theme.font_id(TextRole::MonoSmall);
+
         let mut reconnect = false;
         let mut clear = false;
+        let mut copy = false;
+        let mut interrupt = false;
+        let mut toggle_find = false;
         ui.horizontal(|ui| {
             Badge::new(if self.terminal.connected {
-                "已连接"
+                t!("已连接")
             } else {
-                "未连接"
+                t!("未连接")
             })
             .tone(if self.terminal.connected {
                 Tone::Success
@@ -6788,7 +9785,35 @@ impl NativeApp {
             })
             .bordered(false)
             .show(ui);
+            if !focused {
+                ui.label(
+                    RichText::new(t!("点击终端直接输入"))
+                        .font(theme.font_id(TextRole::Caption))
+                        .color(theme.palette.label_quaternary),
+                );
+            }
+            let caption = self
+                .terminal
+                .title()
+                .unwrap_or_else(|| self.project_directory.clone());
+            if !caption.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(caption)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    )
+                    .truncate(),
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::new(t!("重连"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    reconnect = true;
+                }
                 if Button::new(t!("清屏"))
                     .size(ControlSize::Small)
                     .show(ui)
@@ -6796,12 +9821,36 @@ impl NativeApp {
                 {
                     clear = true;
                 }
-                if Button::new(t!("重连"))
+                if IconButton::new(Icon::Stop, t!("中断 (Ctrl+C)"))
+                    .size(ControlSize::Small)
+                    .enabled(self.terminal.connected)
+                    .show(ui)
+                    .clicked()
+                {
+                    interrupt = true;
+                }
+                if IconButton::new(Icon::Copy, t!("复制输出"))
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
                 {
-                    reconnect = true;
+                    copy = true;
+                }
+                if !at_bottom
+                    && IconButton::new(Icon::ArrowDown, t!("回到底部"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    self.terminal.scroll_to_bottom();
+                }
+                if IconButton::new(Icon::Search, t!("查找输出"))
+                    .size(ControlSize::Small)
+                    .selected(self.terminal_find_open)
+                    .show(ui)
+                    .clicked()
+                {
+                    toggle_find = true;
                 }
             });
         });
@@ -6811,63 +9860,215 @@ impl NativeApp {
         if reconnect {
             self.terminal.disconnect();
         }
-        ui.add_space(6.0);
-        let lines = self.terminal.visible_lines();
-        ScrollArea::vertical()
-            .id_salt("native-terminal")
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for line in &lines {
-                    let mut job = egui::text::LayoutJob::default();
-                    for span in &line.spans {
-                        job.append(
-                            span.text.as_str(),
-                            0.0,
-                            egui::TextFormat {
-                                font_id: theme.font_id(TextRole::MonoSmall),
-                                color: ansi_color(span.color, theme),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    if line.spans.is_empty() {
-                        job.append(
-                            " ",
-                            0.0,
-                            egui::TextFormat {
-                                font_id: theme.font_id(TextRole::MonoSmall),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    ui.add(egui::Label::new(job).selectable(true));
-                }
-            });
-        ui.add_space(6.0);
-        let mut submit = false;
-        ui.horizontal(|ui| {
-            let response = TextInput::new(&mut self.terminal.input)
-                .hint("输入命令，Enter 发送")
+        if copy {
+            self.ctx.copy_text(self.terminal.output_text());
+            self.toasts.success(&self.ctx, t!("已复制终端输出"));
+        }
+        if interrupt {
+            self.terminal.send_input("\x03");
+        }
+        if toggle_find {
+            self.terminal_find_open = !self.terminal_find_open;
+            self.terminal_find_active = 0;
+        }
+        if let Some(error) = self.terminal.error.clone() {
+            ui.add_space(6.0);
+            Notice::danger(t!("终端不可用"))
+                .body(error.as_str())
                 .show(ui);
-            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
+        }
+
+        let query = if self.terminal_find_open {
+            self.terminal_find.trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let matches = self.terminal.find_matches(&query);
+        if self.terminal_find_active >= matches.len() {
+            self.terminal_find_active = 0;
+        }
+        if self.terminal_find_open {
+            ui.add_space(6.0);
+            let mut prev = false;
+            let mut next = false;
+            let mut close = false;
+            field_row(
+                ui,
+                |ui| {
+                    TextInput::new(&mut self.terminal_find)
+                        .icon(Icon::Search)
+                        .placeholder(t!("查找输出"))
+                        .accessible_name("查找输出")
+                        .show(ui)
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        if IconButton::new(Icon::Close, t!("关闭查找"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        if IconButton::new(Icon::ArrowDown, t!("下一处匹配"))
+                            .size(ControlSize::Small)
+                            .enabled(!matches.is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            next = true;
+                        }
+                        if IconButton::new(Icon::ArrowUp, t!("上一处匹配"))
+                            .size(ControlSize::Small)
+                            .enabled(!matches.is_empty())
+                            .show(ui)
+                            .clicked()
+                        {
+                            prev = true;
+                        }
+                        if !query.is_empty() {
+                            Badge::new(if matches.is_empty() {
+                                t!("无匹配").to_owned()
+                            } else {
+                                format!("{} {}", matches.len(), t!("处匹配"))
+                            })
+                            .tone(if matches.is_empty() {
+                                Tone::Warning
+                            } else {
+                                Tone::Accent
+                            })
+                            .bordered(false)
+                            .show(ui);
+                        }
+                    });
+                },
+            );
+            if prev && !matches.is_empty() {
+                self.terminal_find_active = if self.terminal_find_active == 0 {
+                    matches.len() - 1
+                } else {
+                    self.terminal_find_active - 1
+                };
+                self.terminal_scroll_to = Some(matches[self.terminal_find_active]);
             }
-            if Button::primary(t!("发送"))
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                submit = true;
+            if next && !matches.is_empty() {
+                self.terminal_find_active = (self.terminal_find_active + 1) % matches.len();
+                self.terminal_scroll_to = Some(matches[self.terminal_find_active]);
             }
-        });
-        if submit {
-            let input = std::mem::take(&mut self.terminal.input);
-            self.terminal.send_input(&format!("{input}\r"));
+            if close {
+                self.terminal_find_open = false;
+            }
+        }
+        ui.add_space(6.0);
+        let term_rect = if self.terminal.is_empty() {
+            EmptyState::new(Icon::Terminal, t!("等待终端输出"))
+                .description(t!("连接项目 shell 后，输出会显示在这里。"))
+                .show(ui);
+            ui.min_rect()
+        } else {
+            if let Some(line) = self.terminal_scroll_to.take() {
+                self.terminal.scroll_to_line(line);
+            }
+            self.terminal.render(ui, focused, &font, &query)
+        };
+        // Direct typing: click the terminal to focus it, then keys go to the
+        // PTY like a real terminal; unhandled events (copy, shortcuts) pass on.
+        {
+            let term = ui.interact(term_rect, focus_id, egui::Sense::click());
+            // Focus on press: egui clears press_origin by the release frame.
+            if term.hovered() && ui.input(|input| input.pointer.any_pressed()) {
+                term.request_focus();
+            }
+            eprintln!(
+                "DBG term clicked={} has_focus={}",
+                term.clicked(),
+                term.has_focus()
+            );
+            if term.has_focus() {
+                let mut outgoing: Vec<String> = Vec::new();
+                let mut copy_selection = false;
+                ui.input_mut(|input| {
+                    let mut consumed = vec![false; input.events.len()];
+                    for (index, event) in input.events.iter().enumerate() {
+                        match event {
+                            egui::Event::Text(text) => {
+                                outgoing.push(text.clone());
+                                consumed[index] = true;
+                            }
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } => {
+                                if modifiers.ctrl && !modifiers.command {
+                                    if *key == egui::Key::C && self.terminal.has_selection() {
+                                        copy_selection = true;
+                                        consumed[index] = true;
+                                    } else if let Some(ch) = terminal_ctrl_char(*key) {
+                                        outgoing.push(ch.to_string());
+                                        consumed[index] = true;
+                                    }
+                                } else if !modifiers.command && !modifiers.alt && !modifiers.ctrl {
+                                    if *key == egui::Key::Escape && self.terminal.has_selection() {
+                                        self.terminal.clear_selection();
+                                        consumed[index] = true;
+                                    } else if let Some(seq) = self.terminal.key_seq(*key) {
+                                        outgoing.push(seq);
+                                        consumed[index] = true;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut index = 0;
+                    input.events.retain(|_| {
+                        let keep = !consumed[index];
+                        index += 1;
+                        keep
+                    });
+                });
+                for chunk in outgoing {
+                    self.terminal.send_input(&chunk);
+                }
+                // Clipboard writes need the ctx lock; never call them inside
+                // input_mut (it already holds the write lock).
+                if copy_selection {
+                    let text = self.terminal.selection_text();
+                    self.ctx.copy_text(text);
+                    self.toasts.success(&self.ctx, t!("已复制选中"));
+                }
+            }
         }
     }
 
     fn trajectory_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        if let Some(turn_id) = self.traj_turn.clone() {
+            ui.horizontal(|ui| {
+                Badge::new(t!("当前回合"))
+                    .tone(Tone::Accent)
+                    .bordered(false)
+                    .show(ui);
+                if let Some(turn) = self.turns.iter().find(|turn| turn.id == turn_id) {
+                    ui.label(
+                        RichText::new(crate::modules::truncate(turn.goal.as_str(), 48))
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Button::new(t!("全部回合"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.traj_turn = None;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
         TextInput::new(&mut self.traj_filter)
             .hint("过滤轨迹")
             .icon(Icon::Search)
@@ -6878,6 +10079,9 @@ impl NativeApp {
         } else {
             trajectory::groups(&self.events, self.traj_fold_tools)
         };
+        if let Some(turn_id) = &self.traj_turn {
+            groups.retain(|group| &group.turn_id == turn_id);
+        }
         let filter = self.traj_filter.trim().to_lowercase();
         if !filter.is_empty() {
             for group in &mut groups {
@@ -6903,30 +10107,35 @@ impl NativeApp {
             let total = (end - start).max(1);
             let zoom = self.traj_zoom.clamp(1.0, 12.0);
             let width = ui.available_width() * zoom;
-            let mut rect = egui::Rect::NOTHING;
             egui::ScrollArea::horizontal()
                 .id_salt("native-traj-gantt")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::Vec2::new(width, 26.0), egui::Sense::hover());
-                    rect = r;
+                    // A thin rail with one segment per turn: neighbouring turns
+                    // keep a hairline of track between them, and the segment
+                    // under the pointer lifts out of the rail.
+                    let (track, _) =
+                        ui.allocate_exact_size(egui::Vec2::new(width, 18.0), egui::Sense::hover());
+                    let rail = egui::Rect::from_center_size(
+                        track.center(),
+                        egui::Vec2::new(track.width(), 6.0),
+                    );
                     ui.painter().rect_filled(
-                        rect,
-                        egui::CornerRadius::same(4),
+                        rail,
+                        egui::CornerRadius::same(2),
                         theme.palette.surface_inset,
                     );
                     for (index, group) in groups.iter().enumerate() {
                         if group.start_ms == i64::MAX {
                             continue;
                         }
-                        let x0 = rect.left()
-                            + ((group.start_ms - start) as f32 / total as f32) * rect.width();
-                        let x1 = rect.left()
-                            + ((group.end_ms - start) as f32 / total as f32) * rect.width();
+                        let x0 = rail.left()
+                            + ((group.start_ms - start) as f32 / total as f32) * rail.width();
+                        let x1 = rail.left()
+                            + ((group.end_ms - start) as f32 / total as f32) * rail.width();
                         let bar = egui::Rect::from_min_max(
-                            egui::Pos2::new(x0, rect.top() + 5.0),
-                            egui::Pos2::new(x1.max(x0 + 3.0), rect.bottom() - 5.0),
+                            egui::Pos2::new(x0 + 1.0, rail.top()),
+                            egui::Pos2::new((x1 - 1.0).max(x0 + 3.0), rail.bottom()),
                         );
                         let color = match group.status.as_str() {
                             "failed" | "error" => theme.palette.danger,
@@ -6939,27 +10148,58 @@ impl NativeApp {
                             ui.scope_id().with(("native-traj-bar", index)),
                             egui::Sense::click(),
                         );
-                        ui.painter()
-                            .rect_filled(bar, egui::CornerRadius::same(2), color);
+                        let hovered = response.hovered();
+                        ui.painter().rect_filled(
+                            bar,
+                            egui::CornerRadius::same(2),
+                            if hovered {
+                                color
+                            } else {
+                                color.gamma_multiply(190.0 / 255.0)
+                            },
+                        );
+                        if hovered {
+                            ui.painter().rect_stroke(
+                                bar.expand(2.0),
+                                egui::CornerRadius::same(4),
+                                Stroke::new(1.0, color.gamma_multiply(90.0 / 255.0)),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
                         let seconds = (group.end_ms - group.start_ms).max(0) / 1000;
-                        let clicked = response.clicked();
-                        response.on_hover_text(format!(
-                            "{} · {}s · {} 行",
-                            group.turn_id,
-                            seconds,
+                        let tip = format!(
+                            "回合 {} · {} · {} 行",
+                            index + 1,
+                            duration(seconds),
                             group.rows.len()
-                        ));
-                        if clicked {
+                        );
+                        let response = Tooltip::new(tip.as_str())
+                            .show(&response)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.clicked() {
                             self.drill_stack.push(group.turn_id.clone());
                         }
                     }
                 });
-            let _ = rect;
             ui.add_space(6.0);
         }
 
         ui.horizontal(|ui| {
             Badge::new(format!("{row_count} 行")).show(ui);
+            let turns = groups
+                .iter()
+                .filter(|group| group.start_ms != i64::MAX)
+                .count();
+            if let (Some(start), Some(end)) = (span_start, span_end) {
+                ui.label(
+                    RichText::new(format!(
+                        "{turns} 回合 · {}",
+                        duration((end - start).max(0) / 1000)
+                    ))
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                    .color(theme.palette.label_quaternary),
+                );
+            }
             if self.traj_fold_tools {
                 Badge::new("工具已折叠").bordered(false).show(ui);
             }
@@ -6993,7 +10233,6 @@ impl NativeApp {
             });
         });
         ui.add_space(6.0);
-
         if self.compose_open {
             Notice::info(t!("新会话还没有轨迹"))
                 .body(t!("发送第一条消息后，这里会按回合列出事件。"))
@@ -7038,8 +10277,8 @@ impl NativeApp {
                         }
                         if !goal.is_empty() {
                             ui.label(
-                                RichText::new(truncate(goal.as_str(), 48))
-                                    .size(12.0)
+                                RichText::new(crate::modules::truncate(goal.as_str(), 48))
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                     .color(theme.palette.label_secondary),
                             );
                         }
@@ -7059,7 +10298,7 @@ impl NativeApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(path.as_str())
-                        .size(12.0)
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(theme.palette.label_secondary),
                 );
                 if *staged {
@@ -7086,10 +10325,31 @@ impl NativeApp {
                 return None;
             }
             if let Some(diff) = &self.diff {
-                ScrollArea::vertical()
-                    .id_salt("native-git-diff")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| render_patch(ui, theme, diff));
+                if diff.binary {
+                    Notice::warning(t!("二进制文件"))
+                        .body(t!("该文件没有可显示的文本 diff。"))
+                        .show(ui);
+                } else {
+                    if diff.untracked {
+                        Notice::info(t!("未跟踪文件"))
+                            .body(t!("该文件尚未加入 git，diff 显示的是完整内容。"))
+                            .show(ui);
+                        ui.add_space(6.0);
+                    }
+                    if diff.truncated {
+                        Notice::warning(t!("Diff 已截断")).show(ui);
+                        ui.add_space(6.0);
+                    }
+                    if !diff.error.is_empty() {
+                        Notice::danger(t!("Diff 不可用"))
+                            .body(diff.error.as_str())
+                            .show(ui);
+                    } else if let Some(view) = &mut self.diff_view {
+                        view.show(ui);
+                    } else {
+                        Skeleton::new(ui.available_width(), 14.0).show(ui);
+                    }
+                }
             } else {
                 Skeleton::new(ui.available_width(), 14.0).show(ui);
             }
@@ -7198,37 +10458,115 @@ impl NativeApp {
         }
 
         let mut clicked = None;
+        TextInput::new(&mut self.changes_filter)
+            .icon(Icon::Search)
+            .placeholder(t!("筛选变更"))
+            .accessible_name("筛选变更")
+            .show(ui);
+        ui.add_space(8.0);
+        let query = self.changes_filter.trim().to_lowercase();
+        let matches = |change: &GitFileChangeDto| {
+            query.is_empty()
+                || change.file.to_lowercase().contains(&query)
+                || change
+                    .orig_file
+                    .as_deref()
+                    .is_some_and(|orig| orig.to_lowercase().contains(&query))
+        };
+        let staged: Vec<&GitFileChangeDto> = changes
+            .changes
+            .iter()
+            .filter(|change| change.staged && matches(change))
+            .collect();
+        let unstaged: Vec<&GitFileChangeDto> = changes
+            .changes
+            .iter()
+            .filter(|change| !change.staged && matches(change))
+            .collect();
+        let mut stage_all = None;
+        let mut copy_path = None;
         ScrollArea::vertical()
             .id_salt("native-git-changes")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for change in &changes.changes {
-                    let tone = git_status_tone(&change.status);
-                    let trailing = if change.staged { "已暂存" } else { "" };
-                    let mut staged = change.staged;
-                    let mut stage_request = None;
+                for (title, items, stage_target) in [
+                    (t!("已暂存"), &staged, false),
+                    (t!("未暂存"), &unstaged, true),
+                ] {
+                    if items.is_empty() {
+                        continue;
+                    }
                     ui.horizontal(|ui| {
-                        if Checkbox::new(&mut staged, "").show(ui).changed() {
-                            stage_request = Some((change.file.clone(), staged));
-                        }
-                        if ListRow::new(change.file.as_str())
-                            .icon(Icon::FileText)
-                            .badge(change.status.as_str(), tone)
-                            .trailing(trailing)
+                        ui.label(
+                            RichText::new(title)
+                                .font(theme.font_id(TextRole::Caption))
+                                .strong()
+                                .color(theme.palette.label_secondary),
+                        );
+                        Badge::new(items.len().to_string()).bordered(false).show(ui);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if Button::new(if stage_target {
+                                t!("全部暂存")
+                            } else {
+                                t!("全部取消")
+                            })
+                            .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
-                        {
-                            clicked = Some(ChangesUiAction::Open {
-                                path: change.file.clone(),
-                                staged: change.staged,
+                            {
+                                stage_all = Some(stage_target);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    for change in items {
+                        let tone = git_status_tone(&change.status);
+                        let mut staged_state = change.staged;
+                        let mut stage_request = None;
+                        let label = if let Some(orig) = &change.orig_file {
+                            format!("{} ← {}", change.file, orig)
+                        } else {
+                            change.file.clone()
+                        };
+                        ui.horizontal(|ui| {
+                            if Checkbox::new(&mut staged_state, "").show(ui).changed() {
+                                stage_request = Some((change.file.clone(), staged_state));
+                            }
+                            let response = ListRow::new(label.as_str())
+                                .icon(DocumentKind::from_path(&change.file).icon())
+                                .badge(change.status.as_str(), tone)
+                                .show(ui);
+                            if response.clicked() {
+                                clicked = Some(ChangesUiAction::Open {
+                                    path: change.file.clone(),
+                                    staged: change.staged,
+                                });
+                            }
+                            let path = change.file.clone();
+                            response.context_menu(|ui| {
+                                if menu_item(ui, t!("复制路径"), Some(Icon::Copy), None, true)
+                                    .clicked()
+                                {
+                                    copy_path = Some(path.clone());
+                                }
+                            });
+                        });
+                        if let Some((path, staged_state)) = stage_request {
+                            clicked = Some(ChangesUiAction::Stage {
+                                path,
+                                staged: staged_state,
                             });
                         }
-                    });
-                    if let Some((path, staged)) = stage_request {
-                        clicked = Some(ChangesUiAction::Stage { path, staged });
                     }
+                    ui.add_space(8.0);
                 }
             });
+        if let Some(stage) = stage_all {
+            clicked = Some(ChangesUiAction::StageAll { stage });
+        }
+        if let Some(path) = copy_path {
+            clicked = Some(ChangesUiAction::CopyPath { path });
+        }
         if let Some(project) = self.current_project() {
             let api = self.api.clone();
             let ctx = self.ctx.clone();
@@ -7238,128 +10576,132 @@ impl NativeApp {
             let ctx = self.ctx.clone();
             self.git_creds.ensure(&ctx, move || api.git_credentials());
         }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("远程")
-                    .size(12.0)
-                    .color(theme.palette.label_tertiary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if Button::new("添加远程")
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    self.remote_open = true;
-                }
-            });
-        });
-        ui.add_space(4.0);
-        let remotes = self.git_remotes.value().cloned().unwrap_or_default();
-        for remote in &remotes.remotes {
-            ui.horizontal(|ui| {
-                Badge::new(remote.name.as_str()).tone(Tone::Accent).show(ui);
-                ui.label(
-                    RichText::new(truncate(remote.fetch_url.as_str(), 40))
-                        .size(11.0)
-                        .color(theme.palette.label_quaternary),
-                );
-            });
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("凭据")
-                    .size(12.0)
-                    .color(theme.palette.label_tertiary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if Button::new("添加凭据")
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    self.cred_open = true;
-                }
-            });
-        });
-        ui.add_space(4.0);
-        let creds = self.git_creds.value().cloned().unwrap_or_default();
-        for cred in &creds.credentials {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(cred.host.as_str())
-                        .size(11.0)
-                        .color(theme.palette.label_secondary),
-                );
-                Badge::new(if cred.has_token {
-                    "已存 token"
-                } else {
-                    "无 token"
-                })
-                .bordered(false)
-                .show(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if IconButton::new(Icon::Trash, "删除凭据")
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.cred_delete = Some(cred.host.clone());
-                    }
-                });
-            });
-            if self.cred_delete.as_deref() == Some(cred.host.as_str()) {
+        Collapse::new("native-git-remote-creds", t!("远程与凭据"))
+            .open(false)
+            .show(ui, |ui| {
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("删除该凭据？")
-                            .size(11.0)
-                            .color(theme.palette.label_secondary),
+                        RichText::new("远程")
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
                     );
-                    if Button::new(t!("取消"))
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.cred_delete = None;
-                    }
-                    if Button::danger(t!("删除"))
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.cred_delete = None;
-                        if self.network {
-                            let api = self.api.clone();
-                            let tx = self.tx.clone();
-                            let ctx = self.ctx.clone();
-                            let host = cred.host.clone();
-                            std::thread::spawn(move || {
-                                let result = api.git_delete_credential(&host);
-                                let message = match result {
-                                    Ok(()) => Loaded::Toast {
-                                        success: true,
-                                        message: "已删除凭据".to_owned(),
-                                    },
-                                    Err(error) => Loaded::Toast {
-                                        success: false,
-                                        message: error,
-                                    },
-                                };
-                                let _ = tx.send(message);
-                                if let Ok(creds) = api.git_credentials() {
-                                    let _ = tx.send(Loaded::GitCreds { creds });
-                                }
-                                ctx.request_repaint();
-                            });
-                        } else {
-                            self.toasts.success(&self.ctx, "已删除凭据（演示数据）");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if Button::new("添加远程")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.remote_open = true;
                         }
-                    }
+                    });
                 });
-            }
-        }
+                ui.add_space(4.0);
+                let remotes = self.git_remotes.value().cloned().unwrap_or_default();
+                for remote in &remotes.remotes {
+                    ui.horizontal(|ui| {
+                        Badge::new(remote.name.as_str()).tone(Tone::Accent).show(ui);
+                        ui.label(
+                            RichText::new(crate::modules::truncate(remote.fetch_url.as_str(), 40))
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_quaternary),
+                        );
+                    });
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("凭据")
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if Button::new("添加凭据")
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.cred_open = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let creds = self.git_creds.value().cloned().unwrap_or_default();
+                for cred in &creds.credentials {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(cred.host.as_str())
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
+                        );
+                        Badge::new(if cred.has_token {
+                            "已存 token"
+                        } else {
+                            "无 token"
+                        })
+                        .bordered(false)
+                        .show(ui);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if IconButton::new(Icon::Trash, "删除凭据")
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.cred_delete = Some(cred.host.clone());
+                            }
+                        });
+                    });
+                    if self.cred_delete.as_deref() == Some(cred.host.as_str()) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("删除该凭据？")
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                    .color(theme.palette.label_secondary),
+                            );
+                            if Button::new(t!("取消"))
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.cred_delete = None;
+                            }
+                            if Button::danger(t!("删除"))
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.cred_delete = None;
+                                if self.network {
+                                    let api = self.api.clone();
+                                    let tx = self.tx.clone();
+                                    let ctx = self.ctx.clone();
+                                    let host = cred.host.clone();
+                                    std::thread::spawn(move || {
+                                        let result = api.git_delete_credential(&host);
+                                        let message = match result {
+                                            Ok(()) => Loaded::Toast {
+                                                success: true,
+                                                message: "已删除凭据".to_owned(),
+                                            },
+                                            Err(error) => Loaded::Toast {
+                                                success: false,
+                                                message: error,
+                                            },
+                                        };
+                                        let _ = tx.send(message);
+                                        if let Ok(creds) = api.git_credentials() {
+                                            let _ = tx.send(Loaded::GitCreds { creds });
+                                        }
+                                        ctx.request_repaint();
+                                    });
+                                } else {
+                                    self.toasts.success(&self.ctx, "已删除凭据（演示数据）");
+                                }
+                            }
+                        });
+                    }
+                }
+            });
         self.remote_dialog(ui);
         self.cred_dialog(ui);
         if self.commit_open {
@@ -7369,6 +10711,35 @@ impl NativeApp {
             danmo_ui::widgets::Dialog::new("native-git-commit", "提交变更")
                 .width(440.0)
                 .show(&ui.ctx().clone(), &mut open, |ui| {
+                    let staged_count = self
+                        .changes
+                        .as_ref()
+                        .map(|changes| {
+                            changes
+                                .changes
+                                .iter()
+                                .filter(|change| change.staged)
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    ui.horizontal(|ui| {
+                        Badge::new(format!("{staged_count} 已暂存"))
+                            .tone(if staged_count > 0 {
+                                Tone::Success
+                            } else {
+                                Tone::Warning
+                            })
+                            .bordered(false)
+                            .show(ui);
+                        if staged_count == 0 {
+                            ui.label(
+                                RichText::new(t!("先暂存要提交的文件"))
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(theme.palette.label_tertiary),
+                            );
+                        }
+                    });
+                    ui.add_space(8.0);
                     TextInput::new(&mut self.commit_message)
                         .label(t!("提交信息"))
                         .multiline(3)
@@ -7532,130 +10903,104 @@ impl NativeApp {
         }
     }
 
+    fn web_panel(&mut self, ui: &mut egui::Ui) {
+        let panel = self
+            .web
+            .get_or_insert_with(|| danmo_webview::WebViewPanel::new("about:blank"));
+        panel.show(ui);
+    }
+
+    fn open_file_in_browser(&mut self, path: &str) {
+        let url = if self.network {
+            let Some(project) = self.current_project() else {
+                self.toasts.danger(&self.ctx, t!("当前会话没有关联项目"));
+                return;
+            };
+            self.api.raw_file_url(&project, path)
+        } else {
+            format!(
+                "data:text/html;base64,{}",
+                crate::attach::encode_base64(self.file_raw.as_bytes())
+            )
+        };
+        let panel = self
+            .web
+            .get_or_insert_with(|| danmo_webview::WebViewPanel::new(url.clone()));
+        panel.navigate(url);
+        self.open_right_tab(TAB_BROWSER);
+    }
+
     fn file_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
-        if let Some(selected) = self.file_selected.clone() {
-            let mut back = false;
-            ui.horizontal(|ui| {
-                if IconButton::new(Icon::ChevronLeft, t!("返回文件列表"))
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    back = true;
-                }
-                ui.label(
-                    RichText::new(selected.as_str())
-                        .size(12.0)
-                        .color(theme.palette.label_secondary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !matches!(self.file_preview, Some(FilePreview::Binary))
-                        && IconButton::new(Icon::Code, "编辑文件")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                    {
-                        self.file_edit = Some((selected.clone(), self.file_raw.clone()));
-                    }
-                });
-            });
-            if back {
-                self.file_edit = None;
-                return Some(FileUiAction::Back);
-            }
-            ui.add_space(8.0);
-            if let Some((path, content)) = self.file_edit.as_mut() {
-                if path == &selected {
-                    TextInput::new(content)
-                        .label(t!("内容"))
-                        .multiline(16)
-                        .show(ui);
-                    ui.add_space(8.0);
-                    let mut save = false;
-                    let mut cancel = false;
-                    ui.horizontal(|ui| {
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                        if Button::primary(t!("保存")).show(ui).clicked() {
-                            save = true;
-                        }
-                    });
-                    if cancel {
-                        self.file_edit = None;
-                    } else if save {
-                        let (path, content) = self.file_edit.take().unwrap();
-                        if let Some(project) = self.current_project() {
-                            if self.network {
-                                let api = self.api.clone();
-                                let tx = self.tx.clone();
-                                let ctx = self.ctx.clone();
-                                let reload_path = path.clone();
-                                std::thread::spawn(move || {
-                                    let message = match api.write_file(&project, &path, &content) {
-                                        Ok(()) => Loaded::Toast {
-                                            success: true,
-                                            message: format!("已保存 {path}"),
-                                        },
-                                        Err(error) => Loaded::Toast {
-                                            success: false,
-                                            message: error,
-                                        },
-                                    };
-                                    let _ = tx.send(message);
-                                    let _ = tx.send(Loaded::FileReload { path: reload_path });
-                                    ctx.request_repaint();
-                                });
-                            } else {
-                                self.file_raw = content.clone();
-                                self.file_preview = Some(file_preview(&FileContentDto {
-                                    content,
-                                    path: path.clone(),
-                                    ..Default::default()
-                                }));
-                                self.toasts.success(&self.ctx, "已保存（演示数据）");
-                            }
-                        }
-                    }
-                    return None;
-                }
-            }
-            if self.files_loading {
-                Skeleton::new(ui.available_width(), 14.0).show(ui);
-                return None;
-            }
-            if let Some(error) = &self.files_error {
-                Notice::danger(t!("读取文件失败"))
-                    .body(error.as_str())
-                    .show(ui);
-                return None;
-            }
-            ScrollArea::vertical()
-                .id_salt("native-file-preview")
-                .auto_shrink([false, false])
-                .show(ui, |ui| match &mut self.file_preview {
-                    Some(FilePreview::Markdown(markdown)) => markdown.show(ui),
-                    Some(FilePreview::Code(code)) => code.show(ui),
-                    Some(FilePreview::Text(text)) => {
-                        ui.label(
-                            RichText::new(text.as_str())
-                                .size(12.0)
-                                .color(theme.palette.label_secondary),
-                        );
-                    }
-                    Some(FilePreview::Binary) => {
-                        Notice::warning(t!("二进制文件"))
-                            .body(t!("当前只预览文本与 Markdown 文件。"))
-                            .show(ui);
-                    }
-                    None => {
-                        Skeleton::new(ui.available_width(), 14.0).show(ui);
-                    }
-                });
+        // Files tab: directory list on the left, file content on the right
+        // (replaces the old list ⇄ preview navigation).
+        let rect = ui.available_rect_before_wrap();
+        if rect.width() < 120.0 || rect.height() < 40.0 {
             return None;
         }
+        ui.allocate_exact_size(rect.size(), egui::Sense::hover());
 
+        let min_tree = 150.0;
+        let min_view = 220.0;
+        let divider_w = 7.0;
+        let max_tree = (rect.width() - min_view - divider_w).max(min_tree);
+        let mut tree_w = self.files_tree_width.clamp(min_tree, max_tree);
+
+        let divider_rect = egui::Rect::from_min_size(
+            egui::Pos2::new(rect.left() + tree_w, rect.top()),
+            egui::Vec2::new(divider_w, rect.height()),
+        );
+        let divider = ui.interact(
+            divider_rect,
+            ui.scope_id().with("native-files-divider"),
+            egui::Sense::drag(),
+        );
+        if divider.hovered() || divider.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if divider.dragged() {
+            tree_w = (tree_w + divider.drag_delta().x).clamp(min_tree, max_tree);
+        }
+        self.files_tree_width = tree_w;
+
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::Pos2::new(divider_rect.center().x - 0.5, divider_rect.top() + 6.0),
+                egui::Vec2::new(1.0, (divider_rect.height() - 12.0).max(0.0)),
+            ),
+            egui::CornerRadius::ZERO,
+            theme.palette.border_hairline,
+        );
+
+        let tree_rect = egui::Rect::from_min_max(
+            rect.min,
+            egui::Pos2::new(rect.left() + tree_w, rect.bottom()),
+        );
+        let view_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(rect.left() + tree_w + divider_w, rect.top()),
+            rect.max,
+        );
+
+        let action = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(tree_rect)
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| self.file_list_pane(ui, theme),
+            )
+            .inner;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(view_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| self.file_view_pane(ui, theme),
+        );
+        action
+    }
+
+    fn file_list_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
         let mut header_action = None;
+        // Reference file-panel bar is 48pt; the tree scrolls beneath it.
+        ui.add_space(9.0);
         ui.horizontal(|ui| {
             let path = if self.files_path.is_empty() {
                 "/"
@@ -7664,7 +11009,7 @@ impl NativeApp {
             };
             ui.label(
                 RichText::new(path)
-                    .size(12.0)
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                     .color(theme.palette.label_secondary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -7685,10 +11030,16 @@ impl NativeApp {
                 }
             });
         });
+        ui.add_space(9.0);
         if header_action.is_some() {
             return header_action;
         }
-        ui.add_space(6.0);
+        TextInput::new(&mut self.files_filter)
+            .icon(Icon::Search)
+            .placeholder(t!("筛选文件"))
+            .accessible_name("筛选文件")
+            .show(ui);
+        ui.add_space(8.0);
 
         if let Some(error) = &self.files_error {
             Notice::danger(t!("读取目录失败"))
@@ -7709,15 +11060,33 @@ impl NativeApp {
         }
 
         let mut clicked = None;
+        let selected = self.file_selected.clone();
+        let query = self.files_filter.trim().to_lowercase();
+        let visible: Vec<&FileNodeDto> = self
+            .files
+            .iter()
+            .filter(|node| {
+                query.is_empty()
+                    || node.name.to_lowercase().contains(&query)
+                    || node.path.to_lowercase().contains(&query)
+            })
+            .collect();
+        if visible.is_empty() {
+            EmptyState::new(Icon::Search, t!("没有匹配文件"))
+                .description(t!("尝试缩短文件名或清除筛选。"))
+                .show(ui);
+            return None;
+        }
         ScrollArea::vertical()
             .id_salt("native-file-list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for node in &self.files {
+                ui.set_width(ui.available_width());
+                for node in visible {
                     let icon = if node.is_dir {
                         Icon::Folder
                     } else {
-                        Icon::FileText
+                        DocumentKind::from_path(&node.path).icon()
                     };
                     let trailing = if node.is_dir {
                         String::new()
@@ -7727,6 +11096,7 @@ impl NativeApp {
                     if ListRow::new(node.name.as_str())
                         .icon(icon)
                         .trailing(trailing.as_str())
+                        .selected(selected.as_deref() == Some(node.path.as_str()))
                         .show(ui)
                         .clicked()
                     {
@@ -7741,8 +11111,245 @@ impl NativeApp {
         clicked
     }
 
+    fn file_view_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.add_space(9.0);
+        let Some(selected) = self.file_selected.clone() else {
+            EmptyState::new(Icon::FileText, t!("选择一个文件查看内容"))
+                .description(t!("左侧选择一个文件，内容会显示在这里。"))
+                .show(ui);
+            return;
+        };
+
+        let mut close = false;
+        let mut open_browser = false;
+        let html = selected.to_ascii_lowercase().ends_with(".html")
+            || selected.to_ascii_lowercase().ends_with(".htm");
+        ui.horizontal(|ui| {
+            if let Some(preview) = &self.file_preview {
+                Badge::new(preview.kind().label()).bordered(false).show(ui);
+            }
+            if self
+                .file_edit
+                .as_ref()
+                .is_some_and(|(path, _)| path == &selected)
+            {
+                Badge::new(t!("编辑中"))
+                    .tone(Tone::Warning)
+                    .bordered(false)
+                    .show(ui);
+            }
+            let path_max = (ui.available_width() - 220.0).max(80.0);
+            let shown_path = clamp_text_width(
+                ui,
+                selected.as_str(),
+                &theme.font_id(TextRole::Caption),
+                path_max,
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(shown_path)
+                        .font(theme.font_id(TextRole::Caption))
+                        .color(theme.palette.label_secondary),
+                )
+                .truncate(),
+            )
+            .on_hover_text(selected.as_str());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if IconButton::new(Icon::Close, t!("关闭文件"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    close = true;
+                }
+                if IconButton::new(Icon::Copy, t!("复制路径"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.ctx.copy_text(selected.clone());
+                    self.toasts.success(&self.ctx, t!("已复制路径"));
+                }
+                if html
+                    && IconButton::new(Icon::ExternalLink, t!("在浏览器中打开"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    open_browser = true;
+                }
+                if let Some(FilePreview::Markdown { show_source, .. }) = &mut self.file_preview {
+                    let (icon, label) = if *show_source {
+                        (Icon::FileText, t!("查看预览"))
+                    } else {
+                        (Icon::Code, t!("查看源码"))
+                    };
+                    if IconButton::new(icon, label)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        *show_source = !*show_source;
+                    }
+                }
+                if self
+                    .file_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.editable_text())
+                    && self
+                        .file_edit
+                        .as_ref()
+                        .is_none_or(|(path, _)| path != &selected)
+                    && IconButton::new(Icon::Edit, t!("编辑文件"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    self.file_edit = Some((selected.clone(), self.file_raw.clone()));
+                }
+            });
+        });
+        ui.add_space(9.0);
+        if close {
+            self.file_edit = None;
+            self.file_selected = None;
+            self.file_preview = None;
+            return;
+        }
+        if open_browser {
+            self.open_file_in_browser(&selected);
+            return;
+        }
+        ui.add_space(8.0);
+        if let Some((path, content)) = self.file_edit.as_mut() {
+            if path == &selected {
+                let rows = ((ui.available_height() - 56.0) / 21.0)
+                    .floor()
+                    .clamp(8.0, 40.0) as usize;
+                TextInput::new(content)
+                    .label(t!("内容"))
+                    .multiline(rows)
+                    .show(ui);
+                ui.add_space(8.0);
+                let mut save = false;
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if Button::primary(t!("保存")).show(ui).clicked() {
+                            save = true;
+                        }
+                        if Button::new(t!("取消")).show(ui).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                if cancel {
+                    self.file_edit = None;
+                } else if save {
+                    let (path, content) = self.file_edit.take().unwrap();
+                    if let Some(project) = self.current_project() {
+                        if self.network {
+                            let api = self.api.clone();
+                            let tx = self.tx.clone();
+                            let ctx = self.ctx.clone();
+                            let reload_path = path.clone();
+                            std::thread::spawn(move || {
+                                let message = match api.write_file(&project, &path, &content) {
+                                    Ok(()) => Loaded::Toast {
+                                        success: true,
+                                        message: format!("已保存 {path}"),
+                                    },
+                                    Err(error) => Loaded::Toast {
+                                        success: false,
+                                        message: error,
+                                    },
+                                };
+                                let _ = tx.send(message);
+                                let _ = tx.send(Loaded::FileReload { path: reload_path });
+                                ctx.request_repaint();
+                            });
+                        } else {
+                            self.file_raw = content.clone();
+                            self.file_preview = Some(file_preview(
+                                &self.ctx,
+                                &FileContentDto {
+                                    content,
+                                    path: path.clone(),
+                                    ..Default::default()
+                                },
+                            ));
+                            self.toasts.success(&self.ctx, "已保存（演示数据）");
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        if self.files_loading {
+            Skeleton::new(ui.available_width(), 14.0).show(ui);
+            return;
+        }
+        if let Some(error) = &self.files_error {
+            Notice::danger(t!("读取文件失败"))
+                .body(error.as_str())
+                .show(ui);
+            return;
+        }
+        match &mut self.file_preview {
+            Some(FilePreview::Image(view)) => view.show(ui),
+            Some(FilePreview::Pdf(view)) => view.show(ui),
+            Some(FilePreview::Word(view)) => view.show(ui),
+            Some(FilePreview::Sheet(view)) => view.show(ui),
+            Some(FilePreview::Slides(view)) => view.show(ui),
+            // CodeView owns its own scroll area; wrapping it again scrolled the
+            // outer container and left the top of the file blank.
+            Some(FilePreview::Code { view, .. }) => view.show(ui),
+            Some(FilePreview::Markdown {
+                preview,
+                source,
+                show_source,
+            }) => {
+                if *show_source {
+                    source.show(ui);
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("native-file-preview")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| preview.show(ui));
+                }
+            }
+            Some(FilePreview::Text(text)) => {
+                ScrollArea::vertical()
+                    .id_salt("native-file-preview")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(text.as_str())
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
+                        );
+                    });
+            }
+            Some(FilePreview::Error(error)) => {
+                Notice::warning(t!("无法预览文件"))
+                    .body(error.as_str())
+                    .show(ui);
+            }
+            Some(FilePreview::Binary) => {
+                Notice::warning(t!("暂不支持该格式"))
+                    .body(t!(
+                        "支持文本、Markdown、图像、PDF、DOCX、XLSX 和 PPTX 文件。"
+                    ))
+                    .show(ui);
+            }
+            None => {
+                Skeleton::new(ui.available_width(), 14.0).show(ui);
+            }
+        }
+    }
+
     fn plan_panel(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         theme: &Theme,
         plan: Option<&PlanDoc>,
@@ -7755,7 +11362,44 @@ impl NativeApp {
                 .show(ui);
             return None;
         };
+        let total = plan.todos.len();
+        let completed = plan
+            .todos
+            .iter()
+            .filter(|todo| todo.status == "completed")
+            .count();
+        let cancelled = plan
+            .todos
+            .iter()
+            .filter(|todo| todo.status == "cancelled")
+            .count();
+        let running = plan
+            .todos
+            .iter()
+            .filter(|todo| todo.status == "in_progress")
+            .count();
+        let pending = total - completed - cancelled - running;
+        let finished = completed + cancelled;
+        let fraction = if total == 0 {
+            0.0
+        } else {
+            finished as f32 / total as f32
+        };
+        let percent = (fraction * 100.0).round() as i64;
+        let all_done = total > 0 && finished == total;
+        let active: Vec<&crate::plan::PlanTodo> = plan
+            .todos
+            .iter()
+            .filter(|todo| !crate::plan::is_finished(&todo.status))
+            .collect();
+        let done: Vec<&crate::plan::PlanTodo> = plan
+            .todos
+            .iter()
+            .filter(|todo| crate::plan::is_finished(&todo.status))
+            .collect();
+        let finished_title = format!("{} · {}", t!("已完成 / 已取消"), done.len());
         let mut prefill = None;
+        let mut copy = false;
         ScrollArea::vertical()
             .id_salt("native-plan-panel")
             .auto_shrink([false, false])
@@ -7764,320 +11408,1018 @@ impl NativeApp {
                 if !plan.name.is_empty() {
                     ui.label(
                         RichText::new(plan.name.as_str())
-                            .size(17.0)
+                            .font(theme.font_id(TextRole::Title))
                             .strong()
                             .color(theme.palette.label_primary),
                     );
                     ui.add_space(2.0);
                 }
                 if !plan.overview.is_empty() {
-                    ui.label(
-                        RichText::new(plan.overview.as_str())
-                            .size(12.0)
-                            .color(theme.palette.label_tertiary),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(plan.overview.as_str())
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(6.0);
                 }
-
-                let completed = plan
-                    .todos
-                    .iter()
-                    .filter(|todo| todo.status == "completed")
-                    .count();
-                let running = plan
-                    .todos
-                    .iter()
-                    .filter(|todo| todo.status == "in_progress")
-                    .count();
-                ui.horizontal_wrapped(|ui| {
-                    Badge::new(format!("{completed}/{} 完成", plan.todos.len()))
-                        .tone(Tone::Success)
-                        .show(ui);
-                    if running > 0 {
-                        Badge::new(format!("{running} 进行中"))
-                            .tone(Tone::Accent)
-                            .show(ui);
-                    }
-                });
-                ui.add_space(8.0);
-
-                if !plan.plan.is_empty() {
-                    let mut markdown = MarkdownView::new(plan.plan.clone()).selectable(true);
-                    markdown.show(ui);
-                    ui.add_space(8.0);
-                }
-
-                for todo in &plan.todos {
-                    ui.horizontal_wrapped(|ui| {
-                        Badge::new(todo_label(&todo.status))
-                            .tone(todo_tone(&todo.status))
-                            .show(ui);
+                ui.horizontal(|ui| {
+                    Badge::new(if all_done {
+                        t!("已完成")
+                    } else if running > 0 {
+                        t!("进行中")
+                    } else {
+                        t!("待开始")
+                    })
+                    .tone(if all_done {
+                        Tone::Success
+                    } else if running > 0 {
+                        Tone::Accent
+                    } else {
+                        Tone::Neutral
+                    })
+                    .bordered(false)
+                    .show(ui);
+                    if !plan.updated_at.is_empty() {
                         ui.label(
-                            RichText::new(todo.content.as_str())
-                                .size(12.0)
+                            RichText::new(format!(
+                                "{} {}",
+                                t!("更新"),
+                                relative_time(Some(plan.updated_at.as_str()))
+                            ))
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_quaternary),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{percent}%"))
+                                .font(theme.font_id(TextRole::MonoSmall))
                                 .color(theme.palette.label_secondary),
                         );
                     });
-                    ui.add_space(4.0);
-                }
-
-                ui.add_space(10.0);
-                if Button::primary("填入输入框")
-                    .icon(Icon::Copy)
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    prefill = Some(plan_prefill(plan));
-                }
-            });
-        prefill
-    }
-
-    fn approval_card(
-        &self,
-        ui: &mut egui::Ui,
-        theme: &Theme,
-        event: &EventDto,
-        actions: &mut Vec<UiAction>,
-    ) {
-        let id = payload_str(event, "approvalId");
-        if id.is_empty() {
-            Notice::warning(t!("审批请求缺少 id")).show(ui);
-            return;
-        }
-        let tool = payload_str(event, "tool");
-        let description = payload_str(event, "description");
-        let reason = payload_str(event, "reason");
-        let domain = payload_str(event, "domain");
-        let scopes = payload_strings(event, "scopeOptions");
-        if self.decided_approvals.contains(&id) {
-            Notice::success("审批已处理")
-                .body(if description.is_empty() {
-                    tool.as_str()
-                } else {
-                    description.as_str()
-                })
-                .show(ui);
-            return;
-        }
-        let busy = self.busy_actions.contains(&id);
-        egui::Frame::new()
-            .fill(theme.palette.warning_surface)
-            .stroke(Stroke::new(1.0, theme.palette.warning_border))
-            .corner_radius(egui::CornerRadius::same(theme.radius.control))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("需要审批")
-                            .size(13.0)
-                            .strong()
-                            .color(theme.palette.warning),
-                    );
-                    if !tool.is_empty() {
-                        Badge::new(tool.as_str()).tone(Tone::Warning).show(ui);
-                    }
-                    if !domain.is_empty() {
-                        Badge::new(domain.as_str()).show(ui);
-                    }
                 });
-                if !description.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(description.as_str())
-                            .size(12.0)
-                            .color(theme.palette.label_secondary),
-                    );
-                }
-                if !reason.is_empty() {
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(reason.as_str())
-                            .size(11.0)
-                            .color(theme.palette.label_tertiary),
-                    );
-                }
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    let allow_once =
-                        scopes.is_empty() || scopes.iter().any(|scope| scope == "once");
-                    if allow_once
-                        && Button::primary("允许一次")
-                            .icon(Icon::Check)
-                            .size(ControlSize::Small)
-                            .enabled(!busy)
-                            .show(ui)
-                            .clicked()
-                    {
-                        actions.push(UiAction::Approval {
-                            id: id.clone(),
-                            approved: true,
-                            scope: "once".to_owned(),
-                        });
-                    }
-                    if scopes.iter().any(|scope| scope == "session")
-                        && Button::new("本会话允许")
-                            .size(ControlSize::Small)
-                            .enabled(!busy)
-                            .show(ui)
-                            .clicked()
-                    {
-                        actions.push(UiAction::Approval {
-                            id: id.clone(),
-                            approved: true,
-                            scope: "session".to_owned(),
-                        });
-                    }
-                    if Button::danger("拒绝")
-                        .size(ControlSize::Small)
-                        .enabled(!busy)
-                        .show(ui)
-                        .clicked()
-                    {
-                        actions.push(UiAction::Approval {
-                            id: id.clone(),
-                            approved: false,
-                            scope: "once".to_owned(),
-                        });
-                    }
-                    if busy {
-                        Spinner::new().show(ui);
-                    }
-                });
-            });
-    }
-
-    fn ask_card(
-        &self,
-        ui: &mut egui::Ui,
-        theme: &Theme,
-        event: &EventDto,
-        actions: &mut Vec<UiAction>,
-    ) {
-        let mut id = payload_str(event, "askId");
-        if id.is_empty() {
-            id = payload_str(event, "callId");
-        }
-        if id.is_empty() {
-            id = format!("ask-{}", event.seq);
-        }
-        let question = {
-            let value = payload_str(event, "question");
-            if value.is_empty() {
-                payload_text(&event.payload).unwrap_or_else(|| "需要确认".to_owned())
-            } else {
-                value
-            }
-        };
-        let options = payload_strings(event, "options");
-        let default_option = payload_str(event, "defaultOption");
-        let labels = payload_form_labels(event);
-        if self.answered_asks.contains(&id) {
-            let answer = self.answers.get(&id).cloned().unwrap_or_default();
-            Notice::success("已回答")
-                .body(if answer.is_empty() {
-                    question.as_str()
-                } else {
-                    answer.as_str()
-                })
-                .show(ui);
-            return;
-        }
-        let busy = self.busy_actions.contains(&id);
-        let draft_id = ui.make_persistent_id(("native-ask", id.as_str()));
-        egui::Frame::new()
-            .fill(theme.palette.accent_surface)
-            .stroke(Stroke::new(1.0, theme.palette.accent_border))
-            .corner_radius(egui::CornerRadius::same(theme.radius.control))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(question.as_str())
-                        .size(13.0)
-                        .color(theme.palette.label_primary),
-                );
-                if !labels.is_empty() {
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "表单：{}；按 `字段: 值` 逐行回答",
-                            labels.join(" / ")
-                        ))
-                        .size(11.0)
-                        .color(theme.palette.label_tertiary),
-                    );
-                }
-                if !options.is_empty() {
-                    ui.add_space(8.0);
+                // While work remains: progress + non-zero breakdown. Once done,
+                // the badge and 100% already say it — no bar, zero chips or notice.
+                if !all_done {
+                    ui.add_space(6.0);
+                    Progress::new(fraction).show(ui);
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        for option in &options {
-                            let button = if *option == default_option {
-                                Button::primary(option.as_str())
-                            } else {
-                                Button::new(option.as_str())
-                            };
-                            if button
-                                .size(ControlSize::Small)
-                                .enabled(!busy)
-                                .show(ui)
-                                .clicked()
-                            {
-                                actions.push(UiAction::Ask {
-                                    id: id.clone(),
-                                    answer: option.clone(),
-                                });
-                            }
+                        if completed > 0 {
+                            Badge::new(format!("{} {}", t!("完成"), completed))
+                                .tone(Tone::Success)
+                                .bordered(false)
+                                .show(ui);
+                        }
+                        if running > 0 {
+                            Badge::new(format!("{} {}", t!("进行"), running))
+                                .tone(Tone::Accent)
+                                .bordered(false)
+                                .show(ui);
+                        }
+                        if pending > 0 {
+                            Badge::new(format!("{} {}", t!("待办"), pending))
+                                .tone(Tone::Neutral)
+                                .bordered(false)
+                                .show(ui);
+                        }
+                        if cancelled > 0 {
+                            Badge::new(format!("{} {}", t!("取消"), cancelled))
+                                .tone(Tone::Warning)
+                                .bordered(false)
+                                .show(ui);
                         }
                     });
                 }
-                ui.add_space(8.0);
-                let mut draft = ui
-                    .data(|data| data.get_temp::<String>(draft_id))
-                    .unwrap_or_default();
+                ui.add_space(10.0);
+                for todo in &active {
+                    self.plan_todo_row(ui, theme, todo);
+                }
+                if !done.is_empty() {
+                    Collapse::new("native-plan-finished", finished_title.as_str())
+                        .open(false)
+                        .show(ui, |ui| {
+                            for todo in &done {
+                                self.plan_todo_row(ui, theme, todo);
+                            }
+                        });
+                }
+                if !plan.plan.is_empty() {
+                    ui.add_space(10.0);
+                    Collapse::new("native-plan-body", t!("计划详情"))
+                        .open(false)
+                        .show(ui, |ui| {
+                            MarkdownView::new(plan.plan.clone())
+                                .selectable(true)
+                                .show(ui);
+                        });
+                }
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut draft)
-                            .id(draft_id)
-                            .desired_width(300.0)
-                            .hint_text("输入回答")
-                            .text_color(theme.palette.label_primary),
-                    );
-                    if !busy
-                        && Button::primary("发送回答")
-                            .size(ControlSize::Small)
-                            .enabled(!draft.trim().is_empty())
-                            .show(ui)
-                            .clicked()
+                    let execute = if all_done {
+                        Button::new(t!("填入输入框"))
+                    } else {
+                        Button::primary(t!("填入输入框"))
+                    };
+                    if execute
+                        .icon(Icon::Edit)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
                     {
-                        actions.push(UiAction::Ask {
-                            id: id.clone(),
-                            answer: draft.trim().to_owned(),
-                        });
+                        prefill = Some(plan_prefill(plan));
                     }
-                    if edit.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                        && !draft.trim().is_empty()
+                    if Button::new(t!("复制计划"))
+                        .icon(Icon::Copy)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
                     {
-                        actions.push(UiAction::Ask {
-                            id: id.clone(),
-                            answer: draft.trim().to_owned(),
-                        });
-                    }
-                    if busy {
-                        Spinner::new().show(ui);
+                        copy = true;
                     }
                 });
-                ui.data_mut(|data| data.insert_temp(draft_id, draft));
             });
+        if copy {
+            self.ctx.copy_text(plan_prefill(plan));
+            self.toasts.success(&self.ctx, t!("已复制计划"));
+        }
+        prefill
+    }
+
+    /// One plan step: status glyph + body-size content. The running step gets
+    /// an accent wash so the eye lands on the work in hand; finished steps
+    /// strike through and drop a text level.
+    fn plan_todo_row(&self, ui: &mut egui::Ui, theme: &Theme, todo: &crate::plan::PlanTodo) {
+        let running = todo.status == "in_progress";
+        let finished = crate::plan::is_finished(&todo.status);
+        egui::Frame::new()
+            .fill(if running {
+                theme.palette.accent_tint
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .corner_radius(egui::CornerRadius::same(theme.radius.button))
+            .inner_margin(Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    let (slot, mark) =
+                        ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+                    let center = slot.center();
+                    match todo.status.as_str() {
+                        "completed" => Icon::Check.paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(center, egui::Vec2::splat(12.0)),
+                            theme.palette.success,
+                        ),
+                        "in_progress" => {
+                            danmo_ui::widgets::pulse_dot(ui, center, theme.palette.accent, 3.0)
+                        }
+                        "cancelled" => Icon::Close.paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(center, egui::Vec2::splat(10.0)),
+                            theme.palette.label_quaternary,
+                        ),
+                        _ => {
+                            ui.painter().circle_stroke(
+                                center,
+                                4.5,
+                                Stroke::new(1.5, theme.palette.label_tertiary),
+                            );
+                        }
+                    }
+                    mark.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Label,
+                            true,
+                            format!("{} {}", todo_label(&todo.status), todo.content),
+                        )
+                    });
+                    let color = if todo.status == "cancelled" {
+                        theme.palette.label_quaternary
+                    } else if finished {
+                        theme.palette.label_tertiary
+                    } else {
+                        theme.palette.label_secondary
+                    };
+                    let mut text = RichText::new(todo.content.as_str())
+                        .font(theme.font_id(TextRole::Body))
+                        .color(color);
+                    if finished {
+                        text = text.strikethrough();
+                    }
+                    ui.add(egui::Label::new(text).wrap());
+                });
+            });
+        ui.add_space(2.0);
+    }
+}
+impl eframe::App for NativeApp {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        frame.set_traffic_lights_position(root.ctx(), egui::Rangef::new(0.0, 40.0), 16.0);
+        self.embedded_views = Some(frame.embedded_views().clone());
+        self.show_ui(root);
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let (Some(embedded), Some(web)) = (&self.embedded_views, &mut self.web) {
+            web.sync(embedded, ctx, &output.platform_output);
+        }
     }
 }
 
-impl eframe::App for NativeApp {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.show_ui(root);
+/// A summonable expert: avatar initial, name, and a check once summoned.
+fn toggle_skill_token(draft: &mut String, id: &str) {
+    let token = format!("/{id}");
+    let selected = draft
+        .split_whitespace()
+        .take_while(|part| part.starts_with('/'))
+        .any(|part| part == token);
+    if selected {
+        *draft = draft
+            .replacen(format!("{token} ").as_str(), "", 1)
+            .replacen(token.as_str(), "", 1);
+    } else {
+        *draft = format!("{token} {}", draft);
+    }
+}
+
+fn session_state(
+    session: &SessionDto,
+    activity: &HashMap<String, ActivityDto>,
+) -> (Tone, &'static str) {
+    if let Some(state) = activity.get(&session.id) {
+        match state.state.as_str() {
+            "running" => return (Tone::Accent, "运行中"),
+            "awaiting_approval" => return (Tone::Warning, "等待审批"),
+            "awaiting_ask" => return (Tone::Warning, "等待回答"),
+            _ => {}
+        }
+    }
+    match session.status.as_str() {
+        "running" => (Tone::Accent, "运行中"),
+        "failed" | "error" => (Tone::Danger, "失败"),
+        "cancelled" | "canceled" => (Tone::Warning, "已取消"),
+        "completed" => (Tone::Success, ""),
+        _ => (Tone::Neutral, ""),
+    }
+}
+
+/// Split a Composer model id into base id and thinking-level suffix. Model ids
+/// themselves carry one slash (provider/name), so only a known effort tail is
+/// treated as the effort; anything else stays part of the base id.
+/// Ctrl+letter control characters (Ctrl+C interrupts, Ctrl+D EOF, ...).
+fn terminal_ctrl_char(key: egui::Key) -> Option<char> {
+    let letter = match key {
+        egui::Key::A => 'a',
+        egui::Key::B => 'b',
+        egui::Key::C => 'c',
+        egui::Key::D => 'd',
+        egui::Key::E => 'e',
+        egui::Key::F => 'f',
+        egui::Key::G => 'g',
+        egui::Key::H => 'h',
+        egui::Key::I => 'i',
+        egui::Key::J => 'j',
+        egui::Key::K => 'k',
+        egui::Key::L => 'l',
+        egui::Key::M => 'm',
+        egui::Key::N => 'n',
+        egui::Key::O => 'o',
+        egui::Key::P => 'p',
+        egui::Key::Q => 'q',
+        egui::Key::R => 'r',
+        egui::Key::S => 's',
+        egui::Key::T => 't',
+        egui::Key::U => 'u',
+        egui::Key::V => 'v',
+        egui::Key::W => 'w',
+        egui::Key::X => 'x',
+        egui::Key::Y => 'y',
+        egui::Key::Z => 'z',
+        _ => return None,
+    };
+    char::from_u32(letter as u32 - 'a' as u32 + 1)
+}
+
+fn split_model_effort(model: &str) -> (String, Option<String>) {
+    match model.rsplit_once('/') {
+        Some((head, tail))
+            if matches!(tail, "off" | "low" | "medium" | "high" | "xhigh" | "max") =>
+        {
+            (head.to_owned(), Some(tail.to_owned()))
+        }
+        _ => (model.to_owned(), None),
+    }
+}
+
+fn todo_label(status: &str) -> &'static str {
+    match status {
+        "in_progress" => t!("进行中"),
+        "completed" => t!("完成"),
+        "cancelled" => t!("取消"),
+        _ => t!("待办"),
+    }
+}
+
+fn plan_prefill(plan: &PlanDoc) -> String {
+    let mut text = String::new();
+    if !plan.plan.is_empty() {
+        text.push_str(&plan.plan);
+    }
+    if !plan.todos.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        for todo in &plan.todos {
+            let mark = if todo.status == "completed" { "x" } else { " " };
+            text.push_str(&format!("- [{mark}] {}\n", todo.content));
+        }
+    }
+    text
+}
+
+/// File-mutating tools fold into one per-path card, as the reference session
+/// view's `CurrentFileToolGroup` does (`session-view/src/tools/files.rs`).
+/// `+N -M` from a unified patch, as the reference file rows show.
+fn diff_counts(patch: &str) -> (usize, usize) {
+    let mut add = 0;
+    let mut del = 0;
+    for line in patch.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            add += 1;
+        } else if line.starts_with('-') {
+            del += 1;
+        }
+    }
+    (add, del)
+}
+
+fn is_read_tool(name: &str) -> bool {
+    matches!(name, "read" | "read_file" | "view" | "view_file")
+}
+
+fn is_file_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "edit" | "edit_file" | "multiedit" | "write" | "write_file" | "patch" | "apply_patch"
+    )
+}
+
+fn usage_for_turn(usage: Option<&SessionUsageDto>, events: &[EventDto], turn_id: &str) -> UsageRow {
+    if let Some(row) = usage.and_then(|usage| usage.turns.iter().find(|row| row.ref_id == turn_id))
+    {
+        return row.clone();
+    }
+    let mut row = UsageRow {
+        ref_id: turn_id.to_owned(),
+        ..Default::default()
+    };
+    for event in events
+        .iter()
+        .filter(|event| event.kind == "llm.usage" && event.turn_id.as_deref() == Some(turn_id))
+    {
+        let prompt = event.payload["promptTokens"].as_i64().unwrap_or(0);
+        let completion = event.payload["completionTokens"].as_i64().unwrap_or(0);
+        row.prompt_tokens += prompt;
+        row.completion_tokens += completion;
+        row.total_tokens += event.payload["totalTokens"]
+            .as_i64()
+            .unwrap_or(prompt + completion);
+        row.cache_read_tokens += event.payload["cacheReadTokens"].as_i64().unwrap_or(0);
+        row.call_count += 1;
+        row.max_prompt_tokens = row.max_prompt_tokens.max(prompt);
+        if let Some(model) = event.payload["model"].as_str() {
+            row.model = model.to_owned();
+        }
+    }
+    row
+}
+
+fn duration_for_turn(events: &[EventDto], turn_id: &str) -> Option<i64> {
+    let start = events
+        .iter()
+        .find(|event| event.kind == "turn.started" && event.turn_id.as_deref() == Some(turn_id))
+        .and_then(|event| event.created_at.as_deref())
+        .and_then(crate::trajectory::parse_ms)?;
+    let end = events
+        .iter()
+        .rev()
+        .find(|event| {
+            matches!(
+                event.kind.as_str(),
+                "turn.ended" | "turn.failed" | "turn.cancelled"
+            ) && event.turn_id.as_deref() == Some(turn_id)
+        })
+        .and_then(|event| event.created_at.as_deref())
+        .and_then(crate::trajectory::parse_ms)?;
+    Some(((end - start).max(0)) / 1000)
+}
+fn merged_tool_summary(events: &[EventDto], event: &EventDto) -> String {
+    let direct = tool_summary(event);
+    if !direct.is_empty() {
+        return direct;
+    }
+    let key = tool_key(event);
+    events
+        .iter()
+        .rev()
+        .filter(|other| other.kind.starts_with("tool.") && tool_key(other) == key)
+        .map(tool_summary)
+        .find(|summary| !summary.is_empty())
+        .unwrap_or_default()
+}
+
+fn merged_tool_input(events: &[EventDto], event: &EventDto) -> Option<serde_json::Value> {
+    if let Some(input) = event.payload.get("input") {
+        return Some(input.clone());
+    }
+    let key = tool_key(event);
+    events
+        .iter()
+        .rev()
+        .filter(|other| other.kind.starts_with("tool.") && tool_key(other) == key)
+        .find_map(|other| other.payload.get("input").cloned())
+}
+
+fn render_ask_user_tool(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    event: &EventDto,
+    input: Option<&serde_json::Value>,
+    output: &str,
+    status: ToolStatus,
+    outcome: Option<&RequestOutcome>,
+) {
+    let question = input
+        .and_then(|input| input.get("question"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|question| !question.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| payload_str(event, "description"));
+    if !question.is_empty() {
+        tool_section_label(ui, theme, t!("问题"));
+        ui.add(
+            egui::Label::new(
+                RichText::new(question)
+                    .font(theme.font_id(TextRole::Body))
+                    .color(theme.palette.label_primary),
+            )
+            .wrap(),
+        );
+    }
+
+    let empty_options = Vec::new();
+    let options = input
+        .and_then(|input| input.get("options"))
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or(&empty_options);
+    if !options.is_empty() {
+        tool_section_label(ui, theme, t!("选项"));
+        let default_option = input
+            .and_then(|input| input.get("defaultOption"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        for option in options.iter().filter_map(serde_json::Value::as_str) {
+            let answered = !output.trim().is_empty() && output.trim() == option;
+            let is_default = option == default_option;
+            ui.horizontal_top(|ui| {
+                let (slot, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+                if answered {
+                    Icon::Check.paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(13.0)),
+                        theme.palette.accent,
+                    );
+                } else {
+                    ui.painter().circle_stroke(
+                        slot.center(),
+                        5.0,
+                        Stroke::new(
+                            1.3,
+                            if is_default {
+                                theme.palette.accent
+                            } else {
+                                theme.palette.label_quaternary
+                            },
+                        ),
+                    );
+                }
+                if is_default {
+                    Badge::new(t!("默认"))
+                        .tone(Tone::Accent)
+                        .bordered(false)
+                        .show(ui);
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(option)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(if answered {
+                                theme.palette.label_primary
+                            } else {
+                                theme.palette.label_secondary
+                            }),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(2.0);
+        }
+    }
+
+    if let Some(fields) = input
+        .and_then(|input| input.get("form_fields").or_else(|| input.get("formFields")))
+        .and_then(serde_json::Value::as_array)
+    {
+        if !fields.is_empty() {
+            tool_section_label(ui, theme, t!("填写内容"));
+            for field in fields {
+                let label = field
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("字段");
+                let placeholder = field
+                    .get("placeholder")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let required = field
+                    .get("required")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                egui::Frame::new()
+                    .fill(theme.palette.surface_inset)
+                    .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(label)
+                                    .font(theme.font_id(TextRole::Body))
+                                    .color(theme.palette.label_primary),
+                            );
+                            if required {
+                                ui.label(
+                                    RichText::new(t!("必填"))
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.danger),
+                                );
+                            }
+                        });
+                        if !placeholder.is_empty() {
+                            ui.label(
+                                RichText::new(placeholder)
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(theme.palette.label_tertiary),
+                            );
+                        }
+                    });
+                ui.add_space(3.0);
+            }
+        }
+    }
+
+    if !output.trim().is_empty() {
+        tool_section_label(ui, theme, t!("回答"));
+        egui::Frame::new()
+            .fill(theme.palette.accent_surface)
+            .corner_radius(egui::CornerRadius::same(theme.radius.button))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(output)
+                            .font(theme.font_id(TextRole::Body))
+                            .color(theme.palette.label_primary),
+                    )
+                    .wrap(),
+                );
+            });
+    } else {
+        let (label, color) = match outcome {
+            Some(RequestOutcome::Dismissed) => (t!("已忽略"), theme.palette.label_tertiary),
+            Some(RequestOutcome::Expired) => (t!("已失效"), theme.palette.label_tertiary),
+            Some(RequestOutcome::Answered(_)) => (t!("已回答"), theme.palette.label_secondary),
+            _ if matches!(status, ToolStatus::Pending | ToolStatus::Running) => {
+                (t!("等待用户回答"), theme.palette.accent)
+            }
+            _ => ("", theme.palette.label_tertiary),
+        };
+        if !label.is_empty() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(label)
+                    .font(theme.font_id(TextRole::Caption))
+                    .color(color),
+            );
+        }
+    }
+}
+fn tool_section_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(label)
+            .font(theme.font_id(TextRole::Caption))
+            .color(theme.palette.label_quaternary),
+    );
+    ui.add_space(3.0);
+}
+
+fn render_tool_input(ui: &mut egui::Ui, theme: &Theme, input: &serde_json::Value) {
+    tool_section_label(ui, theme, t!("输入"));
+    if let Some(fields) = input.as_object().filter(|fields| !fields.is_empty()) {
+        for (key, value) in fields {
+            let value = match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            ui.horizontal_top(|ui| {
+                ui.add_sized(
+                    [96.0, 18.0],
+                    egui::Label::new(
+                        RichText::new(key)
+                            .font(theme.font_id(TextRole::MonoSmall))
+                            .color(theme.palette.label_tertiary),
+                    )
+                    .truncate(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::modules::truncate(value.as_str(), 240))
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(2.0);
+        }
+    } else {
+        let raw = serde_json::to_string_pretty(input).unwrap_or_default();
+        render_tool_text_block(ui, theme, &raw, false);
+    }
+}
+
+fn render_tool_text_block(ui: &mut egui::Ui, theme: &Theme, text: &str, error: bool) {
+    let palette = theme.palette;
+    egui::Frame::new()
+        .fill(if error {
+            palette.danger_surface
+        } else {
+            palette.surface_inset
+        })
+        .corner_radius(egui::CornerRadius::same(theme.radius.button))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical()
+                .max_height(220.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let color = if error {
+                        palette.danger
+                    } else {
+                        palette.label_secondary
+                    };
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = ui.available_width();
+                    job.wrap.break_anywhere = true;
+                    job.append(
+                        text,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: theme.font_id(TextRole::MonoSmall),
+                            color,
+                            ..Default::default()
+                        },
+                    );
+                    ui.add(egui::Label::new(job).selectable(true));
+                });
+        });
+    ui.add_space(4.0);
+}
+
+fn tool_path(event: &EventDto) -> String {
+    for key in ["path", "filePath", "file"] {
+        if let Some(value) = event.payload.get("input").and_then(|input| input.get(key)) {
+            if let Some(text) = value.as_str() {
+                if !text.is_empty() {
+                    return text.to_owned();
+                }
+            }
+        }
+        let value = payload_str(event, key);
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    tool_summary(event)
+}
+
+fn is_process_kind(kind: &str) -> bool {
+    kind.starts_with("tool.")
+        || matches!(
+            kind,
+            "agent.thinking" | "context.compacted" | "capability.activated"
+        )
+}
+
+fn is_noise(kind: &str) -> bool {
+    matches!(
+        kind,
+        "turn.started"
+            | "turn.ended"
+            | "turn.failed"
+            | "turn.cancelled"
+            | "session.completed"
+            | "step.started"
+            | "step.ended"
+            | "llm.usage"
+            | "permission.decided"
+            | "tool.args.repaired"
+    )
+}
+
+fn tool_key(event: &EventDto) -> String {
+    let call = payload_str(event, "callId");
+    if !call.is_empty() {
+        return call;
+    }
+    let name = payload_str(event, "name");
+    format!("{name}@{}", event.turn_id.clone().unwrap_or_default())
+}
+
+/// Stable UI identity across pending/running/completed lifecycle events.
+/// Using the latest event seq here resets expansion and focus on every update.
+fn tool_view_id(event: &EventDto) -> String {
+    format!("native-tool-{}", tool_key(event))
+}
+
+fn tool_name(event: &EventDto) -> String {
+    for key in ["tool", "name"] {
+        if let Some(name) = event.payload.get(key).and_then(serde_json::Value::as_str) {
+            if !name.is_empty() {
+                return name.to_owned();
+            }
+        }
+    }
+    event.kind.clone()
+}
+
+fn tool_summary(event: &EventDto) -> String {
+    for key in ["description", "summary", "path"] {
+        if let Some(value) = event.payload.get(key) {
+            if let Some(text) = value.as_str() {
+                if !text.is_empty() {
+                    return text.to_owned();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn tool_status(event: &EventDto) -> ToolStatus {
+    let kind = event.kind.to_ascii_lowercase();
+    let cancelled = ["status", "error"]
+        .iter()
+        .filter_map(|key| event.payload.get(*key).and_then(serde_json::Value::as_str))
+        .any(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "cancelled" | "canceled"
+            )
+        });
+    if cancelled || kind.contains("cancel") {
+        return ToolStatus::Cancelled;
+    }
+    if let Some(status) = event
+        .payload
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+    {
+        match status.to_ascii_lowercase().as_str() {
+            "error" | "failed" => return ToolStatus::Error,
+            "running" => return ToolStatus::Running,
+            "completed" | "done" => return ToolStatus::Completed,
+            "cancelled" => return ToolStatus::Cancelled,
+            _ => {}
+        }
+    }
+    if kind.contains("error") || kind.contains("fail") {
+        ToolStatus::Error
+    } else if kind.contains("result") || kind.contains("complete") {
+        ToolStatus::Completed
+    } else if kind.contains("running") || kind.contains("call") || kind.contains("start") {
+        ToolStatus::Running
+    } else {
+        ToolStatus::Pending
+    }
+}
+
+fn status_tone(status: &str) -> Tone {
+    match status.to_ascii_lowercase().as_str() {
+        "running" => Tone::Accent,
+        "completed" | "done" => Tone::Success,
+        "failed" | "error" => Tone::Danger,
+        "cancelled" | "canceled" => Tone::Warning,
+        _ => Tone::Neutral,
+    }
+}
+
+fn status_label(status: &str) -> &str {
+    match status {
+        "" => "未知",
+        "running" => "运行中",
+        "completed" | "done" => "已完成",
+        "failed" | "error" => "失败",
+        "cancelled" | "canceled" => "已取消",
+        "timeout" => "超时",
+        "blocked" => "受阻",
+        "idle" | "active" => "空闲",
+        other => other,
+    }
+}
+
+fn clamp_text_width(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
+    let ell_w = ui.ctx().fonts_mut(|fonts| fonts.glyph_width(font, '…'));
+    let mut used = 0.0;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let width = ui.ctx().fonts_mut(|fonts| fonts.glyph_width(font, ch));
+        if used + width + ell_w > max_width {
+            out.push('…');
+            break;
+        }
+        used += width;
+        out.push(ch);
+    }
+    out
+}
+
+fn short_time(timestamp: Option<&str>) -> String {
+    let Some(timestamp) = timestamp else {
+        return String::new();
+    };
+    if timestamp.len() >= 16 {
+        if let Some(time) = timestamp.get(11..16) {
+            return time.to_owned();
+        }
+    }
+    timestamp.chars().take(10).collect()
+}
+
+struct SessionGroup<'a> {
+    id: String,
+    name: String,
+    sessions: Vec<&'a SessionDto>,
+}
+
+fn project_display_name(project: &ProjectDto) -> String {
+    let name = project.name.trim();
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    if !project.directory.trim().is_empty() {
+        if let Some(base) = std::path::Path::new(&project.directory)
+            .file_name()
+            .and_then(|base| base.to_str())
+        {
+            if !base.is_empty() {
+                return base.to_owned();
+            }
+        }
+    }
+    format!("未命名项目 · {}", short_id(&project.id))
+}
+
+fn short_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    let start = chars.len().saturating_sub(6);
+    chars[start..].iter().collect()
+}
+
+fn session_groups<'a>(
+    sessions: &'a [SessionDto],
+    projects: &[ProjectDto],
+) -> Vec<SessionGroup<'a>> {
+    let mut by_project: HashMap<&str, Vec<&'a SessionDto>> = HashMap::new();
+    for session in sessions {
+        by_project
+            .entry(session.project_id.as_deref().unwrap_or("__none__"))
+            .or_default()
+            .push(session);
+    }
+    for list in by_project.values_mut() {
+        list.sort_by(|a, b| {
+            b.created_at
+                .as_deref()
+                .unwrap_or("")
+                .cmp(a.created_at.as_deref().unwrap_or(""))
+        });
+    }
+
+    let mut ordered: Vec<&ProjectDto> = projects.iter().collect();
+    ordered.sort_by_key(|project| project.name.to_lowercase());
+
+    let mut groups = Vec::new();
+    for project in ordered {
+        let list = by_project.remove(project.id.as_str()).unwrap_or_default();
+        groups.push(SessionGroup {
+            id: project.id.clone(),
+            name: project_display_name(project),
+            sessions: list,
+        });
+    }
+    if let Some(list) = by_project.remove("__none__") {
+        groups.push(SessionGroup {
+            id: "__none__".to_owned(),
+            name: "未分组".to_owned(),
+            sessions: list,
+        });
+    }
+    let mut leftover: Vec<_> = by_project.into_iter().collect();
+    leftover.sort_by_key(|(id, _)| id.to_lowercase());
+    for (id, list) in leftover {
+        groups.push(SessionGroup {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            sessions: list,
+        });
+    }
+    groups
+}
+
+fn human_size(size: i64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1024 * 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// A compact duration: "12s", "1m 05s", "2h 03m".
+fn duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{}h {:02}m", seconds / 3600, (seconds % 3600) / 60)
+    }
+}
+
+/// Agent/tool payloads sometimes carry escaped newlines; unescape so markdown
+/// headings and lists actually parse instead of showing literal \n.
+fn unescape_newlines(s: &str) -> String {
+    s.replace("\\n", "\n").replace("\\t", "\t")
+}
+
+/// Pull the human summary out of an internal `<session_result>{json}</session_result>`
+/// envelope so the timeline never dumps raw protocol JSON.
+fn clean_session_result(detail: &str) -> Option<String> {
+    let start = detail.find("<session_result>")?;
+    let end = detail.find("</session_result>")?;
+    let json = detail.get(start + "<session_result>".len()..end)?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let summary = value.get("summary")?.as_str()?;
+    Some(unescape_newlines(summary))
+}
+
+/// Replace any internal `<session_result>` envelope in prose with its human
+/// summary (or drop it), so protocol JSON never reaches the timeline.
+fn strip_session_result(text: &str) -> String {
+    if !text.contains("<session_result>") {
+        return text.to_owned();
+    }
+    match clean_session_result(text) {
+        Some(summary) => {
+            let start = text.find("<session_result>").unwrap_or(0);
+            let end = text
+                .find("</session_result>")
+                .map(|i| i + "</session_result>".len())
+                .unwrap_or(text.len());
+            format!("{}{}{}", &text[..start], summary, &text[end..])
+        }
+        None => {
+            let start = text.find("<session_result>").unwrap_or(0);
+            let end = text
+                .find("</session_result>")
+                .map(|i| i + "</session_result>".len())
+                .unwrap_or(text.len());
+            format!("{}{}", &text[..start], &text[end..])
+        }
     }
 }
 
@@ -8120,28 +12462,92 @@ fn payload_form_labels(event: &EventDto) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn file_preview(content: &FileContentDto) -> FilePreview {
-    if content.binary {
-        return FilePreview::Binary;
-    }
+fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
     let lower = content.path.to_ascii_lowercase();
-    if lower.ends_with(".md") || lower.ends_with(".markdown") {
-        FilePreview::Markdown(Box::new(
-            MarkdownView::new(content.content.clone()).selectable(true),
-        ))
-    } else if lower.ends_with(".txt") {
-        FilePreview::Text(content.content.clone())
-    } else {
-        FilePreview::Code(Box::new(CodeView::new(
-            content.content.clone(),
-            Language::from_path(&content.path),
-        )))
+    if lower.ends_with(".doc") || lower.ends_with(".xls") || lower.ends_with(".ppt") {
+        return FilePreview::Error(
+            "旧版 Office 格式请另存为 .docx / .xlsx / .pptx 后查看。".to_owned(),
+        );
     }
+    if lower.ends_with(".csv") || lower.ends_with(".tsv") {
+        return FilePreview::Text(content.content.clone());
+    }
+    let bytes = if content.binary {
+        match decode_file_data_url(&content.content) {
+            Ok(bytes) => bytes,
+            Err(error) => return FilePreview::Error(error),
+        }
+    } else {
+        content.content.as_bytes().to_vec()
+    };
+    match DocumentKind::from_path(&content.path) {
+        DocumentKind::Markdown => FilePreview::Markdown {
+            preview: Box::new(MarkdownView::new(content.content.clone()).selectable(true)),
+            source: Box::new(CodeView::new(
+                content.content.clone(),
+                Language::from_path(&content.path),
+            )),
+            show_source: false,
+        },
+        DocumentKind::Pdf => PdfView::from_bytes(bytes)
+            .map(|mut view| {
+                view.set_show_thumbnails(false);
+                FilePreview::Pdf(Box::new(view))
+            })
+            .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
+        DocumentKind::Word => WordView::from_bytes(bytes)
+            .map(|view| FilePreview::Word(Box::new(view.read_only())))
+            .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
+        DocumentKind::Sheet => SheetView::from_bytes(bytes)
+            .map(|view| FilePreview::Sheet(Box::new(view.read_only())))
+            .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
+        DocumentKind::Slides => SlidesView::from_bytes(bytes)
+            .map(|view| FilePreview::Slides(Box::new(view.read_only())))
+            .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
+        DocumentKind::Image { .. } => ImageView::from_bytes(ctx, bytes)
+            .map(|view| FilePreview::Image(Box::new(view)))
+            .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
+        DocumentKind::Code { .. } => FilePreview::Code {
+            view: Box::new(CodeView::new(
+                content.content.clone(),
+                Language::from_path(&content.path),
+            )),
+            kind: DocumentKind::from_path(&content.path),
+        },
+        DocumentKind::Other => {
+            if content.binary {
+                FilePreview::Binary
+            } else if lower.ends_with(".txt") {
+                FilePreview::Text(content.content.clone())
+            } else {
+                FilePreview::Code {
+                    view: Box::new(CodeView::new(
+                        content.content.clone(),
+                        Language::from_path(&content.path),
+                    )),
+                    kind: DocumentKind::from_path(&content.path),
+                }
+            }
+        }
+    }
+}
+
+fn decode_file_data_url(input: &str) -> Result<Vec<u8>, String> {
+    let (_, encoded) = input
+        .split_once(";base64,")
+        .ok_or_else(|| "文件内容不是有效的 base64 data URL".to_owned())?;
+    crate::attach::decode_base64(encoded)
 }
 
 fn demo_files(path: &str) -> Vec<FileNodeDto> {
     match path {
         "" => vec![
+            FileNodeDto {
+                name: "samples".to_owned(),
+                path: "samples".to_owned(),
+                is_dir: true,
+                size: 0,
+            },
             FileNodeDto {
                 name: "src".to_owned(),
                 path: "src".to_owned(),
@@ -8175,11 +12581,87 @@ fn demo_files(path: &str) -> Vec<FileNodeDto> {
                 size: 20,
             },
         ],
+        "samples" => vec![
+            FileNodeDto {
+                name: "sample.pdf".to_owned(),
+                path: "samples/sample.pdf".to_owned(),
+                is_dir: false,
+                size: 1,
+            },
+            FileNodeDto {
+                name: "sample.docx".to_owned(),
+                path: "samples/sample.docx".to_owned(),
+                is_dir: false,
+                size: 1,
+            },
+            FileNodeDto {
+                name: "sample.xlsx".to_owned(),
+                path: "samples/sample.xlsx".to_owned(),
+                is_dir: false,
+                size: 1,
+            },
+            FileNodeDto {
+                name: "sample.pptx".to_owned(),
+                path: "samples/sample.pptx".to_owned(),
+                is_dir: false,
+                size: 1,
+            },
+            FileNodeDto {
+                name: "architecture.png".to_owned(),
+                path: "samples/architecture.png".to_owned(),
+                is_dir: false,
+                size: 1,
+            },
+            FileNodeDto {
+                name: "preview.html".to_owned(),
+                path: "samples/preview.html".to_owned(),
+                is_dir: false,
+                size: 1,
+            },
+        ],
         _ => Vec::new(),
     }
 }
 
 fn demo_file_content(path: &str) -> Option<FileContentDto> {
+    let binary = match path {
+        "samples/sample.pdf" => Some((
+            "sample.pdf",
+            "application/pdf",
+            include_bytes!("../../../danmo-ui/assets/samples/sample.pdf").as_slice(),
+        )),
+        "samples/sample.docx" => Some((
+            "sample.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            include_bytes!("../../../danmo-ui/assets/samples/sample.docx").as_slice(),
+        )),
+        "samples/sample.xlsx" => Some((
+            "sample.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            include_bytes!("../../../danmo-ui/assets/samples/sample.xlsx").as_slice(),
+        )),
+        "samples/sample.pptx" => Some((
+            "sample.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            include_bytes!("../../../danmo-ui/assets/samples/sample.pptx").as_slice(),
+        )),
+        "samples/architecture.png" => Some((
+            "architecture.png",
+            "image/png",
+            include_bytes!("../../../danmo-ui/assets/samples/architecture.png").as_slice(),
+        )),
+        _ => None,
+    };
+    if let Some((name, mime, bytes)) = binary {
+        return Some(FileContentDto {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            size: bytes.len() as i64,
+            content_type: mime.to_owned(),
+            content: format!("data:{mime};base64,{}", crate::attach::encode_base64(bytes)),
+            binary: true,
+        });
+    }
     let (name, content) = match path {
         "README.md" => (
             "README.md",
@@ -8191,6 +12673,10 @@ fn demo_file_content(path: &str) -> Option<FileContentDto> {
         ),
         "src/lib.rs" => ("lib.rs", "pub fn add(a: i32, b: i32) -> i32 { a + b }"),
         "notes.txt" => ("notes.txt", "notes from demo"),
+        "samples/preview.html" => (
+            "preview.html",
+            "<!doctype html><html><body><h1>Native HTML Preview</h1><p>Open me in the browser panel.</p></body></html>",
+        ),
         _ => return None,
     };
     Some(FileContentDto {
@@ -8228,6 +12714,7 @@ fn demo_events() -> Vec<EventDto> {
                 "callId": "call-demo-1",
                 "name": "read_file",
                 "description": "README.md",
+                "input": { "path": "README.md" },
                 "status": "pending"
             }),
             created_at: Some("2026-12-08T12:04:20Z".to_owned()),
@@ -8240,6 +12727,7 @@ fn demo_events() -> Vec<EventDto> {
                 "callId": "call-demo-1",
                 "name": "read_file",
                 "description": "README.md",
+                "input": { "path": "README.md" },
                 "output": "已读取 240 行",
                 "status": "completed"
             }),
@@ -8270,6 +12758,23 @@ fn demo_events() -> Vec<EventDto> {
         },
         EventDto {
             seq: 7,
+            kind: "tool.running".to_owned(),
+            payload: serde_json::json!({
+                "callId": "demo-ask-1",
+                "name": "ask_user",
+                "description": "要现在开始第一步吗？",
+                "status": "running",
+                "input": {
+                    "question": "要现在开始第一步吗？",
+                    "options": ["开始", "稍后"],
+                    "defaultOption": "开始"
+                }
+            }),
+            created_at: Some("2026-12-08T12:04:50Z".to_owned()),
+            ..Default::default()
+        },
+        EventDto {
+            seq: 8,
             kind: "ask_user.pending".to_owned(),
             payload: serde_json::json!({
                 "askId": "demo-ask-1",
@@ -8332,6 +12837,7 @@ fn demo_events() -> Vec<EventDto> {
                 "status": "completed",
                 "agentId": "reviewer",
                 "goal": "审查 native 布局改动",
+                "input": { "agent_id": "reviewer", "goal": "审查 native 布局改动" },
                 "output": "LGTM"
             }),
             created_at: Some("2026-12-08T12:05:40Z".to_owned()),
@@ -8466,9 +12972,9 @@ fn render_patch(ui: &mut egui::Ui, theme: &Theme, diff: &GitDiffDto) {
         } else if line.starts_with("@@") {
             (theme.palette.accent, theme.palette.accent_surface)
         } else if line.starts_with('+') {
-            (theme.palette.success, theme.palette.success_surface)
+            (theme.palette.diff_add, theme.palette.success_surface)
         } else if line.starts_with('-') {
-            (theme.palette.danger, theme.palette.danger_surface)
+            (theme.palette.diff_del, theme.palette.danger_surface)
         } else {
             (theme.palette.label_secondary, egui::Color32::TRANSPARENT)
         };
@@ -8651,24 +13157,260 @@ fn count_hunks(patch: &str) -> usize {
     patch.lines().filter(|line| line.starts_with("@@")).count()
 }
 
-fn ansi_color(code: Option<u8>, theme: &Theme) -> egui::Color32 {
-    match code {
-        Some(31 | 91) => theme.palette.danger,
-        Some(32 | 92) => theme.palette.success,
-        Some(33 | 93) => theme.palette.warning,
-        Some(34 | 94) => theme.palette.accent,
-        Some(36 | 96) => theme.palette.accent,
-        Some(30 | 90) => theme.palette.label_tertiary,
-        Some(37 | 97) => theme.palette.label_primary,
-        _ => theme.palette.label_secondary,
-    }
-}
-
 fn dirs_download() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
     let dir = std::path::Path::new(&home).join("Downloads");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+enum TabMark {
+    Dot(egui::Color32),
+    Icon(Icon),
+}
+
+struct TabChipResponse {
+    clicked: bool,
+    closed: bool,
+}
+
+/// One tab, shared by the session strip and the right-panel strip. Visuals
+/// follow OpenCode's titlebar tabs: a 28pt, 6pt-radius pill with the close
+/// button inside, faint inactive labels, and the close revealed on hover/active.
+/// A caption button styled per platform: 46×40 flush segments on Windows,
+/// compact ghost buttons elsewhere (macOS uses the native traffic lights instead).
+fn caption_button(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str, close: bool) -> bool {
+    let windows = cfg!(target_os = "windows");
+    let size = if windows {
+        egui::Vec2::new(46.0, 40.0)
+    } else {
+        egui::Vec2::splat(28.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        let fill = if windows && close {
+            theme.palette.danger
+        } else {
+            theme.palette.surface_inset
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::ZERO, fill);
+    }
+    let color = if windows && close && hovered {
+        theme.palette.label_on_accent
+    } else {
+        theme.palette.label_primary
+    };
+    let glyph = if windows { 10.0 } else { 14.0 };
+    icon.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(glyph)),
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.clicked()
+}
+
+/// Borderless windows lose the OS resize border; resize from the content edges
+/// without adding a foreground widget layer (which would swallow clicks).
+#[cfg(not(target_os = "macos"))]
+fn window_resize_handles(ctx: &egui::Context) {
+    use egui::CursorIcon;
+    use egui::ResizeDirection;
+    let rect = ctx.content_rect();
+    let edge = 5.0;
+    let corner = 10.0;
+    let direction_at = |pos: egui::Pos2| -> Option<(ResizeDirection, CursorIcon)> {
+        let left = pos.x <= rect.left() + edge;
+        let right = pos.x >= rect.right() - edge;
+        let top = pos.y <= rect.top() + edge;
+        let bottom = pos.y >= rect.bottom() - edge;
+        let corner_left = pos.x <= rect.left() + corner;
+        let corner_right = pos.x >= rect.right() - corner;
+        match (left, right, top, bottom) {
+            (_, _, true, _) if corner_left => {
+                Some((ResizeDirection::NorthWest, CursorIcon::ResizeNwSe))
+            }
+            (_, _, true, _) if corner_right => {
+                Some((ResizeDirection::NorthEast, CursorIcon::ResizeNeSw))
+            }
+            (_, _, _, true) if corner_left => {
+                Some((ResizeDirection::SouthWest, CursorIcon::ResizeNeSw))
+            }
+            (_, _, _, true) if corner_right => {
+                Some((ResizeDirection::SouthEast, CursorIcon::ResizeNwSe))
+            }
+            (_, _, true, _) => Some((ResizeDirection::North, CursorIcon::ResizeVertical)),
+            (_, _, _, true) => Some((ResizeDirection::South, CursorIcon::ResizeVertical)),
+            (true, _, _, _) => Some((ResizeDirection::West, CursorIcon::ResizeHorizontal)),
+            (_, true, _, _) => Some((ResizeDirection::East, CursorIcon::ResizeHorizontal)),
+            _ => None,
+        }
+    };
+    if let Some(pos) = ctx.input(|input| input.pointer.hover_pos()) {
+        if let Some((_, cursor)) = direction_at(pos) {
+            ctx.set_cursor_icon(cursor);
+        }
+    }
+    let pressed = ctx.input(|input| {
+        input
+            .pointer
+            .any_pressed()
+            .then(|| input.pointer.press_origin())
+            .flatten()
+    });
+    if let Some(pos) = pressed {
+        if let Some((direction, _)) = direction_at(pos) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tab_chip(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    active: bool,
+    label: &str,
+    mark: TabMark,
+    trailing: Option<String>,
+    close_label: &str,
+    closable: bool,
+) -> TabChipResponse {
+    let text = if let Some(trailing) = trailing.filter(|value| !value.is_empty()) {
+        format!("{} {}", crate::modules::truncate(label, 24), trailing)
+    } else {
+        crate::modules::truncate(label, 24)
+    };
+    let font = theme.font_id(TextRole::Nav);
+    let color = if active {
+        theme.palette.label_primary
+    } else {
+        theme.palette.label_tertiary
+    };
+    let galley = ui.painter().layout_no_wrap(text.clone(), font, color);
+    let pad = 6.0;
+    let gap = 6.0;
+    let mark_w = match mark {
+        TabMark::Dot(_) => 6.0,
+        TabMark::Icon(_) => 16.0,
+    };
+    let close_w = if closable { 20.0 } else { 0.0 };
+    let width =
+        pad * 2.0 + mark_w + gap + galley.size().x + if closable { gap + close_w } else { 0.0 };
+    let height = 28.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    let fill = if active {
+        theme.palette.bg_elevated
+    } else if hovered {
+        theme.palette.surface_inset_hover
+    } else {
+        theme.palette.surface_inset
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    if active {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            Stroke::new(1.0, theme.palette.border_subtle),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let center_y = rect.center().y;
+    let mark_rect = egui::Rect::from_center_size(
+        egui::Pos2::new(rect.left() + pad + mark_w / 2.0, center_y),
+        egui::Vec2::new(mark_w, mark_w),
+    );
+    match mark {
+        TabMark::Dot(color) => {
+            painter.circle_filled(
+                mark_rect.center(),
+                3.0,
+                if active {
+                    color
+                } else {
+                    theme.palette.label_quaternary
+                },
+            );
+        }
+        TabMark::Icon(icon) => {
+            icon.paint(
+                painter,
+                mark_rect.shrink(1.0),
+                if active || hovered {
+                    theme.palette.label_primary
+                } else {
+                    theme.palette.label_tertiary
+                },
+            );
+        }
+    }
+    painter.galley(
+        egui::Pos2::new(
+            rect.left() + pad + mark_w + gap,
+            center_y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+
+    let mut closed = false;
+    if closable && (active || hovered) {
+        let close_rect = egui::Rect::from_center_size(
+            egui::Pos2::new(rect.right() - pad - close_w / 2.0, center_y),
+            egui::Vec2::splat(close_w),
+        );
+        let close = ui.interact(
+            close_rect,
+            ui.scope_id().with(("tab-close", label)),
+            egui::Sense::click(),
+        );
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close_label));
+        if close.hovered() {
+            painter.rect_filled(
+                close_rect.shrink(2.0),
+                egui::CornerRadius::same(4),
+                theme.palette.surface_inset_hover,
+            );
+        }
+        Icon::Close.paint(
+            painter,
+            close_rect.shrink(5.0),
+            if close.hovered() {
+                theme.palette.label_primary
+            } else {
+                theme.palette.label_tertiary
+            },
+        );
+        closed = close.clicked();
+    }
+    let key_activate = response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        });
+    let clicked = !closed && (response.clicked() || key_activate);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, text.clone()));
+    TabChipResponse { clicked, closed }
+}
+
+fn right_tab_icon(tab: usize) -> Icon {
+    match tab {
+        TAB_PLAN => Icon::Sparkles,
+        TAB_FILES => Icon::FileText,
+        TAB_MEMORY => Icon::List,
+        TAB_TABLES => Icon::Grid,
+        TAB_CHANGES => Icon::GitBranch,
+        TAB_TERMINAL => Icon::Terminal,
+        TAB_TRAJECTORY => Icon::Code,
+        TAB_BROWSER => Icon::ExternalLink,
+        _ => Icon::Sliders,
+    }
 }
 
 fn right_tab_label(tab: usize) -> &'static str {
@@ -8680,6 +13422,7 @@ fn right_tab_label(tab: usize) -> &'static str {
         TAB_CHANGES => t!("变更"),
         TAB_TERMINAL => t!("终端"),
         TAB_TRAJECTORY => t!("轨迹"),
+        TAB_BROWSER => t!("浏览器"),
         _ => t!("检查器"),
     }
 }
@@ -8737,38 +13480,100 @@ fn render_traj_row(
     row: &trajectory::TrajRow,
     expanded: &mut HashSet<i64>,
 ) {
-    let tone = traj_tone(row.kind, row.state);
-    let response = egui::Frame::new()
-        .corner_radius(egui::CornerRadius::same(theme.radius.button))
-        .inner_margin(Margin::symmetric(6, 4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                Badge::new(row.kind.tag()).tone(tone).show(ui);
-                let text = row.text.replace('\n', " ");
-                ui.add(
-                    egui::Label::new(RichText::new(text).size(12.0).color(
-                        if row.kind == RowKind::System {
-                            theme.palette.label_tertiary
-                        } else {
-                            theme.palette.label_secondary
-                        },
-                    ))
-                    .truncate(),
-                );
-                if row.state == RowState::Running {
-                    Spinner::new().show(ui);
-                }
-            });
-        })
-        .response
-        .interact(egui::Sense::click());
-    if row.has_detail() && response.clicked() && !expanded.remove(&row.seq) {
+    let palette = theme.palette;
+    let width = ui.available_width();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, 28.0), egui::Sense::click());
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(theme.radius.button),
+            palette.surface_inset_hover,
+        );
+    }
+    let has_detail = row.has_detail();
+    let open = expanded.contains(&row.seq);
+
+    // The tag is muted, so the row's text carries the weight; only a row that
+    // is live or failed colours its tag.
+    let tag_color = match row.state {
+        RowState::Error => palette.danger,
+        RowState::Pending | RowState::Running => palette.warning,
+        RowState::Muted => palette.label_quaternary,
+        RowState::Ok => palette.label_tertiary,
+    };
+    let tag = painter.layout_no_wrap(
+        row.kind.tag().to_owned(),
+        theme.font_id(TextRole::Caption),
+        tag_color,
+    );
+    painter.galley(
+        egui::Pos2::new(rect.left() + 8.0, rect.center().y - tag.size().y / 2.0),
+        tag,
+        tag_color,
+    );
+
+    let mut right = rect.right() - 6.0;
+    if has_detail {
+        let icon = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        icon.paint(
+            painter,
+            egui::Rect::from_center_size(
+                egui::Pos2::new(right - 7.0, rect.center().y),
+                egui::Vec2::splat(12.0),
+            ),
+            palette.label_quaternary,
+        );
+        right -= 18.0;
+    }
+    if row.state == RowState::Running {
+        right -= 16.0;
+    }
+
+    let text = row.text.replace('\n', " ");
+    let color = if row.kind == RowKind::System {
+        palette.label_tertiary
+    } else {
+        palette.label_secondary
+    };
+    let x = rect.left() + 8.0 + 36.0;
+    let galley = crate::modules::ellipsized(
+        ui,
+        text.as_str(),
+        theme.font_id(TextRole::Caption),
+        color,
+        (right - x - 6.0).max(0.0),
+    );
+    painter.galley(
+        egui::Pos2::new(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    if row.state == RowState::Running {
+        danmo_ui::widgets::pulse_dot(
+            ui,
+            egui::Pos2::new(right + 8.0, rect.center().y),
+            palette.accent,
+            3.0,
+        );
+    }
+
+    let mut response = response;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.clone()));
+    if has_detail {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if has_detail && response.clicked() && !expanded.remove(&row.seq) {
         expanded.insert(row.seq);
     }
-    if row.has_detail() && expanded.contains(&row.seq) {
+    if has_detail && open {
         egui::Frame::new()
-            .fill(theme.palette.surface_inset)
+            .fill(palette.surface_inset)
             .corner_radius(egui::CornerRadius::same(theme.radius.button))
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
@@ -8776,9 +13581,9 @@ fn render_traj_row(
                 for line in row.detail.lines().take(60) {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(truncate(line, 160))
+                            RichText::new(crate::modules::truncate(line, 160))
                                 .font(theme.font_id(TextRole::MonoSmall))
-                                .color(theme.palette.label_secondary),
+                                .color(palette.label_secondary),
                         )
                         .selectable(true)
                         .wrap(),
@@ -8788,336 +13593,19 @@ fn render_traj_row(
     }
 }
 
-fn traj_tone(kind: RowKind, state: RowState) -> Tone {
-    match state {
-        RowState::Error => return Tone::Danger,
-        RowState::Pending | RowState::Running => return Tone::Warning,
-        RowState::Muted => return Tone::Neutral,
-        RowState::Ok => {}
-    }
-    match kind {
-        RowKind::User => Tone::Accent,
-        RowKind::Assistant => Tone::Success,
-        RowKind::Think => Tone::Neutral,
-        RowKind::Tool => Tone::Accent,
-        RowKind::Ask | RowKind::Permission => Tone::Warning,
-        RowKind::Delegate => Tone::Accent,
-        RowKind::Compacted | RowKind::System => Tone::Neutral,
-        RowKind::Error => Tone::Danger,
-    }
-}
-
-fn session_state(
-    session: &SessionDto,
-    activity: &HashMap<String, ActivityDto>,
-) -> (Tone, &'static str) {
-    if let Some(state) = activity.get(&session.id) {
-        match state.state.as_str() {
-            "running" => return (Tone::Accent, "运行中"),
-            "awaiting_approval" => return (Tone::Warning, "等待审批"),
-            "awaiting_ask" => return (Tone::Warning, "等待回答"),
-            _ => {}
-        }
-    }
-    match session.status.as_str() {
-        "running" => (Tone::Accent, "运行中"),
-        "failed" | "error" => (Tone::Danger, "失败"),
-        "cancelled" | "canceled" => (Tone::Warning, "已取消"),
-        "completed" => (Tone::Success, ""),
-        _ => (Tone::Neutral, ""),
-    }
-}
-
-fn todo_label(status: &str) -> &str {
-    match status {
-        "in_progress" => "进行中",
-        "completed" => "完成",
-        "cancelled" => "取消",
-        _ => "待办",
-    }
-}
-
-fn todo_tone(status: &str) -> Tone {
-    match status {
-        "in_progress" => Tone::Accent,
-        "completed" => Tone::Success,
-        "cancelled" => Tone::Warning,
-        _ => Tone::Neutral,
-    }
-}
-
-fn plan_prefill(plan: &PlanDoc) -> String {
-    let mut text = String::new();
-    if !plan.plan.is_empty() {
-        text.push_str(&plan.plan);
-    }
-    if !plan.todos.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        for todo in &plan.todos {
-            let mark = if todo.status == "completed" { "x" } else { " " };
-            text.push_str(&format!("- [{mark}] {}\n", todo.content));
-        }
-    }
-    text
-}
-
-/// File-mutating tools fold into one per-path card, as the reference session
-/// view's `CurrentFileToolGroup` does (`session-view/src/tools/files.rs`).
-/// `+N -M` from a unified patch, as the reference file rows show.
-fn diff_counts(patch: &str) -> (usize, usize) {
-    let mut add = 0;
-    let mut del = 0;
-    for line in patch.lines() {
-        if line.starts_with("+++") || line.starts_with("---") {
-            continue;
-        }
-        if line.starts_with('+') {
-            add += 1;
-        } else if line.starts_with('-') {
-            del += 1;
-        }
-    }
-    (add, del)
-}
-
-fn is_file_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "edit" | "edit_file" | "multiedit" | "write" | "write_file" | "patch" | "apply_patch"
-    )
-}
-
-fn tool_path(event: &EventDto) -> String {
-    for key in ["path", "filePath", "file"] {
-        if let Some(value) = event.payload.get("input").and_then(|input| input.get(key)) {
-            if let Some(text) = value.as_str() {
-                if !text.is_empty() {
-                    return text.to_owned();
-                }
-            }
-        }
-        let value = payload_str(event, key);
-        if !value.is_empty() {
-            return value;
-        }
-    }
-    tool_summary(event)
-}
-
-fn is_process_kind(kind: &str) -> bool {
-    kind.starts_with("tool.")
-        || matches!(
-            kind,
-            "agent.thinking" | "context.compacted" | "capability.activated"
-        )
-}
-
-fn is_noise(kind: &str) -> bool {
-    matches!(
-        kind,
-        "turn.started"
-            | "turn.ended"
-            | "session.completed"
-            | "step.started"
-            | "step.ended"
-            | "llm.usage"
-            | "permission.decided"
-            | "tool.args.repaired"
-    )
-}
-
-fn tool_key(event: &EventDto) -> String {
-    let call = payload_str(event, "callId");
-    if !call.is_empty() {
-        return call;
-    }
-    let name = payload_str(event, "name");
-    format!("{name}@{}", event.turn_id.clone().unwrap_or_default())
-}
-
-fn tool_name(event: &EventDto) -> String {
-    for key in ["tool", "name"] {
-        if let Some(name) = event.payload.get(key).and_then(serde_json::Value::as_str) {
-            if !name.is_empty() {
-                return name.to_owned();
-            }
-        }
-    }
-    event.kind.clone()
-}
-
-fn tool_summary(event: &EventDto) -> String {
-    for key in ["description", "summary", "path"] {
-        if let Some(value) = event.payload.get(key) {
-            if let Some(text) = value.as_str() {
-                if !text.is_empty() {
-                    return text.to_owned();
-                }
-            }
-        }
-    }
-    String::new()
-}
-
-fn tool_status(event: &EventDto) -> ToolStatus {
-    let kind = event.kind.to_ascii_lowercase();
-    if let Some(status) = event
-        .payload
-        .get("status")
-        .and_then(serde_json::Value::as_str)
-    {
-        match status.to_ascii_lowercase().as_str() {
-            "error" | "failed" => return ToolStatus::Error,
-            "running" => return ToolStatus::Running,
-            "completed" | "done" => return ToolStatus::Completed,
-            "cancelled" => return ToolStatus::Cancelled,
-            _ => {}
-        }
-    }
-    if kind.contains("error") || kind.contains("fail") {
-        ToolStatus::Error
-    } else if kind.contains("result") || kind.contains("complete") {
-        ToolStatus::Completed
-    } else if kind.contains("call") || kind.contains("start") {
-        ToolStatus::Running
+/// A tool's path relative to the project directory, which is what the file
+/// endpoints take. Absolute paths inside the project are trimmed; anything
+/// else is passed through and the backend decides.
+fn project_relative(path: &str, directory: &str) -> String {
+    let path = path.replace('\\', "/");
+    let directory = directory.replace('\\', "/");
+    let directory = directory.trim_end_matches('/');
+    let relative = if !directory.is_empty() && path.starts_with(directory) {
+        path[directory.len()..].trim_start_matches('/')
     } else {
-        ToolStatus::Pending
-    }
-}
-
-fn status_tone(status: &str) -> Tone {
-    match status.to_ascii_lowercase().as_str() {
-        "running" => Tone::Accent,
-        "completed" | "done" => Tone::Success,
-        "failed" | "error" => Tone::Danger,
-        "cancelled" | "canceled" => Tone::Warning,
-        _ => Tone::Neutral,
-    }
-}
-
-fn status_label(status: &str) -> &str {
-    match status {
-        "" => "未知",
-        "running" => "运行中",
-        "completed" => "已完成",
-        "failed" => "失败",
-        "cancelled" => "已取消",
-        "idle" => "空闲",
-        other => other,
-    }
-}
-
-fn short_time(timestamp: Option<&str>) -> String {
-    let Some(timestamp) = timestamp else {
-        return String::new();
+        path.trim_start_matches("./")
     };
-    if timestamp.len() >= 16 {
-        if let Some(time) = timestamp.get(11..16) {
-            return time.to_owned();
-        }
-    }
-    timestamp.chars().take(10).collect()
-}
-
-struct SessionGroup<'a> {
-    id: String,
-    name: String,
-    sessions: Vec<&'a SessionDto>,
-}
-
-fn project_display_name(project: &ProjectDto) -> String {
-    let name = project.name.trim();
-    if !name.is_empty() {
-        return name.to_owned();
-    }
-    if !project.directory.trim().is_empty() {
-        if let Some(base) = std::path::Path::new(&project.directory)
-            .file_name()
-            .and_then(|base| base.to_str())
-        {
-            if !base.is_empty() {
-                return base.to_owned();
-            }
-        }
-    }
-    format!("未命名项目 · {}", short_id(&project.id))
-}
-
-fn short_id(id: &str) -> String {
-    let chars: Vec<char> = id.chars().collect();
-    let start = chars.len().saturating_sub(6);
-    chars[start..].iter().collect()
-}
-
-fn session_groups<'a>(
-    sessions: &'a [SessionDto],
-    projects: &[ProjectDto],
-) -> Vec<SessionGroup<'a>> {
-    let mut by_project: HashMap<&str, Vec<&'a SessionDto>> = HashMap::new();
-    for session in sessions {
-        by_project
-            .entry(session.project_id.as_deref().unwrap_or("__none__"))
-            .or_default()
-            .push(session);
-    }
-    for list in by_project.values_mut() {
-        list.sort_by(|a, b| {
-            b.created_at
-                .as_deref()
-                .unwrap_or("")
-                .cmp(a.created_at.as_deref().unwrap_or(""))
-        });
-    }
-
-    let mut ordered: Vec<&ProjectDto> = projects.iter().collect();
-    ordered.sort_by_key(|project| project.name.to_lowercase());
-
-    let mut groups = Vec::new();
-    for project in ordered {
-        let list = by_project.remove(project.id.as_str()).unwrap_or_default();
-        groups.push(SessionGroup {
-            id: project.id.clone(),
-            name: project_display_name(project),
-            sessions: list,
-        });
-    }
-    if let Some(list) = by_project.remove("__none__") {
-        groups.push(SessionGroup {
-            id: "__none__".to_owned(),
-            name: "未分组".to_owned(),
-            sessions: list,
-        });
-    }
-    let mut leftover: Vec<_> = by_project.into_iter().collect();
-    leftover.sort_by_key(|(id, _)| id.to_lowercase());
-    for (id, list) in leftover {
-        groups.push(SessionGroup {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            sessions: list,
-        });
-    }
-    groups
-}
-
-fn human_size(size: i64) -> String {
-    if size < 1024 {
-        format!("{size} B")
-    } else if size < 1024 * 1024 {
-        format!("{:.1} KB", size as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
-    }
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    let mut result: String = text.chars().take(max).collect();
-    if text.chars().count() > max {
-        result.push('…');
-    }
-    result
+    relative.to_owned()
 }
 
 #[cfg(test)]
@@ -9134,6 +13622,71 @@ mod app_tests {
     }
 
     #[test]
+    fn split_model_effort_handles_provider_slashes_and_unknown_tails() {
+        assert_eq!(
+            split_model_effort("anthropic/claude-sonnet-4.6/high"),
+            (
+                "anthropic/claude-sonnet-4.6".to_owned(),
+                Some("high".to_owned())
+            )
+        );
+        assert_eq!(
+            split_model_effort("claude-sonnet-4.6"),
+            ("claude-sonnet-4.6".to_owned(), None)
+        );
+        assert_eq!(
+            split_model_effort("deepseek/deepseek-flash"),
+            ("deepseek/deepseek-flash".to_owned(), None)
+        );
+        assert_eq!(split_model_effort("a/b/c"), ("a/b/c".to_owned(), None));
+    }
+
+    #[test]
+    fn select_session_restores_last_model_and_effort() {
+        let ctx = egui::Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.selected = None;
+        app.select_session("demo-4".to_owned());
+        assert_eq!(app.send_model, "deepseek/deepseek-flash");
+        assert_eq!(app.effort, "high");
+        assert_eq!(app.effective_model(), "deepseek/deepseek-flash/high");
+    }
+
+    #[test]
+    fn select_session_falls_back_when_model_is_gone() {
+        let ctx = egui::Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.selected = None;
+        app.select_session("demo-2".to_owned());
+        assert_eq!(app.send_model, "claude-sonnet-4.6");
+        assert_eq!(app.effort, "off");
+    }
+
+    #[test]
+    fn composer_selection_persists_onto_session_and_restores() {
+        let ctx = egui::Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.selected = None;
+        app.select_session("demo-1".to_owned());
+        app.send_model = "claude-sonnet-4.6".to_owned();
+        app.effort = "max".to_owned();
+        app.persist_session_model();
+        assert_eq!(
+            app.sessions
+                .iter()
+                .find(|session| session.id == "demo-1")
+                .unwrap()
+                .model_id
+                .as_deref(),
+            Some("claude-sonnet-4.6/max")
+        );
+        app.select_session("demo-2".to_owned());
+        app.select_session("demo-1".to_owned());
+        assert_eq!(app.send_model, "claude-sonnet-4.6");
+        assert_eq!(app.effort, "max");
+    }
+
+    #[test]
     fn project_name_falls_back_to_directory_then_id() {
         assert_eq!(
             project_display_name(&project("Danmo", "/tmp/x", "p1")),
@@ -9147,5 +13700,221 @@ mod app_tests {
             project_display_name(&project("", "", "proj-178412811056865000")),
             "未命名项目 · 865000"
         );
+    }
+
+    fn stream_event(seq: i64, kind: &str) -> EventDto {
+        EventDto {
+            seq,
+            kind: kind.to_owned(),
+            session_id: "demo-1".to_owned(),
+            turn_id: Some("turn-1".to_owned()),
+            payload: serde_json::json!({
+                "callId": "call-1",
+                "name": "read_file",
+                "text": "message"
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tool_identity_survives_lifecycle_events() {
+        let pending = stream_event(10, "tool.pending");
+        let running = stream_event(11, "tool.running");
+        let completed = stream_event(12, "tool.completed");
+        assert_eq!(tool_view_id(&pending), tool_view_id(&running));
+        assert_eq!(tool_view_id(&running), tool_view_id(&completed));
+        assert_eq!(tool_status(&running), ToolStatus::Running);
+        assert_eq!(tool_status(&completed), ToolStatus::Completed);
+        let mut running_with_summary = running.clone();
+        running_with_summary.payload["description"] =
+            serde_json::Value::String("README.md".to_owned());
+        let completed_without_summary = stream_event(12, "tool.completed");
+        assert_eq!(
+            merged_tool_summary(
+                &[running_with_summary, completed_without_summary.clone()],
+                &completed_without_summary,
+            ),
+            "README.md"
+        );
+        let mut cancelled = stream_event(13, "tool.error");
+        cancelled.payload["error"] = serde_json::Value::String("cancelled".to_owned());
+        assert_eq!(tool_status(&cancelled), ToolStatus::Cancelled);
+    }
+
+    #[test]
+    fn history_snapshot_is_installed_atomically_before_live_stream() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.events.clear();
+        app.turns.clear();
+        app.last_seq = 0;
+        app.loading_session = true;
+        app.tx
+            .send(Loaded::Session {
+                id: "demo-1".to_owned(),
+                turns: vec![TurnDto {
+                    id: "turn-1".to_owned(),
+                    session_id: "demo-1".to_owned(),
+                    status: "completed".to_owned(),
+                    ..Default::default()
+                }],
+                pending: Vec::new(),
+                events: vec![
+                    stream_event(41, "user.message"),
+                    stream_event(42, "agent.message"),
+                ],
+            })
+            .unwrap();
+        app.drain();
+        assert!(!app.loading_session);
+        assert_eq!(app.last_seq, 42);
+        assert_eq!(app.events.len(), 2);
+        assert_eq!(app.turns.len(), 1);
+        assert_ne!(app.timeline_cache.seq, 42);
+    }
+
+    #[test]
+    fn stale_stream_generation_cannot_mutate_or_stop_current_session() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.stream_generation = 7;
+        app.stream_alive = true;
+        app.last_seq = 20;
+        let before = app.events.len();
+        app.tx
+            .send(Loaded::Event {
+                id: "demo-1".to_owned(),
+                generation: 6,
+                event: stream_event(21, "agent.message"),
+            })
+            .unwrap();
+        app.tx
+            .send(Loaded::StreamEnded {
+                id: "demo-1".to_owned(),
+                generation: 6,
+            })
+            .unwrap();
+        app.drain();
+        assert_eq!(app.events.len(), before);
+        assert_eq!(app.last_seq, 20);
+        assert!(app.stream_alive);
+
+        app.tx
+            .send(Loaded::StreamEnded {
+                id: "demo-1".to_owned(),
+                generation: 7,
+            })
+            .unwrap();
+        app.drain();
+        assert!(!app.stream_alive);
+    }
+
+    #[test]
+    fn reader_scroll_up_disables_follow_for_new_events() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use egui_kittest::Harness;
+
+        let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+        let handle = app.clone();
+        let mut harness = Harness::builder()
+            .with_size([1280.0, 860.0])
+            .build_ui(move |ui| {
+                let mut guard = handle.borrow_mut();
+                let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+                app.show_ui(ui);
+            });
+        harness.step();
+        {
+            let mut guard = app.borrow_mut();
+            let app = guard.as_mut().unwrap();
+            app.activity.clear();
+            app.pending.clear();
+            app.turns.retain(|turn| turn.id == "turn-1");
+            app.events = (1..=70)
+                .map(|seq| EventDto {
+                    seq,
+                    kind: "user.message".to_owned(),
+                    session_id: "demo-1".to_owned(),
+                    turn_id: Some("turn-1".to_owned()),
+                    payload: serde_json::json!({ "text": format!("History line {seq}") }),
+                    ..Default::default()
+                })
+                .collect();
+            app.last_seq = 70;
+            app.timeline_cache = TimelineCache::default();
+            app.timeline_follow = true;
+            app.timeline_scroll_to_bottom = true;
+        }
+        harness.run_steps(5);
+        assert!(app.borrow().as_ref().unwrap().timeline_follow);
+
+        use egui_kittest::kittest::Queryable;
+        harness.get_by_label("History line 1").scroll_to_me();
+        harness.run_steps(30);
+        assert!(!app.borrow().as_ref().unwrap().timeline_follow);
+        let reading_rect = harness.get_by_label("History line 1").rect();
+
+        {
+            let mut guard = app.borrow_mut();
+            let app = guard.as_mut().unwrap();
+            app.last_seq = 71;
+            app.events.push(stream_event(71, "agent.message"));
+        }
+        harness.run_steps(4);
+        assert!(
+            !app.borrow().as_ref().unwrap().timeline_follow,
+            "new output re-enabled following while the reader was scrolled up"
+        );
+        let next_rect = harness.get_by_label("History line 1").rect();
+        assert!(
+            (reading_rect.top() - next_rect.top()).abs() < 0.5,
+            "reading row moved when an event arrived: {reading_rect:?} -> {next_rect:?}"
+        );
+    }
+
+    #[test]
+    fn turn_footer_data_uses_usage_and_terminal_timestamps() {
+        let mut usage_event = stream_event(50, "llm.usage");
+        usage_event.payload = serde_json::json!({
+            "promptTokens": 90,
+            "completionTokens": 10,
+            "cacheReadTokens": 3,
+            "model": "test-model"
+        });
+        let usage = usage_for_turn(None, &[usage_event.clone()], "turn-1");
+        assert_eq!(usage.total_tokens, 100);
+        assert_eq!(usage.prompt_tokens, 90);
+        assert_eq!(usage.completion_tokens, 10);
+        assert_eq!(usage.cache_read_tokens, 3);
+        assert_eq!(usage.call_count, 1);
+        assert_eq!(usage.model, "test-model");
+
+        let mut started = stream_event(51, "turn.started");
+        started.created_at = Some("2026-12-12T00:00:00Z".to_owned());
+        let mut ended = stream_event(52, "turn.ended");
+        ended.created_at = Some("2026-12-12T00:00:05Z".to_owned());
+        assert_eq!(duration_for_turn(&[started, ended], "turn-1"), Some(5));
+    }
+
+    #[test]
+    fn timeline_cache_reuses_payload_groups_until_stream_changes() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.ensure_timeline_cache();
+        let groups = app.timeline_cache.groups.as_ptr();
+        let event_count = app.timeline_cache.event_len;
+        app.ensure_timeline_cache();
+        assert_eq!(groups, app.timeline_cache.groups.as_ptr());
+        assert_eq!(event_count, app.timeline_cache.event_len);
+
+        let seq = app.last_seq + 1;
+        app.last_seq = seq;
+        app.events.push(stream_event(seq, "agent.message"));
+        app.ensure_timeline_cache();
+        assert_eq!(app.timeline_cache.seq, seq);
+        assert_eq!(app.timeline_cache.event_len, event_count + 1);
     }
 }

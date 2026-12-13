@@ -23,4 +23,6 @@ fi
 export DQ_BACKEND_URL="http://127.0.0.1:${DQ_BACKEND_PORT}/api/v1"
 echo "==> Starting native UI (read-only)"
 echo "    Backend: $DQ_BACKEND_URL"
-exec cargo run --manifest-path "$NATIVE_DIR/Cargo.toml"
+# rustup picks the toolchain from the current directory; native/ pins 1.100.1.
+cd "$NATIVE_DIR"
+exec cargo run

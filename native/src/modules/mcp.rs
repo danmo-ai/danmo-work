@@ -1,10 +1,13 @@
 //! Connectors (连接器): master-detail MCP server editor, mirroring the Web view.
 
-use danmo_ui::egui::{self, Margin, RichText, ScrollArea};
+use danmo_ui::egui::{self, ScrollArea};
 use danmo_ui::prelude::*;
 
 use super::dto::{McpServer, McpTool};
-use super::{avatar, bottom_bar, field_label, split_page, truncate, ModuleCtx, Remote};
+use super::{
+    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell, section,
+    setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
+};
 
 #[derive(Default)]
 pub struct McpModule {
@@ -16,10 +19,11 @@ pub struct McpModule {
 }
 
 impl McpModule {
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
         if !ctx.network {
             self.seed_demo();
         }
+        let back = std::cell::Cell::new(false);
         ctx.load(&mut self.servers, |api| api.get_json("/mcp/servers"));
         let servers = self.servers.value().cloned().unwrap_or_default();
         if self.form.is_none() {
@@ -31,119 +35,97 @@ impl McpModule {
         let selected_id = self.selected.clone();
         let mut select: Option<String> = None;
         let mut new_request = false;
+        let mut refresh_list = false;
         let mut market = self.market_tab;
-        split_page(
+        let theme = ctx.theme;
+        page_shell(
             ui,
-            "native-mcp-split",
+            theme,
+            Module::Mcp.icon(),
+            crate::i18n::tr("连接器"),
+            crate::i18n::tr("通过 MCP 接入外部工具服务；配置连接方式后刷新动作即可启用。"),
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::i18n::tr("连接器"))
-                            .size(14.0)
-                            .strong()
-                            .color(ctx.theme.palette.label_primary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if IconButton::new(Icon::Plus, "新建连接器")
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            new_request = true;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                let tabs = [(false, "本地"), (true, "市场")];
-                if Segmented::new("native-mcp-source", &mut market, &tabs)
-                    .full_width(true)
+                if Button::new(crate::i18n::tr("刷新"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
                     .show(ui)
-                    .changed()
+                    .clicked()
                 {
-                    // market catalog not migrated yet
+                    refresh_list = true;
                 }
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("已安装连接器")
-                        .size(11.0)
-                        .color(ctx.theme.palette.label_tertiary),
-                );
-                ui.add_space(4.0);
-                ScrollArea::vertical()
-                    .id_salt("native-mcp-list")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for server in &servers {
-                            let active = selected_id.as_deref() == Some(server.id.as_str());
-                            let response = egui::Frame::new()
-                                .fill(if active {
-                                    ctx.theme.palette.accent_surface
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(6, 5))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        avatar(ui, ctx.theme, &server.name);
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(server.name.as_str())
-                                                    .size(12.0)
-                                                    .color(ctx.theme.palette.label_primary),
-                                            );
-                                            ui.label(
-                                                RichText::new(server.transport.as_str())
-                                                    .size(10.0)
-                                                    .color(ctx.theme.palette.label_quaternary),
-                                            );
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                Badge::new(if server.enabled {
-                                                    "已启用"
-                                                } else {
-                                                    "未连接"
-                                                })
-                                                .tone(if server.enabled {
-                                                    Tone::Accent
-                                                } else {
-                                                    Tone::Neutral
-                                                })
-                                                .bordered(false)
-                                                .show(ui);
-                                            },
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            let row_label = server.name.clone();
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    row_label.clone(),
-                                )
-                            });
-                            if response.clicked() {
-                                select = Some(server.id.clone());
-                            }
-                            ui.add_space(2.0);
-                        }
-                    });
+                if Button::new(crate::i18n::tr("返回会话"))
+                    .icon(Icon::ChevronLeft)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    back.set(true);
+                }
             },
             |ui| {
-                if self.market_tab {
-                    super::market_pane(ui, ctx, &mut self.market, "connector");
-                } else {
-                    self.detail(ui, ctx);
-                }
+                split_page(
+                    ui,
+                    "native-mcp-split",
+                    |ui| {
+                        let tabs = [
+                            (false, crate::i18n::tr("本地")),
+                            (true, crate::i18n::tr("市场")),
+                        ];
+                        Segmented::new("native-mcp-source", &mut market, &tabs)
+                            .full_width(true)
+                            .show(ui);
+                        ui.add_space(10.0);
+                        new_request |= list_header(
+                            ui,
+                            theme,
+                            crate::i18n::tr("连接器"),
+                            servers.len(),
+                            Some("新建连接器"),
+                        );
+                        if servers.is_empty() {
+                            super::list_empty(ui, theme, crate::i18n::tr("还没有连接器"));
+                        }
+                        ScrollArea::vertical()
+                            .id_salt("native-mcp-list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for server in &servers {
+                                    let active = selected_id.as_deref() == Some(server.id.as_str());
+                                    let state = if server.enabled {
+                                        (crate::i18n::tr("已启用"), Tone::Success)
+                                    } else {
+                                        (crate::i18n::tr("未连接"), Tone::Neutral)
+                                    };
+                                    if list_row(
+                                        ui,
+                                        theme,
+                                        active,
+                                        server.name.as_str(),
+                                        server.name.as_str(),
+                                        server.transport.as_str(),
+                                        Some(state),
+                                    )
+                                    .clicked()
+                                    {
+                                        select = Some(server.id.clone());
+                                    }
+                                }
+                            });
+                    },
+                    |ui| {
+                        if self.market_tab {
+                            super::market_pane(ui, ctx, &mut self.market, "connector");
+                        } else {
+                            self.detail(ui, ctx);
+                        }
+                    },
+                );
             },
         );
         self.market_tab = market;
+        if refresh_list {
+            self.servers.reset();
+        }
         if new_request {
             self.selected = None;
             self.form = Some(McpServer {
@@ -156,42 +138,40 @@ impl McpModule {
             self.selected = Some(id.clone());
             self.form = servers.iter().find(|s| s.id == id).cloned();
         }
+        back.get()
     }
 
-    fn detail(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+    fn detail(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) {
         let theme = ctx.theme;
         let Some(mut form) = self.form.clone() else {
-            ui.add_space(80.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(crate::i18n::tr("选择连接器"))
-                        .size(13.0)
-                        .color(theme.palette.label_tertiary),
-                );
-            });
+            detail_empty(ui, theme, Icon::Terminal, crate::i18n::tr("选择连接器"));
             return;
         };
         let mut save = false;
         let mut delete = false;
-        let mut toggle = false;
+        let can_delete = self.selected.as_deref() == Some(form.id.as_str()) && !form.id.is_empty();
         let mut refresh = false;
         let mut tool_toggles: Vec<(String, bool)> = Vec::new();
-        ui.add_space(12.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(ui.available_width() - 32.0);
-                ui.label(
-                    RichText::new(form.name.as_str())
-                        .size(18.0)
-                        .strong()
-                        .color(theme.palette.label_primary),
-                );
-                ui.add_space(4.0);
+        let title = if form.name.is_empty() {
+            crate::i18n::tr("新建连接器").to_owned()
+        } else {
+            form.name.clone()
+        };
+        let avatar = if form.id.is_empty() {
+            title.clone()
+        } else {
+            form.id.clone()
+        };
+        detail_header(
+            ui,
+            theme,
+            avatar.as_str(),
+            title.as_str(),
+            |ui| {
                 Badge::new(if form.enabled {
-                    "已连接"
+                    crate::i18n::tr("已连接")
                 } else {
-                    "未连接"
+                    crate::i18n::tr("未连接")
                 })
                 .tone(if form.enabled {
                     Tone::Success
@@ -200,155 +180,184 @@ impl McpModule {
                 })
                 .bordered(false)
                 .show(ui);
-                ui.add_space(12.0);
-                ScrollArea::vertical()
-                    .id_salt("native-mcp-detail")
-                    .auto_shrink([false, false])
-                    .max_height(ui.available_height() - 60.0)
-                    .show(ui, |ui| {
-                        ui.columns(2, |cols| {
-                            field_label(&mut cols[0], theme, crate::i18n::tr("名称"));
-                            TextInput::new(&mut form.name)
-                                .accessible_name("名称")
-                                .show(&mut cols[0]);
-                            field_label(&mut cols[1], theme, "传输方式");
+                if !form.id.is_empty() {
+                    ui.label(
+                        danmo_ui::egui::RichText::new(form.id.as_str())
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    );
+                }
+            },
+            |ui| {
+                if Button::new(crate::i18n::tr("刷新动作"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+            },
+        );
+        ScrollArea::vertical()
+            .id_salt("native-mcp-detail")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - 64.0)
+            .show(ui, |ui| {
+                section(ui, theme, crate::i18n::tr("基本信息"), "", |ui| {
+                    setting_row(ui, theme, crate::i18n::tr("名称"), "", |ui| {
+                        TextInput::new(&mut form.name)
+                            .accessible_name("名称")
+                            .show(ui)
+                    });
+                    ui.add_space(12.0);
+                    setting_row(
+                        ui,
+                        theme,
+                        crate::i18n::tr("传输方式"),
+                        "STDIO 启动本地进程；SSE / HTTP 连接远程服务。",
+                        |ui| {
                             let transports = [
                                 ("stdio".to_owned(), "STDIO"),
                                 ("sse".to_owned(), "SSE"),
                                 ("streamable-http".to_owned(), "Streamable HTTP"),
                             ];
                             Select::new("native-mcp-transport", &mut form.transport, &transports)
-                                .width(240.0)
-                                .show(&mut cols[1]);
-                        });
-                        ui.add_space(10.0);
-                        field_label(ui, theme, crate::i18n::tr("描述"));
+                                .width(ui.available_width())
+                                .show(ui)
+                        },
+                    );
+                    ui.add_space(12.0);
+                    setting_row(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                         TextInput::new(&mut form.description)
                             .accessible_name("描述")
-                            .multiline(3)
-                            .show(ui);
-                        ui.add_space(10.0);
+                            .show(ui)
+                    });
+                });
+                ui.add_space(12.0);
+                section(
+                    ui,
+                    theme,
+                    crate::i18n::tr("连接"),
+                    if form.transport == "stdio" {
+                        "启动命令、参数和环境变量。"
+                    } else {
+                        "服务地址。"
+                    },
+                    |ui| {
                         if form.transport == "stdio" {
-                            ui.columns(2, |cols| {
-                                field_label(&mut cols[0], theme, "Command");
+                            setting_row(ui, theme, "Command", "", |ui| {
                                 TextInput::new(&mut form.command)
                                     .accessible_name("Command")
-                                    .show(&mut cols[0]);
-                                field_label(&mut cols[1], theme, "Args");
+                                    .show(ui)
+                            });
+                            ui.add_space(12.0);
+                            setting_row(ui, theme, "Args", "", |ui| {
                                 TextInput::new(&mut form.args)
                                     .accessible_name("Args")
-                                    .show(&mut cols[1]);
+                                    .show(ui)
                             });
-                            ui.add_space(10.0);
-                            field_label(ui, theme, "环境变量");
-                            TextInput::new(&mut form.env)
-                                .accessible_name("环境变量")
-                                .multiline(3)
-                                .show(ui);
-                        } else {
-                            field_label(ui, theme, "URL");
-                            TextInput::new(&mut form.url)
-                                .accessible_name("URL")
-                                .show(ui);
-                        }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            field_label(ui, theme, "动作");
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            ui.add_space(12.0);
+                            field(
+                                ui,
+                                theme,
+                                crate::i18n::tr("环境变量"),
+                                "每行一个 KEY=VALUE。",
                                 |ui| {
-                                    if Button::new("刷新动作")
-                                        .size(ControlSize::Small)
-                                        .show(ui)
-                                        .clicked()
-                                    {
-                                        refresh = true;
-                                    }
+                                    TextInput::new(&mut form.env)
+                                        .accessible_name("环境变量")
+                                        .multiline(3)
+                                        .show(ui);
                                 },
                             );
-                        });
-                        ui.add_space(4.0);
-                        if let Some(tools) = form.discovered_tools.as_mut() {
+                        } else {
+                            setting_row(ui, theme, "URL", "", |ui| {
+                                TextInput::new(&mut form.url)
+                                    .accessible_name("URL")
+                                    .show(ui)
+                            });
+                        }
+                    },
+                );
+                ui.add_space(12.0);
+                section(
+                    ui,
+                    theme,
+                    crate::i18n::tr("动作"),
+                    crate::i18n::tr("连接器暴露给 Agent 的工具；刷新后逐个启用。"),
+                    |ui| match form.discovered_tools.as_mut() {
+                        Some(tools) if !tools.is_empty() => {
                             for tool in tools.iter_mut() {
                                 let mut enabled = tool.enabled.unwrap_or(true);
-                                ui.horizontal(|ui| {
-                                    if Switch::new(&mut enabled, tool.name.as_str())
-                                        .show(ui)
-                                        .changed()
-                                    {
-                                        tool.enabled = Some(enabled);
-                                        tool_toggles.push((tool.name.clone(), enabled));
-                                    }
-                                    ui.label(
-                                        RichText::new(truncate(&tool.description, 60))
-                                            .size(10.0)
-                                            .color(theme.palette.label_quaternary),
-                                    );
-                                });
+                                if setting_toggle(
+                                    ui,
+                                    theme,
+                                    tool.name.as_str(),
+                                    tool.description.as_str(),
+                                    &mut enabled,
+                                ) {
+                                    tool.enabled = Some(enabled);
+                                    tool_toggles.push((tool.name.clone(), enabled));
+                                }
+                                ui.add_space(8.0);
                             }
                         }
-                        ui.add_space(10.0);
-                        ui.columns(2, |cols| {
-                            let mut enabled = form.enabled;
-                            if Switch::new(&mut enabled, "已启用")
-                                .show(&mut cols[0])
-                                .changed()
-                            {
-                                form.enabled = enabled;
-                            }
-                            let mut ambient = form.ambient_mount;
-                            if Switch::new(&mut ambient, "Ambient 挂载（所有主 Agent）")
-                                .show(&mut cols[1])
-                                .changed()
-                            {
-                                form.ambient_mount = ambient;
-                            }
-                        });
-                    });
-                bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                        save = true;
-                    }
-                    if Button::danger(crate::i18n::tr("删除")).show(ui).clicked() {
-                        delete = true;
-                    }
-                    if Button::new(if form.enabled { "禁用" } else { "启用" })
-                        .show(ui)
-                        .clicked()
-                    {
-                        toggle = true;
-                    }
+                        _ => {
+                            ui.label(
+                                danmo_ui::egui::RichText::new(crate::i18n::tr(
+                                    "还没有动作，点右上角刷新。",
+                                ))
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_quaternary),
+                            );
+                        }
+                    },
+                );
+                ui.add_space(12.0);
+                section(ui, theme, crate::i18n::tr("挂载"), "", |ui| {
+                    setting_toggle(
+                        ui,
+                        theme,
+                        crate::i18n::tr("已启用"),
+                        crate::i18n::tr("关闭后 Agent 不会看到这个连接器。"),
+                        &mut form.enabled,
+                    );
+                    ui.add_space(10.0);
+                    setting_toggle(
+                        ui,
+                        theme,
+                        crate::i18n::tr("Ambient 挂载"),
+                        crate::i18n::tr("开启后所有主 Agent 都能直接使用。"),
+                        &mut form.ambient_mount,
+                    );
                 });
+                ui.add_space(12.0);
+                if can_delete {
+                    crate::modules::danger_zone(
+                        ui,
+                        theme,
+                        crate::i18n::tr("危险操作"),
+                        crate::i18n::tr("删除该连接器后无法恢复。"),
+                        |ui| {
+                            if Button::danger(crate::i18n::tr("删除"))
+                                .icon(Icon::Trash)
+                                .show(ui)
+                                .clicked()
+                            {
+                                delete = true;
+                            }
+                        },
+                    );
+                }
             });
+        bottom_bar(ui, theme, "⌘S 保存", |ui| {
+            if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                save = true;
+            }
         });
         let id = form.id.clone();
         self.form = Some(form.clone());
         if save {
-            if ctx.network {
-                let _ = ctx
-                    .api
-                    .save_mcp_server(Some(&id), serde_json::to_value(&form).unwrap_or_default());
-                self.servers.reset();
-            } else if let Some(items) = self.servers.value().cloned() {
-                let mut kept = items;
-                if let Some(item) = kept.iter_mut().find(|s| s.id == id) {
-                    *item = form.clone();
-                } else {
-                    kept.push(form.clone());
-                }
-                self.servers.set(kept);
-            }
-            self.selected = Some(id.clone());
-        }
-        if toggle {
-            form.enabled = !form.enabled;
-            self.form = Some(form.clone());
-            if ctx.network {
-                let _ = ctx
-                    .api
-                    .save_mcp_server(Some(&id), serde_json::to_value(&form).unwrap_or_default());
-                self.servers.reset();
-            }
+            self.save_current(ctx);
         }
         if refresh && ctx.network {
             let _ = ctx.post(format!("/mcp/servers/{id}/refresh-tools"));
@@ -370,6 +379,32 @@ impl McpModule {
             self.form = None;
             self.selected = None;
         }
+    }
+
+    /// Save the connector being created/edited (⌘S or the footer's 保存).
+    pub fn save_current(&mut self, ctx: &mut ModuleCtx) -> bool {
+        let Some(form) = self.form.clone() else {
+            return false;
+        };
+        let id = form.id.clone();
+        self.form = Some(form.clone());
+        if ctx.network {
+            let _ = ctx
+                .api
+                .save_mcp_server(Some(&id), serde_json::to_value(&form).unwrap_or_default());
+            self.servers.reset();
+        } else if let Some(items) = self.servers.value().cloned() {
+            let mut kept = items;
+            if let Some(item) = kept.iter_mut().find(|s| s.id == id) {
+                *item = form.clone();
+            } else {
+                kept.push(form.clone());
+            }
+            self.servers.set(kept);
+        }
+        self.selected = Some(id.clone());
+        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+        true
     }
 
     fn seed_demo(&mut self) {

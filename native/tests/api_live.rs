@@ -297,6 +297,13 @@ fn terminal_pty_echoes_input() {
         .expect("project");
     let url = format!("ws://127.0.0.1:7801/api/v1/projects/{project}/terminal?cols=80&rows=24");
     let (mut socket, _) = tungstenite::connect(&url).expect("ws connect");
+    // Resize travels as a TEXT JSON frame; a binary frame would be typed into
+    // the shell and echoed back into the output.
+    socket
+        .send(tungstenite::Message::Text(
+            "{\"type\":\"resize\",\"cols\":90,\"rows\":30}".into(),
+        ))
+        .expect("send resize");
     socket
         .send(tungstenite::Message::Binary(
             b"echo native-pty-ok\r".to_vec().into(),
@@ -316,6 +323,10 @@ fn terminal_pty_echoes_input() {
         }
     }
     let _ = socket.close(None);
+    assert!(
+        !seen.contains("\"type\":\"resize\""),
+        "resize echoed into output: {seen:?}"
+    );
     assert!(
         seen.matches("native-pty-ok").count() >= 2,
         "echo not observed: {seen:?}"

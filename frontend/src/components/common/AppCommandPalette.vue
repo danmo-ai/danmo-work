@@ -16,7 +16,7 @@ interface PaletteAction {
   disabled?: boolean
   group?: string
   order?: number
-  run: () => void | Promise<void>
+  run: () => void | Promise<unknown>
 }
 
 const { t } = useI18n()
@@ -156,6 +156,12 @@ const actions = computed<PaletteAction[]>(() => [
     run: () => goTab('terminal'),
   },
   {
+    id: 'tab.browser',
+    title: t('commandPalette.tabBrowser'),
+    group: t('commandPalette.groupNavigate'),
+    run: () => goTab('browser'),
+  },
+  {
     id: 'tab.desktop',
     title: t('commandPalette.tabDesktop'),
     group: t('commandPalette.groupNavigate'),
@@ -171,22 +177,6 @@ const actions = computed<PaletteAction[]>(() => [
     title: t('commandPalette.tabTrajectory'),
     group: t('commandPalette.groupNavigate'),
     run: () => goTab('trajectory'),
-  },
-  {
-    id: 'stage.preview',
-    title: t('commandPalette.openPreview'),
-    group: t('commandPalette.groupNavigate'),
-    keywords: ['preview', 'browser', 'url', t('commandPalette.kwPreview'), t('commandPalette.kwBrowser')],
-    run: () => {
-      if (!sessions.selectedProjectId) return
-      workspaceUi.openStage({ kind: 'web', path: '', mode: 'view', engine: 'iframe', url: '' })
-      if (router.currentRoute.value.name !== 'sessions') {
-        router.push({
-          name: 'sessions',
-          params: sessions.currentSessionId ? { id: sessions.currentSessionId } : {},
-        })
-      }
-    },
   },
 ])
 </script>

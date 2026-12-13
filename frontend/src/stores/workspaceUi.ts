@@ -5,8 +5,15 @@ import { stageFromUri, stageUri } from '@/utils/stage-uri'
 
 export type { FileEngine, FileKind, FileMode }
 
-export type RightWorkspaceTab = 'plan' | 'files' | 'memory' | 'tables' | 'changes' | 'terminal' | 'trajectory'
-export type LayoutMode = 'chat' | 'stage' | 'immersive'
+export type RightWorkspaceTab =
+  | 'plan'
+  | 'files'
+  | 'tables'
+  | 'memory'
+  | 'changes'
+  | 'terminal'
+  | 'browser'
+  | 'trajectory'
 
 /** Central Stage canvas state — opened via routeProjectFile / openStage. */
 export interface FileStageState {
@@ -26,10 +33,45 @@ export interface FileStageState {
 }
 
 const LEFT_RAIL_COLLAPSED_KEY = 'app-left-collapsed'
-const RIGHT_DRAWER_OPEN_KEY = 'app-right-drawer-open'
-/** Legacy docked-panel key — migrated once into drawer-open semantics. */
-const LEGACY_RIGHT_PANEL_COLLAPSED_KEY = 'app-right-collapsed'
+const RIGHT_DRAWER_OPEN_KEY = 'app-right-panel-open'
+const RIGHT_TABS_KEY = 'app-right-panel-tabs'
 
+const RIGHT_TAB_VALUES: readonly RightWorkspaceTab[] = [
+  'plan',
+  'files',
+  'tables',
+  'memory',
+  'changes',
+  'terminal',
+  'browser',
+  'trajectory',
+]
+
+function isRightWorkspaceTab(value: unknown): value is RightWorkspaceTab {
+  return typeof value === 'string' && (RIGHT_TAB_VALUES as readonly string[]).includes(value)
+}
+
+/** Default workspace: only the Plan panel is open. */
+function readPersistedRightTabs(): RightWorkspaceTab[] {
+  try {
+    const raw = localStorage.getItem(RIGHT_TABS_KEY)
+    if (!raw) return ['plan']
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return ['plan']
+    const tabs = parsed.filter(isRightWorkspaceTab)
+    return tabs.length ? tabs : ['plan']
+  } catch {
+    return ['plan']
+  }
+}
+
+function writePersistedRightTabs(tabs: RightWorkspaceTab[]) {
+  try {
+    localStorage.setItem(RIGHT_TABS_KEY, JSON.stringify(tabs))
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
 function readPersistedLeftRailCollapsed(): boolean {
   try {
     return localStorage.getItem(LEFT_RAIL_COLLAPSED_KEY) === '1'
@@ -50,12 +92,8 @@ function readPersistedRightDrawerOpen(): boolean {
   try {
     const raw = localStorage.getItem(RIGHT_DRAWER_OPEN_KEY)
     if (raw === '1' || raw === '0') return raw === '1'
-    // Migrate: old collapsed=true → drawer closed; otherwise default closed (new UX).
-    const legacy = localStorage.getItem(LEGACY_RIGHT_PANEL_COLLAPSED_KEY)
-    if (legacy != null) {
-      localStorage.removeItem(LEGACY_RIGHT_PANEL_COLLAPSED_KEY)
-    }
-    return false
+    // The right column is part of the default 3-column layout.
+    return true
   } catch {
     return false
   }
@@ -70,19 +108,21 @@ function writePersistedRightDrawerOpen(open: boolean) {
 }
 
 export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
-  const rightTab = ref<RightWorkspaceTab>('plan')
+  /** Panels currently open as tabs in the right column (Plan only by default). */
+  const rightOpenTabs = ref<RightWorkspaceTab[]>(readPersistedRightTabs())
+  const rightTab = ref<RightWorkspaceTab>(rightOpenTabs.value[0] ?? 'plan')
   const changesCount = ref(0)
   const memoryCount = ref(0)
   const pendingApprovals = ref(0)
   const paletteOpen = ref(false)
-  const layoutMode = ref<LayoutMode>('chat')
   const stage = ref<FileStageState | null>(null)
-  /** Internal resource URI: the only address of the shared visual Stage. */
+  /** Internal resource URI: the only address of the file viewer. */
   const stageResourceUri = ref('')
-  /** Last non-file Stage address (desktop / agent browser / web), for the header split button. */
-  const lastScreenUri = ref('')
-  const previousStageResourceUri = ref('')
-  /** Bumped when Stage should reload file from disk (e.g. after AI turn). */
+  /** Agent browser session shown in the Browser tab (independent of the file viewer). */
+  const browserSessionId = ref<string | null>(null)
+  /** Browser tab mode: the agent's live stream or the sandbox desktop. */
+  const browserView = ref<'live' | 'desktop'>('live')
+  /** Bumped when the file viewer should reload from disk (e.g. after AI turn). */
   const stageReloadToken = ref(0)
   /** Bumped when the Files tree should reload (e.g. after composer upload). */
   const filesReloadToken = ref(0)
@@ -96,38 +136,53 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
   const revealSessionId = ref<string | null>(null)
   const revealSessionToken = ref(0)
 
-  /** Left rail collapsed UI state (may be temporary while Stage is open). */
   const leftRailCollapsed = ref(readPersistedLeftRailCollapsed())
-  /**
-   * Snapshot of left-rail collapsed before Stage auto-collapse.
-   * null = no pending restore (user toggled during Stage, or Stage never auto-collapsed).
-   */
-  const leftRailCollapsedBeforeStage = ref<boolean | null>(null)
 
-  /** Right workspace glass drawer (floats over stream). */
+  /** Right workspace column (third column of the 3-column layout). */
   const rightDrawerOpen = ref(readPersistedRightDrawerOpen())
-  /** Snapshot before Stage auto-close; null = no pending restore. */
-  const rightDrawerOpenBeforeStage = ref<boolean | null>(null)
 
-  function setRightTab(tab: RightWorkspaceTab) {
+  /** Open a panel tab (idempotent) and focus it. */
+  function openRightTab(tab: RightWorkspaceTab) {
+    if (!rightOpenTabs.value.includes(tab)) {
+      rightOpenTabs.value = [...rightOpenTabs.value, tab]
+      writePersistedRightTabs(rightOpenTabs.value)
+    }
     rightTab.value = tab
+    setRightDrawerOpen(true)
   }
 
-  /** User (or UI) toggles the left rail; persists preference and cancels Stage restore. */
+  /** Close one panel tab, focusing its nearest neighbour. */
+  function closeRightTab(tab: RightWorkspaceTab) {
+    const index = rightOpenTabs.value.indexOf(tab)
+    if (index === -1) return
+    const next = rightOpenTabs.value.filter((value) => value !== tab)
+    rightOpenTabs.value = next
+    writePersistedRightTabs(next)
+    if (rightTab.value === tab) {
+      rightTab.value = next[Math.min(index, next.length - 1)] ?? 'plan'
+    }
+  }
+
+  function setRightTab(tab: RightWorkspaceTab) {
+    openRightTab(tab)
+  }
+
+  /** User (or UI) toggles the left rail and persists the preference. */
   function setLeftRailCollapsed(collapsed: boolean) {
     leftRailCollapsed.value = collapsed
     writePersistedLeftRailCollapsed(collapsed)
-    leftRailCollapsedBeforeStage.value = null
   }
 
   function setRightDrawerOpen(open: boolean) {
     rightDrawerOpen.value = open
     writePersistedRightDrawerOpen(open)
-    rightDrawerOpenBeforeStage.value = null
   }
 
   function openRightDrawer(tab?: RightWorkspaceTab) {
-    if (tab) rightTab.value = tab
+    if (tab) {
+      openRightTab(tab)
+      return
+    }
     setRightDrawerOpen(true)
   }
 
@@ -135,63 +190,27 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
     setRightDrawerOpen(false)
   }
 
-  /** Same tab while open → close; otherwise open (and switch tab). */
+  /** Right column stays docked; picking a tab always opens and shows it. */
   function toggleRightDrawer(tab?: RightWorkspaceTab) {
-    if (tab && rightDrawerOpen.value && rightTab.value === tab) {
-      closeRightDrawer()
+    openRightDrawer(tab)
+  }
+
+  function openStage(next: FileStageState, _auto = false) {
+    // Screen surfaces belong to the Browser tab, files to the Files tab.
+    if (next.kind === 'browser-live') {
+      browserSessionId.value = next.sessionId ?? null
+      browserView.value = 'live'
+      openRightTab('browser')
       return
     }
-    if (tab) rightTab.value = tab
-    setRightDrawerOpen(true)
-  }
-
-  function collapseLeftRailForStage() {
-    if (leftRailCollapsed.value) return
-    // Only snapshot once per Stage session so reopen/replace keeps original preference.
-    if (leftRailCollapsedBeforeStage.value == null) {
-      leftRailCollapsedBeforeStage.value = false
+    if (next.kind === 'desktop') {
+      browserView.value = 'desktop'
+      openRightTab('browser')
+      return
     }
-    leftRailCollapsed.value = true
-    // Do not write localStorage — temporary for Stage focus.
-  }
-
-  function restoreLeftRailAfterStage() {
-    if (leftRailCollapsedBeforeStage.value == null) return
-    leftRailCollapsed.value = leftRailCollapsedBeforeStage.value
-    leftRailCollapsedBeforeStage.value = null
-    // Persisted preference was never overwritten by temp collapse.
-  }
-
-  function closeRightDrawerForStage() {
-    if (!rightDrawerOpen.value) return
-    if (rightDrawerOpenBeforeStage.value == null) {
-      rightDrawerOpenBeforeStage.value = true
-    }
-    rightDrawerOpen.value = false
-    // Do not write localStorage — temporary for Stage focus.
-  }
-
-  function restoreRightDrawerAfterStage() {
-    if (rightDrawerOpenBeforeStage.value == null) return
-    rightDrawerOpen.value = rightDrawerOpenBeforeStage.value
-    rightDrawerOpenBeforeStage.value = null
-  }
-
-  function openStage(next: FileStageState, auto = false) {
-    const nextUri = stageUri(next)
-    if (auto && stage.value && stageResourceUri.value !== nextUri) {
-      previousStageResourceUri.value = stageResourceUri.value
-    }
-    if (!auto) previousStageResourceUri.value = ''
     stage.value = { ...next }
-    stageResourceUri.value = nextUri
-    // Remember the last "screen" surface so the header split button can reopen it.
-    if (next.kind === 'desktop' || next.kind === 'browser-live' || next.kind === 'web' || next.kind === 'media') {
-      lastScreenUri.value = nextUri
-    }
-    layoutMode.value = next.mode === 'present' ? 'immersive' : 'stage'
-    collapseLeftRailForStage()
-    closeRightDrawerForStage()
+    stageResourceUri.value = stageUri(next)
+    openRightTab('files')
   }
 
   function openStageUri(uri: string): boolean {
@@ -204,43 +223,40 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
     return true
   }
 
-  function openBrowserStage(sessionId: string, auto = false): boolean {
+  /** Show the agent's live browser in the Browser tab (auto = stream-triggered). */
+  function openBrowserLive(sessionId: string, auto = false): boolean {
     if (!sessionId) return false
     if (auto && dismissedBrowserSessionId.value === sessionId) return false
-    if (stage.value?.kind === 'browser-live' && stage.value.sessionId === sessionId) return true
-    if (!auto || stage.value?.kind !== 'browser-live') dismissedBrowserSessionId.value = null
-    openStage({ kind: 'browser-live', path: '', mode: 'view', engine: 'screencast', sessionId }, auto)
+    if (auto && browserSessionId.value === sessionId) return true
+    if (auto) dismissedBrowserSessionId.value = null
+    browserSessionId.value = sessionId
+    browserView.value = 'live'
+    // Auto-detected activity only feeds an already-open Browser tab; other
+    // panels are opened explicitly from the + menu.
+    if (!auto) openRightTab('browser')
     return true
   }
 
-  function openDesktopStage(projectId: string) {
-    openStageUri(`vnc://${encodeURIComponent(projectId)}`)
+  function closeBrowserLive() {
+    if (browserSessionId.value) dismissedBrowserSessionId.value = browserSessionId.value
+    browserSessionId.value = null
   }
 
-  function closeStage(restorePrevious = true) {
-    if (stage.value?.kind === 'browser-live' && restorePrevious) {
-      dismissedBrowserSessionId.value = stage.value.sessionId ?? null
-    }
-    const previous = restorePrevious ? stageFromUri(previousStageResourceUri.value) : null
-    previousStageResourceUri.value = ''
-    if (previous) {
-      stage.value = previous
-      stageResourceUri.value = stageUri(previous)
-      layoutMode.value = previous.mode === 'present' ? 'immersive' : 'stage'
-      return
-    }
+  function openDesktopStage(_projectId: string) {
+    // The sandbox desktop now lives in the Browser tab (Browser / Desktop toggle).
+    browserView.value = 'desktop'
+    openRightTab('browser')
+  }
+
+  function closeStage() {
     stage.value = null
     stageResourceUri.value = ''
-    layoutMode.value = 'chat'
-    restoreLeftRailAfterStage()
-    restoreRightDrawerAfterStage()
   }
 
   function setStageMode(mode: FileMode) {
     if (!stage.value) return
     stage.value = { ...stage.value, mode }
     stageResourceUri.value = stageUri(stage.value)
-    layoutMode.value = mode === 'present' ? 'immersive' : 'stage'
   }
 
   function setStageKind(kind: FileKind) {
@@ -255,7 +271,6 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
     const nextMode = mode ?? stage.value.mode
     stage.value = { ...stage.value, path, mode: nextMode }
     stageResourceUri.value = stageUri(stage.value)
-    layoutMode.value = nextMode === 'present' ? 'immersive' : 'stage'
   }
 
   function setStageUrl(url: string | undefined) {
@@ -307,15 +322,15 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
 
   return {
     rightTab,
+    rightOpenTabs,
     changesCount,
     memoryCount,
     pendingApprovals,
     paletteOpen,
-    layoutMode,
     stage,
     stageResourceUri,
-    lastScreenUri,
-    previousStageResourceUri,
+    browserSessionId,
+    browserView,
     stageReloadToken,
     filesReloadToken,
     dismissedBrowserSessionId,
@@ -324,10 +339,10 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
     revealSessionId,
     revealSessionToken,
     leftRailCollapsed,
-    leftRailCollapsedBeforeStage,
     rightDrawerOpen,
-    rightDrawerOpenBeforeStage,
     setRightTab,
+    openRightTab,
+    closeRightTab,
     setLeftRailCollapsed,
     setRightDrawerOpen,
     openRightDrawer,
@@ -335,7 +350,8 @@ export const useWorkspaceUiStore = defineStore('workspaceUi', () => {
     toggleRightDrawer,
     openStage,
     openStageUri,
-    openBrowserStage,
+    openBrowserLive,
+    closeBrowserLive,
     openDesktopStage,
     closeStage,
     setStageMode,

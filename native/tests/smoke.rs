@@ -22,12 +22,64 @@ fn harness() -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
     (harness, app)
 }
 
+/// Open a right-column panel from the + menu (default tabs: Plan only).
+fn open_panel(harness: &mut Harness<'static, ()>, label: &str) {
+    harness
+        .get_by_role_and_label(egui::Role::Button, "打开面板")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::Button, label)
+        .click();
+    harness.run_steps(3);
+}
+
+fn stop_demo_turn(harness: &mut Harness<'static, ()>) {
+    let stop = harness.query_all_by_label("停止").next();
+    let stopped = stop.is_some();
+    if let Some(stop) = stop {
+        stop.click();
+    }
+    if stopped {
+        harness.run_steps(3);
+    }
+}
+
+fn clear_pending(harness: &mut Harness<'static, ()>) {
+    for _ in 0..6 {
+        let approve = harness.query_all_by_label("允许一次").last();
+        let had = approve.is_some();
+        if let Some(b) = approve {
+            b.click();
+        }
+        if had {
+            harness.run_steps(12);
+        }
+        let dismiss = harness.query_all_by_label("忽略").last();
+        let had = dismiss.is_some();
+        if let Some(b) = dismiss {
+            b.click();
+        }
+        if had {
+            harness.run_steps(12);
+        }
+        if !had && !approve_is_present(harness) {
+            break;
+        }
+    }
+    harness.run_steps(12);
+}
+
+fn approve_is_present(harness: &mut Harness<'static, ()>) -> bool {
+    harness.query_all_by_label("允许一次").last().is_some()
+}
+
 #[test]
 fn demo_renders_session_and_events() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-
-    for label in ["新会话", "重构方案讨论", "发送"] {
+    clear_pending(&mut harness);
+    for label in ["新会话", "重构方案讨论", "停止"] {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "missing label: {label}"
@@ -49,26 +101,110 @@ fn selecting_a_session_updates_state() {
 }
 
 #[test]
-fn inspector_toggles() {
+fn titlebar_toggles_left_panel_and_shows_window_buttons() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    // macOS keeps the native traffic lights in the transparent titlebar.
+    if !cfg!(target_os = "macos") {
+        for label in ["最小化窗口", "最大化窗口", "全屏", "关闭窗口"] {
+            assert!(
+                harness.query_all_by_label(label).next().is_some(),
+                "missing window control: {label}"
+            );
+        }
+    }
+    harness
+        .get_by_role_and_label(egui::Role::Button, "收起左面板")
+        .click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("搜索会话或项目")
+        .next()
+        .is_none());
+    // Collapsed left panel fully hides (no rail), like the right panel.
+    assert!(harness.query_all_by_label("新建会话").next().is_none());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "展开左面板")
+        .click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("搜索会话或项目")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn right_panel_toggles() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    // The 3-column layout is the default: right column visible with Plan open.
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "收起右面板")
+        .click();
+    harness.run_steps(3);
     assert!(!app.borrow().as_ref().unwrap().inspector_open());
     harness
-        .get_by_role_and_label(egui::Role::Button, "检查器")
+        .get_by_role_and_label(egui::Role::Button, "展开右面板")
         .click();
     harness.run_steps(3);
     assert!(app.borrow().as_ref().unwrap().inspector_open());
-    harness
-        .get_by_role_and_label(egui::Role::Button, "检查器")
-        .click();
+}
+
+#[test]
+fn turn_dialogue_is_always_visible_without_outer_collapse() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    for text in [
+        "先梳理 danmo-ui 的剩余工作",
+        "需要我现在开始第一步吗？",
+        "README.md",
+    ] {
+        assert!(
+            harness.query_all_by_label_contains(text).next().is_some(),
+            "missing always-visible dialogue row: {text}"
+        );
+    }
+    for label in ["展开全部回合", "折叠全部回合"] {
+        assert!(harness.query_all_by_label(label).next().is_none());
+    }
+    assert!(harness
+        .query_all_by_label_contains("TURN 1")
+        .next()
+        .is_none());
+}
+
+#[test]
+fn composer_morphs_into_dock_while_waiting() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("允许一次").next().is_some());
+    assert!(harness.query_all_by_label("发送").next().is_none());
+    clear_pending(&mut harness);
     harness.run_steps(3);
-    assert!(!app.borrow().as_ref().unwrap().inspector_open());
+    // Composer returns; while the turn runs its primary action is Stop.
+    assert!(harness.query_all_by_label("停止").next().is_some());
+    assert!(harness.query_all_by_label("允许一次").next().is_none());
+}
+
+#[test]
+fn composer_stop_cancels_running_turn() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    harness.get_by_label("停止").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("停止").next().is_none());
+    assert!(harness.query_all_by_label("发送").next().is_some());
 }
 
 #[test]
 fn composer_sends_in_demo() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
     let before = app.borrow().as_ref().unwrap().event_count();
 
     harness.get_by_role(egui::Role::MultilineTextInput).focus();
@@ -113,9 +249,163 @@ fn approval_and_ask_actions_work() {
 }
 
 #[test]
+fn delegate_row_hover_does_not_shift_link() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(6);
+    harness
+        .get_all_by_label_contains("delegate_agent")
+        .next()
+        .expect("delegate row")
+        .click_accesskit();
+    harness.run_steps(3);
+    let before = harness.get_by_label("查看专家工作").rect();
+    harness
+        .get_all_by_label_contains("delegate_agent")
+        .next()
+        .expect("delegate row")
+        .hover();
+    harness.run_steps(3);
+    let after = harness.get_by_label("查看专家工作").rect();
+    assert!(
+        (before.left() - after.left()).abs() < 0.5,
+        "delegate link shifted on hover: {before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn drilling_same_child_does_not_duplicate_breadcrumbs() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(6);
+    for _ in 0..2 {
+        harness
+            .get_by_role_and_label(egui::Role::Button, "reviewer · 等待处理")
+            .click_accesskit();
+        harness.run_steps(3);
+    }
+    assert_eq!(harness.query_all_by_label_contains("专家回合").count(), 1);
+}
+
+#[test]
+fn delegate_uses_plain_collapsed_row_and_expanded_drill_link() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(6);
+    assert!(harness
+        .query_all_by_label_contains("delegate_agent")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("查看专家工作").next().is_none());
+    harness
+        .get_all_by_label_contains("delegate_agent")
+        .next()
+        .expect("delegate row")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("Reviewer · 专家回合")
+        .next()
+        .is_some());
+    harness
+        .get_all_by_label("查看专家工作")
+        .next()
+        .expect("delegate drill link")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("专家回合")
+        .next()
+        .is_some());
+    harness.get_by_label("返回全部回合").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("先梳理 danmo-ui 的剩余工作")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn ordinary_tool_expansion_shows_structured_input_and_output() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(6);
+    harness
+        .get_all_by_label_contains("read_file")
+        .next()
+        .expect("read tool")
+        .click_accesskit();
+    harness.run_steps(3);
+    for label in ["输入", "输出", "path", "已读取 240 行"] {
+        assert!(
+            harness.query_all_by_label_contains(label).next().is_some(),
+            "missing tool detail: {label}"
+        );
+    }
+}
+
+#[test]
+fn process_fold_hides_and_restores_tool_rows() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(6);
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("read_file")
+        .next()
+        .is_some());
+    harness
+        .get_all_by_label_contains("条事件")
+        .next()
+        .expect("process fold")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("read_file")
+        .next()
+        .is_none());
+    harness
+        .get_all_by_label_contains("条事件")
+        .next()
+        .expect("process unfold")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("read_file")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn composer_keeps_focus_across_frames() {
+    let (mut harness, app) = harness();
+    harness.run_steps(6);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(2);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("你");
+    harness.run_steps(3);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("好");
+    harness.run_steps(3);
+    assert_eq!(app.borrow().as_ref().unwrap().draft(), "你好");
+}
+
+#[test]
+fn composer_overlay_does_not_oscillate() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(12);
+    let first = harness.get_by_label("停止").rect();
+    harness.run_steps(6);
+    let second = harness.get_by_label("停止").rect();
+    assert!(
+        (first.min.y - second.min.y).abs() < 0.5 && (first.height() - second.height()).abs() < 0.5,
+        "composer overlay jittered: {first:?} -> {second:?}"
+    );
+}
+
+#[test]
 fn composer_queues_in_demo() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
     let before = app.borrow().as_ref().unwrap().pending_count();
 
     harness.get_by_role(egui::Role::MultilineTextInput).focus();
@@ -124,7 +414,7 @@ fn composer_queues_in_demo() {
         .get_by_role(egui::Role::MultilineTextInput)
         .type_text("队列消息");
     harness.run_steps(2);
-    harness.get_by_label("加入队列").click();
+    harness.get_by_label("排队").click();
     harness.run_steps(3);
 
     let app = app.borrow();
@@ -134,15 +424,259 @@ fn composer_queues_in_demo() {
 }
 
 #[test]
+fn skill_picker_searches_and_multi_selects() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索技能")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索技能")
+        .type_text("white");
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("brainstorming").next().is_none());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "white-model-previz")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert!(app
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .draft()
+        .starts_with("/white-model-previz "));
+
+    // Reopening clears the search and keeps the first selection.
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("选择技能").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "brainstorming")
+        .click_accesskit();
+    harness.run_steps(2);
+    let guard = app.borrow();
+    let draft = guard.as_ref().unwrap().draft();
+    assert!(draft.contains("/brainstorming"));
+    assert!(draft.contains("/white-model-previz"));
+}
+
+#[test]
+fn plain_enter_sends_and_shift_enter_inserts_newline() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    let before = app.borrow().as_ref().unwrap().event_count();
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("第一行");
+    harness.run_steps(1);
+    harness.event(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    harness.run_steps(2);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("第二行");
+    assert!(app.borrow().as_ref().unwrap().draft().contains('\n'));
+    harness.event(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(3);
+    let guard = app.borrow();
+    let state = guard.as_ref().unwrap();
+    assert_eq!(state.draft(), "");
+    assert_eq!(state.event_count(), before + 1);
+}
+
+#[test]
+fn pending_approval_keeps_composer_and_queues_draft() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("允许一次").next().is_some());
+    let before = app.borrow().as_ref().unwrap().pending_count();
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("审批时排队");
+    harness.run_steps(2);
+    harness.get_by_label("排队").click_accesskit();
+    harness.run_steps(3);
+    let guard = app.borrow();
+    let state = guard.as_ref().unwrap();
+    assert_eq!(state.pending_count(), before + 1);
+    assert_eq!(state.draft(), "");
+    assert!(!state.approval_decided("demo-approval-1"));
+    assert!(harness.query_all_by_label("审批时排队").next().is_some());
+}
+
+#[test]
+fn pending_queue_move_edit_and_steer() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    let before = app.borrow().as_ref().unwrap().pending_contents();
+    assert!(before.len() >= 2);
+    harness
+        .get_all_by_label("上移")
+        .last()
+        .unwrap()
+        .click_accesskit();
+    harness.run_steps(3);
+    assert_eq!(
+        app.borrow().as_ref().unwrap().pending_contents()[0],
+        before[1]
+    );
+
+    harness
+        .get_all_by_label("编辑队列消息")
+        .next()
+        .unwrap()
+        .click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "编辑队列消息")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "编辑队列消息")
+        .type_text(" 修订");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click_accesskit();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().pending_contents()[0].ends_with("修订"));
+
+    harness.get_by_label("插队").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("已标记插队，等待当前工具结束")
+        .next()
+        .is_some());
+}
+
+#[test]
 fn pending_queue_clear_works() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    assert_eq!(app.borrow().as_ref().unwrap().pending_count(), 2);
+    clear_pending(&mut harness);
     assert!(app.borrow().as_ref().unwrap().pending_count() > 0);
-    harness.get_by_label("检查器").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "检查器");
+    harness
+        .get_by_role_and_label(egui::Role::Button, "待发送队列")
+        .click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("清空").click_accesskit();
     harness.run_steps(3);
     assert_eq!(app.borrow().as_ref().unwrap().pending_count(), 0);
+}
+
+#[test]
+fn composer_todo_pill_opens_plan_panel() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("Native 迁移计划")
+        .next()
+        .is_none());
+    harness
+        .get_all_by_label_contains("查看计划")
+        .next()
+        .expect("todo pill")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("Native 迁移计划")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn files_panel_splitter_resizes_centre() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("main").next().is_some());
+    let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.event(press(egui::pos2(720.0, 430.0), true));
+    harness.run_steps(1);
+    harness.event(egui::Event::PointerMoved(egui::pos2(600.0, 430.0)));
+    harness.run_steps(1);
+    harness.event(egui::Event::PointerMoved(egui::pos2(420.0, 430.0)));
+    harness.run_steps(1);
+    harness.event(press(egui::pos2(420.0, 430.0), false));
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("README.md").next().is_some());
+    assert!(harness.query_all_by_label("main").next().is_none());
+}
+
+#[test]
+fn composer_single_agent_is_a_quiet_label() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("Team Lead").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::RadioButton, "Team Lead")
+        .next()
+        .is_none());
+}
+
+#[test]
+fn composer_follows_restored_session_model() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness
+        .get_all_by_label("重构方案讨论")
+        .next()
+        .expect("session row")
+        .click_accesskit();
+    harness.run_steps(4);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ComboBox, "claude-sonnet-4.6")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ComboBox, "off")
+        .next()
+        .is_some());
+    harness
+        .get_all_by_label("浏览器回归")
+        .next()
+        .expect("session row")
+        .click_accesskit();
+    harness.run_steps(4);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ComboBox, "deepseek/deepseek-flash")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ComboBox, "high")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -150,8 +684,10 @@ fn plan_panel_renders_plan_and_todos() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("计划 4").click_accesskit();
-    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("计划 4")
+        .next()
+        .is_some());
     assert!(harness
         .query_all_by_label("Native 迁移计划")
         .next()
@@ -160,12 +696,76 @@ fn plan_panel_renders_plan_and_todos() {
 }
 
 #[test]
+fn plan_panel_groups_finished_and_copies() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    assert!(harness
+        .query_all_by_label_contains("接入文件 Stage")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("已完成 / 已取消 · 2")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("接入会话流")
+        .next()
+        .is_none());
+    harness
+        .get_by_label_contains("已完成 / 已取消 · 2")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("接入会话流")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("完成 native 壳")
+        .next()
+        .is_none());
+    harness.get_by_label("计划详情").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("完成 native 壳")
+        .next()
+        .is_some());
+    harness.get_by_label("复制计划").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已复制计划")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn browser_tab_opens_address_bar() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "浏览器");
+    assert!(harness.query_all_by_label("后退").next().is_some());
+    assert!(harness.query_all_by_label("前进").next().is_some());
+    assert!(harness.query_all_by_label("刷新").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("输入网址开始浏览")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("浏览器地址").next().is_some());
+    assert!(harness.query_all_by_label("批注元素").next().is_some());
+    harness.get_by_label("浏览器操作").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("复制网址").next().is_some());
+    assert!(harness
+        .query_all_by_label("在系统浏览器中打开")
+        .next()
+        .is_some());
+}
+
+#[test]
 fn file_panel_lists_and_previews() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("文件").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "文件");
     assert!(harness.query_all_by_label("README.md").next().is_some());
 
     harness.get_by_label("README.md").click();
@@ -175,9 +775,13 @@ fn file_panel_lists_and_previews() {
         .next()
         .is_some());
 
-    harness.get_by_label("返回文件列表").click();
-    harness.run_steps(3);
     assert!(harness.query_all_by_label("src").next().is_some());
+    harness.get_by_label("关闭文件").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("选择一个文件查看内容")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -233,12 +837,7 @@ fn changes_tab_lists_and_shows_diff() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness
-        .query_all_by_label_contains("变更")
-        .next()
-        .expect("changes toolbar button")
-        .click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "变更");
     assert!(harness.query_all_by_label("main").next().is_some());
     assert!(harness.query_all_by_label("README.md").next().is_some());
 
@@ -246,6 +845,46 @@ fn changes_tab_lists_and_shows_diff() {
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label_contains("hello from diff")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn changes_panel_groups_filters_and_stages_all() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "变更");
+    assert!(harness.query_all_by_label("已暂存").next().is_some());
+    assert!(harness.query_all_by_label("未暂存").next().is_some());
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "筛选变更")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "筛选变更")
+        .type_text("README");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("README.md").next().is_some());
+    assert!(harness.query_all_by_label("src/main.rs").next().is_none());
+    harness
+        .get_all_by_label("清除")
+        .last()
+        .expect("clear filter")
+        .click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("全部暂存").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("未暂存").next().is_none());
+    harness.get_by_label("README.md").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("分栏").next().is_some());
+    assert!(harness.query_all_by_label("统一").next().is_some());
+    harness.get_by_label("返回变更列表").click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("提交").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("2 已暂存")
         .next()
         .is_some());
 }
@@ -278,7 +917,7 @@ fn project_context_menu_deletes_after_confirm() {
         .get_all_by_role_and_label(egui::Role::Button, "删除")
         .last()
         .expect("confirm delete")
-        .click();
+        .click_accesskit();
     harness.run_steps(3);
 
     assert!(harness.query_all_by_label("Danmo Novel").next().is_none());
@@ -288,6 +927,7 @@ fn project_context_menu_deletes_after_confirm() {
 fn new_session_from_sidebar_creates_session() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
     let before = app.borrow().as_ref().unwrap().session_count();
 
     harness.get_by_label("新会话").click();
@@ -332,12 +972,44 @@ fn new_session_defaults_to_primary_agent_and_project_scope() {
 }
 
 #[test]
+fn completed_turn_footer_copies_downloads_and_locates_trajectory() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(6);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.run_steps(12);
+    for label in ["复制报告", "日志", "轨迹", "工具"] {
+        assert!(
+            harness.query_all_by_label_contains(label).next().is_some(),
+            "missing turn footer item: {label}"
+        );
+    }
+    harness.get_by_label("复制报告").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("已复制报告")
+        .next()
+        .is_some());
+    harness.get_by_label("日志").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("已下载日志")
+        .next()
+        .is_some());
+    harness.get_by_label("轨迹").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("当前回合").next().is_some());
+    harness.get_by_label("全部回合").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("当前回合").next().is_none());
+}
+
+#[test]
 fn trajectory_tab_lists_events_and_folds_tools() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("轨迹").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "轨迹");
     assert!(harness.query_all_by_label("回合 1").next().is_some());
     assert!(harness.query_all_by_label_contains("工具").next().is_some());
 
@@ -347,9 +1019,13 @@ fn trajectory_tab_lists_events_and_folds_tools() {
 
     harness.get_by_label("显示工具").click();
     harness.run_steps(3);
-    harness.get_by_label("过滤轨迹").focus();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "过滤轨迹")
+        .focus();
     harness.run_steps(1);
-    harness.get_by_label("过滤轨迹").type_text("read_file");
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "过滤轨迹")
+        .type_text("read_file");
     harness.run_steps(3);
     assert!(harness.query_all_by_label("回复").next().is_none());
     assert!(harness.query_all_by_label("还没有轨迹").next().is_none());
@@ -379,19 +1055,62 @@ fn new_project_dialog_creates_project() {
 }
 
 #[test]
+fn escape_closes_the_dialog_and_keeps_the_right_panel() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("新建项目").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("项目名称").next().is_some());
+
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("项目名称").next().is_none());
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+}
+#[test]
+fn escape_with_a_menu_open_keeps_the_right_panel() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("浏览器回归").click_secondary();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("归档会话").next().is_some());
+
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(3);
+    // The menu closes; the panel it was opened over stays.
+    assert!(harness.query_all_by_label("归档会话").next().is_none());
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+}
+
+#[test]
 fn sidebar_collapses_to_rail() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("收起侧栏").click();
+    harness
+        .get_by_role_and_label(egui::Role::Button, "收起左面板")
+        .click();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("搜索会话或项目")
         .next()
         .is_none());
-    assert!(harness.query_all_by_label("展开侧栏").next().is_some());
 
-    harness.get_by_label("展开侧栏").click();
+    harness
+        .get_by_role_and_label(egui::Role::Button, "展开左面板")
+        .click();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("搜索会话或项目")
@@ -404,6 +1123,8 @@ fn settings_page_lists_models_and_agents() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
     harness.get_by_label("设置").click();
     harness.run_steps(4);
     assert!(harness.query_all_by_label("提供商").next().is_some());
@@ -431,8 +1152,10 @@ fn add_image_attachment_then_send() {
 
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
 
-    harness.get_by_label("添加图片").click();
+    harness.get_by_label("添加附件").click();
     harness.run_steps(3);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "图片路径")
@@ -465,8 +1188,7 @@ fn memory_tab_lists_and_deletes() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("记忆").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "记忆");
     assert!(harness.query_all_by_label("language").next().is_some());
     assert!(harness.query_all_by_label("dev-ports").next().is_some());
 
@@ -482,9 +1204,9 @@ fn memory_tab_lists_and_deletes() {
         .is_some());
     harness
         .get_all_by_role_and_label(egui::Role::Button, "删除")
-        .last()
+        .next()
         .expect("confirm delete")
-        .click();
+        .click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("language").next().is_none());
     assert!(harness.query_all_by_label("dev-ports").next().is_some());
@@ -495,8 +1217,7 @@ fn tables_tab_lists_tables_and_rows() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("表格").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "表格");
     assert!(harness
         .query_all_by_label("release_checklist")
         .next()
@@ -516,11 +1237,111 @@ fn tables_tab_lists_tables_and_rows() {
 }
 
 #[test]
+fn tables_grid_filters_and_sorts() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "表格");
+    harness.get_by_label("release_checklist").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ColumnHeader, "status")
+        .next()
+        .is_some());
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "筛选行")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "筛选行")
+        .type_text("done");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("charts").next().is_some());
+    assert!(harness.query_all_by_label("native-shell").next().is_none());
+    harness
+        .get_all_by_label("清除")
+        .last()
+        .expect("clear")
+        .click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::ColumnHeader, "Key")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::ColumnHeader, "Key")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("native-shell").next().is_some());
+}
+
+#[test]
+fn tables_row_actions_copy_and_edit() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "表格");
+    harness.get_by_label("release_checklist").click();
+    harness.run_steps(3);
+    harness.get_by_label("charts").click();
+    harness.run_steps(2);
+    harness.get_by_label("复制行 JSON").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已复制行 JSON")
+        .next()
+        .is_some());
+    harness.get_by_label("编辑行").click_accesskit();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, "Key")
+            .value()
+            .as_deref()
+            == Some("charts")
+    );
+}
+
+#[test]
+fn terminal_selection_copies_with_ctrl_c() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "终端");
+    harness.run_steps(3);
+    let line = harness
+        .get_all_by_label_contains("test result: ok")
+        .next()
+        .expect("output line")
+        .rect();
+    let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.event(press(egui::pos2(line.left() + 2.0, line.center().y), true));
+    harness.run_steps(1);
+    harness.event(egui::Event::PointerMoved(egui::pos2(
+        line.right() - 2.0,
+        line.center().y,
+    )));
+    harness.run_steps(1);
+    harness.event(press(
+        egui::pos2(line.right() - 2.0, line.center().y),
+        false,
+    ));
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::C);
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已复制选中")
+        .next()
+        .is_some());
+}
+
+#[test]
 fn terminal_tab_renders_pty_output() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("终端").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "终端");
     assert!(harness
         .query_all_by_label_contains("test result: ok")
         .next()
@@ -537,13 +1358,72 @@ fn terminal_tab_renders_pty_output() {
 }
 
 #[test]
+fn terminal_find_counts_and_navigates_matches() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "终端");
+    harness
+        .get_by_role_and_label(egui::Role::Button, "查找输出")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "查找输出")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "查找输出")
+        .type_text("test");
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("2 处匹配")
+        .next()
+        .is_some());
+    harness.get_by_label("下一处匹配").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("关闭查找").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("下一处匹配").next().is_none());
+}
+
+#[test]
+fn terminal_direct_input_and_copy() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "终端");
+    assert!(harness
+        .query_all_by_label_contains("\"type\":\"resize\"")
+        .next()
+        .is_none());
+    harness
+        .get_all_by_label_contains("test result: ok")
+        .next()
+        .expect("terminal output")
+        .click();
+    harness.run_steps(2);
+    harness.event(egui::Event::Text("echo hi".into()));
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("echo hi")
+        .next()
+        .is_some());
+    harness.get_by_label("复制输出").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已复制终端输出")
+        .next()
+        .is_some());
+}
+
+#[test]
 fn session_header_cancels_running_turn() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
     harness.get_by_label("取消运行").scroll_to_me();
     harness.run_steps(2);
-    harness.get_by_label("取消运行").click();
+    harness.get_by_label("取消运行").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("取消运行").next().is_none());
 }
@@ -552,15 +1432,55 @@ fn session_header_cancels_running_turn() {
 fn inspector_shows_usage_and_file_changes() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("检查器").click();
-    harness.run_steps(4);
-    assert!(harness.query_all_by_label("用量").next().is_some());
+    open_panel(&mut harness, "检查器");
+    assert!(harness.query_all_by_label("用量与上下文").next().is_some());
     assert!(harness.query_all_by_label("总 Tokens").next().is_some());
     assert!(harness.query_all_by_label("文件变更").next().is_some());
     assert!(harness
         .query_all_by_label_contains("native/src/app.rs")
         .next()
         .is_some());
+}
+
+#[test]
+fn inspector_overview_and_health_are_actionable() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "检查器");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("概览").next().is_some());
+    harness.get_by_label("回合与工具").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("工具调用").next().is_some());
+    harness.get_by_label("复制会话 ID").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("已复制会话 ID")
+        .next()
+        .is_some());
+    harness
+        .get_all_by_label_contains("native/src/app.rs")
+        .next()
+        .expect("file change row")
+        .scroll_to_me();
+    harness.run_steps(2);
+    harness.event(egui::Event::PointerMoved(egui::pos2(1000.0, 400.0)));
+    harness.run_steps(1);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -14.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run_steps(2);
+    harness
+        .get_all_by_label_contains("native/src/app.rs")
+        .next()
+        .expect("file change row")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("文件").next().is_some());
 }
 
 #[test]
@@ -585,8 +1505,8 @@ fn expert_card_drills_into_child_turn() {
 
     harness
         .get_by_role_and_label(egui::Role::Button, "reviewer · 等待处理")
-        .click();
-    harness.run_steps(3);
+        .click_accesskit();
+    harness.run_steps(12);
     assert!(harness
         .query_all_by_label_contains("专家回合")
         .next()
@@ -598,16 +1518,15 @@ fn expert_card_drills_into_child_turn() {
 
     harness.get_by_label("返回全部回合").click_accesskit();
     harness.run_steps(3);
-    assert!(harness
-        .query_all_by_label_contains("专家回合")
-        .next()
-        .is_none());
+    assert!(harness.query_all_by_label("返回全部回合").next().is_none());
 }
 
 #[test]
 fn settings_model_switch_toggles() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
     harness.get_by_label("设置").click();
     harness.run_steps(4);
     harness.get_by_label("模型参数").click();
@@ -627,6 +1546,8 @@ fn settings_model_switch_toggles() {
 fn settings_provider_create_dialog() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
     harness.get_by_label("设置").click();
     harness.run_steps(4);
 
@@ -646,22 +1567,101 @@ fn settings_provider_create_dialog() {
 }
 
 #[test]
+fn markdown_preview_and_source_are_separate_from_editing() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("README.md").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("查看源码").next().is_some());
+    assert!(harness.query_all_by_label("编辑文件").next().is_some());
+    harness.get_by_label("查看源码").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("查看预览").next().is_some());
+    harness.get_by_label("查看预览").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("查看源码").next().is_some());
+}
+
+#[test]
+fn html_source_can_open_in_browser_panel() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("preview.html").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("在浏览器中打开")
+        .next()
+        .is_some());
+    harness.get_by_label("在浏览器中打开").click_accesskit();
+    harness.run_steps(6);
+    assert!(harness.query_all_by_label("后退").next().is_some());
+    assert!(harness.query_all_by_label("前进").next().is_some());
+}
+
+#[test]
+fn file_panel_filters_current_directory() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "筛选文件")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "筛选文件")
+        .type_text("sample.pdf");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("sample.pdf").next().is_some());
+    assert!(harness.query_all_by_label("sample.docx").next().is_none());
+    harness.get_by_label("清除").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("sample.docx").next().is_some());
+}
+
+#[test]
+fn document_files_use_dedicated_read_only_viewers() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(3);
+    for (name, kind) in [
+        ("sample.pdf", "PDF"),
+        ("sample.docx", "Word"),
+        ("sample.xlsx", "Sheet"),
+        ("sample.pptx", "Slides"),
+        ("architecture.png", "Image"),
+    ] {
+        harness.get_by_label(name).click_accesskit();
+        harness.run_steps(8);
+        assert!(harness.query_all_by_label(kind).next().is_some());
+        assert!(harness.query_all_by_label("无法预览文件").next().is_none());
+        assert!(harness.query_all_by_label("编辑文件").next().is_none());
+    }
+}
+
+#[test]
 fn file_edit_saves_in_demo() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("文件").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "文件");
     harness.get_by_label("notes.txt").click();
     harness.run_steps(3);
 
     harness.get_by_label("编辑文件").click();
     harness.run_steps(2);
     harness
-        .get_by_role_and_label(egui::Role::MultilineTextInput, "内容")
+        .get_by_role_and_label(egui::Role::TextInput, "内容")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::MultilineTextInput, "内容")
+        .get_by_role_and_label(egui::Role::TextInput, "内容")
         .type_text(" + edited");
     harness.run_steps(2);
     harness.get_by_label("保存").click();
@@ -676,12 +1676,7 @@ fn file_edit_saves_in_demo() {
 fn git_stage_and_commit_in_demo() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness
-        .query_all_by_label_contains("变更")
-        .next()
-        .expect("changes toolbar")
-        .click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "变更");
 
     harness
         .get_all_by_role(egui::Role::CheckBox)
@@ -693,11 +1688,11 @@ fn git_stage_and_commit_in_demo() {
     harness.get_by_label("提交").click();
     harness.run_steps(2);
     harness
-        .get_by_role_and_label(egui::Role::MultilineTextInput, "提交信息")
+        .get_by_role_and_label(egui::Role::TextInput, "提交信息")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::MultilineTextInput, "提交信息")
+        .get_by_role_and_label(egui::Role::TextInput, "提交信息")
         .type_text("demo commit");
     harness.run_steps(2);
     harness
@@ -716,8 +1711,7 @@ fn git_stage_and_commit_in_demo() {
 fn table_row_create_and_delete() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("表格").click();
-    harness.run_steps(3);
+    open_panel(&mut harness, "表格");
     harness.get_by_label("release_checklist").click();
     harness.run_steps(3);
 
@@ -735,17 +1729,19 @@ fn table_row_create_and_delete() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("demo-row").next().is_some());
 
-    harness
-        .get_all_by_label("删除行")
-        .last()
-        .expect("delete row")
-        .click();
+    harness.get_by_label("demo-row").click();
     harness.run_steps(2);
+    harness.get_by_label("删除行").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label("删除后不可恢复。")
+        .next()
+        .is_some());
     harness
         .get_all_by_role_and_label(egui::Role::Button, "删除")
-        .last()
+        .next()
         .expect("confirm")
-        .click();
+        .click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("demo-row").next().is_none());
 }
@@ -754,19 +1750,23 @@ fn table_row_create_and_delete() {
 fn ai_review_diff_and_actions() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("检查器").click();
-    harness.run_steps(4);
-
-    harness.get_by_label("diff").click();
+    open_panel(&mut harness, "检查器");
+    harness.get_by_label("AI 审查").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("查看 diff").click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label_contains("new line")
         .next()
         .is_some());
-    harness.get_by_label("关闭抽屉").click();
+    harness
+        .get_all_by_label("关闭")
+        .last()
+        .expect("close diff dialog")
+        .click_accesskit();
     harness.run_steps(2);
 
-    harness.get_by_label("还原").click();
+    harness.get_by_label("还原").click_accesskit();
     harness.run_steps(2);
     assert!(harness
         .query_all_by_label_contains("已还原")
@@ -778,13 +1778,17 @@ fn ai_review_diff_and_actions() {
 fn turn_log_and_snapshot_buttons() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("下载回合日志").click();
+    harness.get_by_label("会话操作").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("下载回合日志").click_accesskit();
     harness.run_steps(2);
     assert!(harness
         .query_all_by_label_contains("已下载日志")
         .next()
         .is_some());
-    harness.get_by_label("创建快照").click();
+    harness.get_by_label("会话操作").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("创建快照").click_accesskit();
     harness.run_steps(2);
     assert!(harness
         .query_all_by_label_contains("已创建快照")
@@ -796,6 +1800,8 @@ fn turn_log_and_snapshot_buttons() {
 fn slash_picker_inserts_skill() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
     harness.get_by_role(egui::Role::MultilineTextInput).focus();
     harness.run_steps(1);
     harness
@@ -820,7 +1826,9 @@ fn slash_picker_inserts_skill() {
 fn expert_chip_toggle_and_send() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("专家").click_accesskit();
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_label("选择专家").click_accesskit();
     harness.run_steps(2);
     harness.get_by_label("Reviewer").click();
     harness.run_steps(2);
@@ -843,6 +1851,8 @@ fn expert_chip_toggle_and_send() {
 fn locale_switch_translates_chrome() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
     harness.get_by_label("设置").click();
     harness.run_steps(4);
     harness.get_by_label("外观").click();
@@ -863,9 +1873,10 @@ fn locale_switch_translates_chrome() {
 fn ai_diff_hunk_selection() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("检查器").click();
-    harness.run_steps(4);
-    harness.get_by_label("diff").click();
+    open_panel(&mut harness, "检查器");
+    harness.get_by_label("AI 审查").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("查看 diff").click_accesskit();
     harness.run_steps(4);
     assert!(harness
         .query_all_by_label_contains("Hunk 1")
@@ -883,11 +1894,8 @@ fn ai_diff_hunk_selection() {
 fn git_remote_and_credential_dialogs() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness
-        .query_all_by_label_contains("变更")
-        .next()
-        .expect("changes toolbar")
-        .click();
+    open_panel(&mut harness, "变更");
+    harness.get_by_label("远程与凭据").click_accesskit();
     harness.run_steps(3);
 
     harness.get_by_label("添加远程").click_accesskit();
@@ -959,9 +1967,187 @@ fn composer_pending_lane_approves() {
 }
 
 #[test]
+fn ask_dismiss_hides_form_and_shows_note() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    // The dock answers one request at a time: clear the permission first.
+    harness
+        .get_all_by_label("允许一次")
+        .next()
+        .expect("dock approval")
+        .click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_all_by_label("忽略")
+        .next()
+        .expect("dock dismiss")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().ask_dismissed("demo-ask-1"));
+    assert!(harness.query_all_by_label("已忽略").next().is_none());
+    assert!(harness.query_all_by_label("发送回答").next().is_none());
+    harness
+        .get_all_by_label_contains("ask_user")
+        .next()
+        .expect("ordinary ask_user tool")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("已忽略").next().is_some());
+}
+
+#[test]
+fn dock_answers_one_request_at_a_time() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    // Three requests wait; only the oldest is on the dock, with a counter.
+    assert!(harness.query_all_by_label("1 / 3").next().is_some());
+    assert_eq!(
+        harness.query_all_by_label("允许一次").count(),
+        1,
+        "one approval on the dock"
+    );
+    harness
+        .get_all_by_label("允许一次")
+        .next()
+        .expect("dock approval")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("1 / 2").next().is_some());
+    // The question is next; its number shortcut answers it.
+    harness.event(egui::Event::Key {
+        key: egui::Key::Num1,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().ask_answered("demo-ask-1"));
+    // Permission keeps its settled footnote; ask_user is a plain tool until expanded.
+    assert!(harness.query_all_by_label("已允许").next().is_some());
+    assert!(harness.query_all_by_label("已回答").next().is_none());
+    harness
+        .get_all_by_label_contains("ask_user")
+        .next()
+        .expect("ordinary ask_user tool")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("已回答").next().is_some());
+}
+
+#[test]
+fn draft_session_keeps_its_composer_while_requests_wait() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("新会话").click();
+    harness.run_steps(3);
+    // The previous session's requests must not replace the draft composer.
+    assert!(harness.query_all_by_label("发送").next().is_some());
+    assert!(harness.query_all_by_label("允许一次").next().is_none());
+}
+
+#[test]
+fn slash_picker_answers_the_keyboard() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("/");
+    harness.run_steps(3);
+    let key = |key: egui::Key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    };
+    // Down moves to the second skill, Enter inserts it without a newline.
+    harness.event(key(egui::Key::ArrowDown));
+    harness.run_steps(2);
+    harness.event(key(egui::Key::Enter));
+    harness.run_steps(2);
+    assert_eq!(
+        app.borrow().as_ref().unwrap().draft(),
+        "/white-model-previz "
+    );
+}
+
+#[test]
+fn tool_row_opens_its_file_in_the_files_panel() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    harness.get_by_label("停止").click_accesskit();
+    harness.get_by_label("清空队列").click_accesskit();
+    harness.run_steps(3);
+    // The link appears on hover, like every other row action.
+    harness
+        .query_all_by_label_contains("read_file")
+        .next()
+        .expect("read row")
+        .scroll_to_me();
+    harness.run_steps(4);
+    // Hover twice: the row may still be moving while the scroll settles.
+    for _ in 0..2 {
+        harness
+            .query_all_by_label_contains("read_file")
+            .next()
+            .expect("read row")
+            .hover();
+        harness.run_steps(2);
+    }
+    harness.get_by_label("查看文件").click();
+    harness.run_steps(4);
+    // The Files tab opens on the file's directory with the file selected.
+    assert!(harness
+        .query_all_by_label_contains("README.md")
+        .next()
+        .is_some());
+}
+#[test]
+fn search_box_arrows_walk_the_sessions() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    assert_eq!(app.borrow().as_ref().unwrap().selected_id(), Some("demo-1"));
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索会话或项目")
+        .focus();
+    // A field keeps its arrow keys from the frame after it gains focus.
+    harness.run_steps(3);
+    harness.event(egui::Event::Key {
+        key: egui::Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(3);
+    let next = app
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .selected_id()
+        .map(str::to_owned);
+    assert_ne!(next.as_deref(), Some("demo-1"));
+    harness.event(egui::Event::Key {
+        key: egui::Key::ArrowUp,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(3);
+    assert_eq!(app.borrow().as_ref().unwrap().selected_id(), Some("demo-1"));
+}
+#[test]
 fn skill_chip_remove() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
     harness.get_by_role(egui::Role::MultilineTextInput).focus();
     harness.run_steps(1);
     harness
@@ -986,8 +2172,7 @@ fn skill_chip_remove() {
 fn usage_drill_entry_from_inspector() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("检查器").click();
-    harness.run_steps(4);
+    open_panel(&mut harness, "检查器");
     harness.get_by_label("Agent 下钻").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("返回用量列表").next().is_some());
@@ -1003,7 +2188,8 @@ fn attachment_thumbnail_renders() {
 
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    harness.get_by_label("添加图片").click();
+    clear_pending(&mut harness);
+    harness.get_by_label("添加附件").click();
     harness.run_steps(4);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "图片路径")
@@ -1067,6 +2253,7 @@ fn session_rename_dialog() {
 fn compose_suggestion_fills_draft() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
+    clear_pending(&mut harness);
     harness.get_by_label("新会话").click();
     harness.run_steps(3);
     harness
