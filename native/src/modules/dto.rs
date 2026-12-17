@@ -3,6 +3,15 @@
 
 use serde::Deserialize;
 
+/// Some endpoints encode empty collections as `null`; treat both as empty.
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 // Usage DTOs live in `crate::api` so session usage can reuse them.
 pub use crate::api::{UsageAgents, UsageModels, UsagePoint, UsageRow, UsageSeries, UsageSummary};
 
@@ -42,7 +51,7 @@ pub struct KnowledgeDoc {
 
 // ----------------------------------------------------------------- skills
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Skill {
     #[serde(default)]
@@ -63,8 +72,37 @@ pub struct Skill {
     pub license: String,
     #[serde(default)]
     pub compatibility: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub metadata: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub keywords: Option<Vec<String>>,
+    pub allowed_tools: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub keywords: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub tool_ids: Vec<String>,
+    #[serde(default)]
+    pub system_hint: String,
+    #[serde(default)]
+    pub source_path: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub market_source: String,
+    #[serde(default)]
+    pub template_diverged: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub skill_id: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: i64,
 }
 
 // ---------------------------------------------------------------- plugins
@@ -81,9 +119,15 @@ pub struct Plugin {
     #[serde(default)]
     pub author: PluginAuthor,
     #[serde(default)]
+    pub homepage: String,
+    #[serde(default)]
+    pub repository: String,
+    #[serde(default)]
     pub license: String,
     #[serde(default)]
     pub keywords: Vec<String>,
+    #[serde(default)]
+    pub root_path: String,
     #[serde(default)]
     pub market_source: String,
     #[serde(default)]
@@ -109,6 +153,8 @@ pub struct PluginComponents {
     pub experts: Vec<String>,
     #[serde(default)]
     pub mcp: Vec<String>,
+    #[serde(default)]
+    pub knowledge: Vec<String>,
 }
 
 // -------------------------------------------------------------------- mcp
@@ -132,18 +178,24 @@ pub struct McpServer {
     pub url: String,
     #[serde(default)]
     pub env: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub headers: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub auth: String,
+    #[serde(default)]
+    pub oauth_status: String,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub ambient_mount: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub enabled_tools: Vec<String>,
     #[serde(default)]
     pub discovered_tools: Option<Vec<McpTool>>,
     #[serde(default)]
     pub market_source: String,
+    #[serde(default)]
+    pub catalog_id: String,
     #[serde(default)]
     pub status: String,
 }
@@ -192,4 +244,48 @@ pub struct Automation {
     pub next_run_at: String,
     #[serde(default)]
     pub last_status: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skills_accept_null_arrays() {
+        let skill: Skill = serde_json::from_str(
+            r#"{
+                "id": "brainstorming",
+                "name": "brainstorming",
+                "description": "demo",
+                "metadata": {"author": "danmo"},
+                "keywords": null,
+                "toolIds": null
+            }"#,
+        )
+        .expect("skill with null arrays");
+        assert!(skill.keywords.is_empty());
+        assert!(skill.tool_ids.is_empty());
+        assert_eq!(
+            skill.metadata.get("author").map(String::as_str),
+            Some("danmo")
+        );
+    }
+
+    #[test]
+    fn mcp_accepts_null_headers() {
+        let server: McpServer = serde_json::from_str(
+            r#"{
+                "id": "blender",
+                "name": "Blender",
+                "transport": "stdio",
+                "headers": null,
+                "enabledTools": null,
+                "discoveredTools": null
+            }"#,
+        )
+        .expect("connector with null collections");
+        assert!(server.headers.is_empty());
+        assert!(server.enabled_tools.is_empty());
+        assert!(server.discovered_tools.is_none());
+    }
 }

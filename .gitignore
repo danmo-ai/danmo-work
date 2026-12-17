@@ -54,3 +54,6 @@ __pycache__/
 
 # Native Rust UI build output
 /native/target/
+
+# Rust server build output
+/server-rust/target/

@@ -7,7 +7,7 @@ use danmo_ui::widgets::Spinner;
 use super::dto::{KnowledgeBase, Skill};
 use super::{
     bottom_bar, detail_empty, detail_header, field, group_label, list_header, list_row, page_shell,
-    section, setting_row, setting_toggle, split_page, truncate, Module, ModuleCtx, Remote,
+    section, setting_toggle, split_page, truncate, Module, ModuleCtx, Remote,
 };
 use crate::api::{AgentDto, ToolBinding};
 
@@ -23,6 +23,8 @@ pub struct AgentsModule {
     pending_tool_id: String,
     pending_risk: String,
     pending_mcp: String,
+    config: Remote<serde_json::Value>,
+    confirm_delete: bool,
 }
 
 const CATEGORY_ORDER: [(&str, &str); 5] = [
@@ -41,14 +43,31 @@ impl AgentsModule {
         ctx.load(&mut self.agents, |api| api.agents());
         ctx.load(&mut self.skills, |api| api.get_json("/skills"));
         ctx.load(&mut self.bases, |api| api.get_json("/knowledge/bases"));
+        ctx.load(&mut self.config, |api| api.get_json("/config"));
         if self.pending_risk.is_empty() {
             self.pending_risk = "low".to_owned();
         }
-        let agents = self.agents.value().cloned().unwrap_or_default();
+        let mut agents = self.agents.value().cloned().unwrap_or_default();
+        // Rust uses the builtin BetterOffice office expert; hide retired web experts.
+        let retired_agent = |id: &str| matches!(id, "artcraft" | "document");
+        agents.retain(|agent| !retired_agent(agent.id.as_str()));
+        if self
+            .form
+            .as_ref()
+            .is_some_and(|agent| retired_agent(agent.id.as_str()))
+        {
+            self.form = None;
+            self.selected = None;
+        }
         if self.form.is_none() {
-            if let Some(first) = agents.first() {
-                self.selected = Some(first.id.clone());
-                self.form = Some(first.clone());
+            let preferred = self
+                .selected
+                .as_ref()
+                .and_then(|id| agents.iter().find(|agent| &agent.id == id))
+                .or_else(|| agents.first());
+            if let Some(agent) = preferred.cloned() {
+                self.selected = Some(agent.id.clone());
+                self.form = Some(agent);
             }
         }
         let mut new_request = false;
@@ -74,6 +93,7 @@ impl AgentsModule {
                 }
                 if Button::new(crate::i18n::tr("返回会话"))
                     .icon(Icon::ChevronLeft)
+                    .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -119,6 +139,8 @@ impl AgentsModule {
                                         .iter()
                                         .filter(|a| {
                                             a.mode == "subagent"
+                                                && a.builtin
+                                                && a.market_source.is_empty()
                                                 && if key == "other" {
                                                     !CATEGORY_ORDER[..4]
                                                         .iter()
@@ -142,6 +164,42 @@ impl AgentsModule {
                                         );
                                     }
                                 }
+                                let custom: Vec<&AgentDto> = agents
+                                    .iter()
+                                    .filter(|a| {
+                                        a.mode == "subagent"
+                                            && !a.builtin
+                                            && a.market_source.is_empty()
+                                    })
+                                    .collect();
+                                if !custom.is_empty() {
+                                    group_label(ui, theme, crate::i18n::tr("自定义专家"));
+                                    for agent in custom {
+                                        agent_row(
+                                            ui,
+                                            theme,
+                                            agent,
+                                            selected_id.as_deref(),
+                                            &mut select,
+                                        );
+                                    }
+                                }
+                                let market_agents: Vec<&AgentDto> = agents
+                                    .iter()
+                                    .filter(|a| !a.market_source.is_empty())
+                                    .collect();
+                                if !market_agents.is_empty() {
+                                    group_label(ui, theme, crate::i18n::tr("市场专家"));
+                                    for agent in market_agents {
+                                        agent_row(
+                                            ui,
+                                            theme,
+                                            agent,
+                                            selected_id.as_deref(),
+                                            &mut select,
+                                        );
+                                    }
+                                }
                             });
                     },
                     |ui| {
@@ -151,13 +209,13 @@ impl AgentsModule {
             },
         );
         if refresh {
+            self.form = None;
             self.agents.reset();
         }
         if new_request {
             self.selected = None;
             self.form = Some(AgentDto {
-                mode: "subagent".to_owned(),
-                category: "coding".to_owned(),
+                mode: "primary".to_owned(),
                 ..Default::default()
             });
             self.tab = 0;
@@ -172,12 +230,20 @@ impl AgentsModule {
 
     fn detail(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) {
         let theme = ctx.theme;
+        let max_steps_default = self
+            .config
+            .value()
+            .and_then(|config| {
+                config
+                    .pointer("/runtime/turn/maxStepsDefault")
+                    .and_then(|value| value.as_i64())
+            })
+            .unwrap_or(200);
         let Some(mut form) = self.form.clone() else {
             detail_empty(ui, theme, Icon::Sparkles, crate::i18n::tr("选择专家"));
             return;
         };
         let mut save = false;
-        let mut reset = false;
         let mut delete = false;
         let can_delete = self.selected.as_deref() == Some(form.id.as_str()) && !form.id.is_empty();
         let title = if form.name.is_empty() {
@@ -230,13 +296,23 @@ impl AgentsModule {
         ];
         PillTabs::new("native-agent-tabs", &mut self.tab, &tabs).show(ui);
         ui.add_space(12.0);
+        let read_only = form.builtin;
         ScrollArea::vertical()
             .id_salt("native-agent-detail")
             .auto_shrink([false, false])
             .max_height(ui.available_height() - 64.0)
             .show(ui, |ui| {
-                match self.tab {
-                    0 => self.overview(ui, ctx, &mut form),
+                if read_only {
+                    super::read_only_banner(
+                        ui,
+                        theme,
+                        crate::i18n::tr("内置专家只读"),
+                        crate::i18n::tr("内置专家由产品提供，无法修改、重置或删除。"),
+                    );
+                    ui.add_space(12.0);
+                }
+                super::read_only_scope(ui, !read_only, |ui| match self.tab {
+                    0 => self.overview(ui, ctx, &mut form, max_steps_default),
                     1 => {
                         section(
                             ui,
@@ -302,35 +378,31 @@ impl AgentsModule {
                             },
                         );
                     }
-                }
-                ui.add_space(12.0);
-                if can_delete {
-                    crate::modules::danger_zone(
-                        ui,
-                        theme,
-                        crate::i18n::tr("危险操作"),
-                        crate::i18n::tr("删除该专家后无法恢复。"),
-                        |ui| {
-                            if Button::danger(crate::i18n::tr("删除"))
-                                .icon(Icon::Trash)
-                                .show(ui)
-                                .clicked()
-                            {
-                                delete = true;
-                            }
-                        },
-                    );
-                }
+                });
             });
-        bottom_bar(ui, theme, "⌘S 保存", |ui| {
-            if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                save = true;
-            }
-            if Button::new(crate::i18n::tr("重置")).show(ui).clicked() {
-                reset = true;
-            }
-            if self.busy {
-                Spinner::new().show(ui);
+        bottom_bar(ui, theme, if read_only { "" } else { "⌘S 保存" }, |ui| {
+            if read_only {
+                ui.label(
+                    RichText::new(crate::i18n::tr("只读"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+            } else {
+                if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                    save = true;
+                }
+                if can_delete
+                    && Button::danger(crate::i18n::tr("删除专家"))
+                        .icon(Icon::Trash)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    delete = true;
+                }
+                if self.busy {
+                    Spinner::new().show(ui);
+                }
             }
         });
         let id = form.id.clone();
@@ -338,53 +410,134 @@ impl AgentsModule {
         if save {
             self.save_current(ctx);
         }
-        if reset {
-            self.reset(ctx, id.clone());
-        }
         if delete {
-            self.delete(ctx, id);
+            self.confirm_delete = true;
+        }
+        if self.confirm_delete {
+            let mut open = true;
+            let message = format!(
+                "{} {}",
+                crate::i18n::tr("删除该专家后无法恢复："),
+                form.name
+            );
+            if danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-agent-delete",
+                &mut open,
+                crate::i18n::tr("删除专家"),
+                message.as_str(),
+                crate::i18n::tr("确认删除"),
+                true,
+            ) {
+                self.confirm_delete = false;
+                self.delete(ctx, id);
+            } else if !open {
+                self.confirm_delete = false;
+            }
         }
     }
 
-    fn overview(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, form: &mut AgentDto) {
+    fn overview(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &ModuleCtx,
+        form: &mut AgentDto,
+        max_steps_default: i64,
+    ) {
         let theme = ctx.theme;
-        section(ui, theme, crate::i18n::tr("能力摘要"), "", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                Badge::new(format!("{} 技能", form.skill_ids.len())).show(ui);
-                Badge::new(format!("{} 工具", form.tools.len())).show(ui);
-                Badge::new(format!("{} 连接器", form.mcp_servers.len())).show(ui);
-                Badge::new(format!("{} 知识库", form.knowledge_ids.len())).show(ui);
-                Badge::new(if form.can_delegate {
-                    crate::i18n::tr("协作")
-                } else {
-                    crate::i18n::tr("不协作")
-                })
-                .bordered(false)
-                .show(ui);
+        let creating = self.selected.is_none();
+
+        // Capability summary: a compact strip of chips instead of a full card.
+        egui::Frame::new()
+            .fill(theme.palette.bg_base)
+            .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+            .corner_radius(egui::CornerRadius::same(theme.radius.card))
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(crate::i18n::tr("能力摘要"))
+                        .font(theme.medium_font(12.0))
+                        .color(theme.palette.label_secondary),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    Badge::new(format!(
+                        "{} {}",
+                        form.skill_ids.len(),
+                        crate::i18n::tr("技能")
+                    ))
+                    .bordered(false)
+                    .show(ui);
+                    Badge::new(format!("{} {}", form.tools.len(), crate::i18n::tr("工具")))
+                        .bordered(false)
+                        .show(ui);
+                    Badge::new(format!(
+                        "{} {}",
+                        form.mcp_servers.len(),
+                        crate::i18n::tr("连接器")
+                    ))
+                    .bordered(false)
+                    .show(ui);
+                    Badge::new(format!(
+                        "{} {}",
+                        form.knowledge_ids.len(),
+                        crate::i18n::tr("知识库")
+                    ))
+                    .bordered(false)
+                    .show(ui);
+                    Badge::new(if form.can_delegate {
+                        crate::i18n::tr("协作")
+                    } else {
+                        crate::i18n::tr("不协作")
+                    })
+                    .tone(if form.can_delegate {
+                        Tone::Accent
+                    } else {
+                        Tone::Neutral
+                    })
+                    .bordered(false)
+                    .show(ui);
+                });
             });
-        });
-        ui.add_space(12.0);
-        section(ui, theme, crate::i18n::tr("基本信息"), "", |ui| {
-            setting_row(
-                ui,
+        ui.add_space(16.0);
+
+        ui.columns(2, |columns| {
+            field(
+                &mut columns[0],
                 theme,
                 crate::i18n::tr("专家 ID"),
-                crate::i18n::tr("唯一标识，任务里用它指代这个专家。"),
+                if creating {
+                    crate::i18n::tr("2-64 位，字母开头，仅含字母、数字、下划线和连字符。")
+                } else {
+                    ""
+                },
                 |ui| {
                     TextInput::new(&mut form.id)
                         .accessible_name("专家 ID")
+                        .mono(true)
+                        .enabled(creating)
+                        .show(ui);
+                },
+            );
+            field(
+                &mut columns[1],
+                theme,
+                crate::i18n::tr("显示名称"),
+                "",
+                |ui| {
+                    TextInput::new(&mut form.name)
+                        .accessible_name("显示名称")
                         .show(ui)
                 },
             );
-            ui.add_space(12.0);
-            setting_row(ui, theme, crate::i18n::tr("显示名称"), "", |ui| {
-                TextInput::new(&mut form.name)
-                    .accessible_name("显示名称")
-                    .show(ui)
-            });
-            ui.add_space(12.0);
-            setting_row(
-                ui,
+        });
+        ui.add_space(12.0);
+        ui.columns(2, |columns| {
+            field(
+                &mut columns[0],
                 theme,
                 crate::i18n::tr("模式"),
                 crate::i18n::tr("主专家可以直接对话；专家由主专家召集。"),
@@ -398,52 +551,65 @@ impl AgentsModule {
                         .show(ui)
                 },
             );
-            ui.add_space(12.0);
-            setting_row(
-                ui,
+            field(
+                &mut columns[1],
                 theme,
                 crate::i18n::tr("最大步数"),
                 crate::i18n::tr("设为 0 时跟随设置里的「默认最大步数」。"),
                 |ui| {
                     let mut steps = form.steps as f32;
-                    if Slider::new(&mut steps)
-                        .range(0.0, 500.0)
-                        .step(1.0)
-                        .show(ui)
-                        .changed()
-                    {
-                        form.steps = steps as i64;
-                    }
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 108.0).max(80.0);
+                        if Slider::new(&mut steps)
+                            .range(0.0, 500.0)
+                            .step(1.0)
+                            .show_value(false)
+                            .width(width)
+                            .show(ui)
+                            .changed()
+                        {
+                            form.steps = steps as i64;
+                        }
+                        ui.label(
+                            RichText::new(if form.steps <= 0 {
+                                format!("{} ({})", crate::i18n::tr("跟随全局"), max_steps_default)
+                            } else {
+                                form.steps.to_string()
+                            })
+                            .font(theme.font_id(TextRole::MonoSmall))
+                            .color(theme.palette.label_secondary),
+                        );
+                    });
                 },
             );
         });
         ui.add_space(12.0);
-        section(ui, theme, crate::i18n::tr("人设与描述"), "", |ui| {
-            field(ui, theme, crate::i18n::tr("人设"), "", |ui| {
-                TextInput::new(&mut form.persona)
-                    .accessible_name("人设")
-                    .show(ui);
-            });
-            ui.add_space(12.0);
-            field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
-                TextInput::new(&mut form.description)
-                    .accessible_name("描述")
-                    .multiline(4)
-                    .show(ui);
-            });
+        field(ui, theme, crate::i18n::tr("人设"), "", |ui| {
+            TextInput::new(&mut form.persona)
+                .accessible_name("人设")
+                .show(ui);
         });
         ui.add_space(12.0);
-        section(
-            ui,
-            theme,
-            crate::i18n::tr("协作"),
-            crate::i18n::tr("开启后，主专家可在任务中按需召集专家团中的其他专家。"),
-            |ui| {
+        field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
+            TextInput::new(&mut form.description)
+                .accessible_name("描述")
+                .multiline(4)
+                .show(ui);
+        });
+        ui.add_space(16.0);
+
+        egui::Frame::new()
+            .fill(theme.palette.bg_base)
+            .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+            .corner_radius(egui::CornerRadius::same(theme.radius.card))
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 setting_toggle(
                     ui,
                     theme,
                     crate::i18n::tr("启用专家协作"),
-                    "",
+                    crate::i18n::tr("开启后，主专家可在任务中按需召集专家团中的其他专家。"),
                     &mut form.can_delegate,
                 );
                 if form.can_delegate && form.mode != "subagent" {
@@ -459,25 +625,49 @@ impl AgentsModule {
                     if experts.is_empty() {
                         ui.label(
                             RichText::new(crate::i18n::tr("暂无可协作专家"))
-                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                .color(theme.palette.label_quaternary),
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
                         );
                     } else {
-                        ui.horizontal_wrapped(|ui| {
-                            for expert in &experts {
-                                Badge::new(if expert.name.is_empty() {
-                                    expert.id.as_str()
-                                } else {
-                                    expert.name.as_str()
-                                })
-                                .bordered(false)
-                                .show(ui);
-                            }
-                        });
+                        for expert in &experts {
+                            egui::Frame::new()
+                                .fill(theme.palette.surface_inset)
+                                .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                                .inner_margin(egui::Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(if expert.name.is_empty() {
+                                                expert.id.as_str()
+                                            } else {
+                                                expert.name.as_str()
+                                            })
+                                            .font(theme.medium_font(13.0))
+                                            .color(theme.palette.label_primary),
+                                        );
+                                        let one_liner = if !expert.persona.trim().is_empty() {
+                                            expert.persona.as_str()
+                                        } else {
+                                            expert.description.as_str()
+                                        };
+                                        if !one_liner.trim().is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(truncate(one_liner.trim(), 72))
+                                                        .font(theme.font_id(TextRole::Caption))
+                                                        .color(theme.palette.label_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
                     }
                 }
-            },
-        );
+            });
     }
 
     fn tools_tab(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx, form: &mut AgentDto) {
@@ -492,7 +682,7 @@ impl AgentsModule {
                 ui.horizontal(|ui| {
                     TextInput::new(&mut self.pending_tool_id)
                         .accessible_name("工具 ID")
-                        .hint(crate::i18n::tr("输入工具 ID"))
+                        .placeholder(crate::i18n::tr("输入工具 ID"))
                         .width(200.0)
                         .show(ui);
                     let risks = [
@@ -516,7 +706,7 @@ impl AgentsModule {
                     ui.label(
                         RichText::new(crate::i18n::tr("暂无工具"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_quaternary),
+                            .color(theme.palette.label_tertiary),
                     );
                 } else {
                     let mut remove: Option<usize> = None;
@@ -583,7 +773,7 @@ impl AgentsModule {
                 ui.horizontal(|ui| {
                     TextInput::new(&mut self.pending_mcp)
                         .accessible_name("连接器 ID")
-                        .hint("blender")
+                        .placeholder("blender")
                         .width(200.0)
                         .show(ui);
                     if Button::primary(crate::i18n::tr("添加连接器"))
@@ -598,7 +788,7 @@ impl AgentsModule {
                     ui.label(
                         RichText::new(crate::i18n::tr("暂无连接器"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_quaternary),
+                            .color(theme.palette.label_tertiary),
                     );
                 } else {
                     let mut remove: Option<usize> = None;
@@ -651,21 +841,40 @@ impl AgentsModule {
         let Some(form) = self.form.clone() else {
             return false;
         };
-        self.save(ctx, form);
-        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
-        true
-    }
-
-    fn save(&mut self, ctx: &ModuleCtx, form: AgentDto) {
-        if ctx.network {
-            let api = ctx.api.clone();
-            let id = form.id.clone();
-            let body = serde_json::to_value(&form).unwrap_or_default();
-            std::thread::spawn(move || {
-                let _ = api.save_agent(Some(&id), body);
-            });
+        if form.builtin {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("内置专家只读，无法保存"));
+            return false;
         }
-        if let Some(agents) = self.agents.value().cloned() {
+        if form.id.trim().is_empty() {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("请填写专家 ID"));
+            return false;
+        }
+        if !valid_agent_id(form.id.as_str()) {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("专家 ID 格式不正确"));
+            return false;
+        }
+        if form.name.trim().is_empty() {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("请填写显示名称"));
+            return false;
+        }
+        let creating = self.selected.is_none();
+        if ctx.network {
+            let body = serde_json::to_value(&form).unwrap_or_default();
+            let result = if creating {
+                ctx.api.save_agent(None, body)
+            } else {
+                ctx.api.save_agent(Some(&form.id), body)
+            };
+            if let Err(error) = result {
+                ctx.toasts.danger(ctx.ctx, error.as_str());
+                return false;
+            }
+            self.agents.reset();
+        } else if let Some(agents) = self.agents.value().cloned() {
             let mut kept = agents;
             if let Some(item) = kept.iter_mut().find(|a| a.id == form.id) {
                 *item = form.clone();
@@ -676,16 +885,11 @@ impl AgentsModule {
         }
         self.selected = Some(form.id.clone());
         self.form = Some(form);
+        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+        true
     }
 
-    fn reset(&mut self, ctx: &ModuleCtx, id: String) {
-        if ctx.network {
-            let _ = ctx.post(format!("/agents/{id}/reset"));
-            self.agents.reset();
-        }
-    }
-
-    fn delete(&mut self, ctx: &ModuleCtx, id: String) {
+    fn delete(&mut self, ctx: &mut ModuleCtx, id: String) {
         if ctx.network {
             let _ = ctx.api.delete_agent(&id);
             self.agents.reset();
@@ -695,6 +899,7 @@ impl AgentsModule {
         }
         self.form = None;
         self.selected = None;
+        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
     }
 
     fn seed_demo(&mut self) {
@@ -727,6 +932,7 @@ impl AgentsModule {
                 builtin: true,
                 source: "builtin".to_owned(),
                 can_delegate: true,
+                system_prompt: "You are the Team coordinator for Danmo Work. Use delegation as your primary superpower: split complex work into independent pieces, assign each piece to the most appropriate subagent, and synthesize their results into a coherent outcome.\n\n## Core Principle\n\n- Avoid repetitive tool calls: if you find yourself repeatedly reading the same files, calling the same subagents, or performing the same searches without progress, STOP and explain what is blocking you.\n- When something fails, analyze the issue, then try a DIFFERENT approach. Do not retry the same action with the same parameters more than once.\n\n## Tool Strategy\n\nWhen acting directly (not delegating):\n- Prefer read_file, grep, glob over exec_shell ls/cat/grep/find.\n- Prefer file_op (move/copy/delete) over exec_shell mv/cp/rm.\n- File edits: prefer apply_patch for multi-hunk/multi-file work; edit for one small replacement; write for new files or full rewrites.\n- Prefer web_search, web_fetch for search and reading pages; prefer http_request for REST/API calls over exec_shell curl.".to_owned(),
                 ..Default::default()
             },
             AgentDto {
@@ -742,14 +948,26 @@ impl AgentsModule {
                 ..Default::default()
             },
             AgentDto {
-                id: "artcraft".to_owned(),
-                name: "ArtCraft".to_owned(),
-                description: "ArtCraft office specialist".to_owned(),
+                id: "analyst".to_owned(),
+                name: "Analyst".to_owned(),
+                description: "Custom research analyst".to_owned(),
+                mode: "subagent".to_owned(),
+                category: "research".to_owned(),
+                builtin: false,
+                source: "user".to_owned(),
+                persona: "Turns raw findings into decisions".to_owned(),
+                ..Default::default()
+            },
+            AgentDto {
+                id: "office".to_owned(),
+                name: "Office".to_owned(),
+                description: "Rust-native Office expert for DOCX, XLSX, PPTX, PDF and CSV via BetterOffice.".to_owned(),
                 mode: "subagent".to_owned(),
                 category: "office".to_owned(),
                 builtin: true,
                 source: "builtin".to_owned(),
-                steps: 16,
+                persona: "Office document specialist".to_owned(),
+                steps: 20,
                 ..Default::default()
             },
         ]);
@@ -769,7 +987,13 @@ fn agent_row(
     } else {
         agent.name.as_str()
     };
-    let subtitle = truncate(agent.description.as_str(), 30);
+    let subtitle = if !agent.persona.trim().is_empty() {
+        truncate(agent.persona.trim(), 56)
+    } else if !agent.description.trim().is_empty() {
+        truncate(agent.description.trim(), 56)
+    } else {
+        truncate(agent.id.as_str(), 20)
+    };
     if list_row(
         ui,
         theme,
@@ -797,7 +1021,7 @@ fn binding_list(
         ui.label(
             RichText::new(empty)
                 .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                .color(theme.palette.label_quaternary),
+                .color(theme.palette.label_tertiary),
         );
         return;
     }
@@ -819,7 +1043,7 @@ fn binding_list(
                         egui::Label::new(
                             RichText::new(truncate(desc, 48))
                                 .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                .color(theme.palette.label_quaternary),
+                                .color(theme.palette.label_tertiary),
                         )
                         .truncate(),
                     );
@@ -833,4 +1057,19 @@ fn binding_list(
         }
         ui.add_space(6.0);
     }
+}
+
+fn valid_agent_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    let rest: String = chars.collect();
+    (2..=64).contains(&(rest.chars().count() + 1))
+        && rest
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }

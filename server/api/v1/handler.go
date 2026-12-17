@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1491,6 +1492,7 @@ func writeProjectFile(h *Handler) gin.HandlerFunc {
 		var req struct {
 			Path    string `json:"path"`
 			Content string `json:"content"`
+			Binary  bool   `json:"binary"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
@@ -1500,7 +1502,21 @@ func writeProjectFile(h *Handler) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "path is required"})
 			return
 		}
-		if err := h.Projects.WriteFileContent(c, c.Param("id"), req.Path, req.Content); err != nil {
+		if req.Binary {
+			encoded := req.Content
+			if index := strings.Index(encoded, ";base64,"); index >= 0 {
+				encoded = encoded[index+len(";base64,"):]
+			}
+			data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid base64 content"})
+				return
+			}
+			if err := h.Projects.WriteFileBytes(c, c.Param("id"), req.Path, data); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+		} else if err := h.Projects.WriteFileContent(c, c.Param("id"), req.Path, req.Content); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}

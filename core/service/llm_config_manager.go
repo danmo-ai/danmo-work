@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -54,11 +55,24 @@ func (m *LLMConfigManager) GetAll(ctx context.Context) ([]domain.LLMProviderConf
 	m.ensureCache(ctx)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.sortedConfigsLocked(), nil
+}
+
+// sortedConfigsLocked returns cache values in a stable display order.
+// Callers must hold at least a read lock.
+func (m *LLMConfigManager) sortedConfigsLocked() []domain.LLMProviderConfig {
 	out := make([]domain.LLMProviderConfig, 0, len(m.cache))
 	for _, cfg := range m.cache {
 		out = append(out, cfg)
 	}
-	return out, nil
+	sort.Slice(out, func(i, j int) bool {
+		left, right := out[i], out[j]
+		if left.Name != right.Name {
+			return left.Name < right.Name
+		}
+		return left.ID < right.ID
+	})
+	return out
 }
 
 func (m *LLMConfigManager) GetByID(ctx context.Context, id string) (domain.LLMProviderConfig, error) {
@@ -137,7 +151,7 @@ func (m *LLMConfigManager) ListModels(ctx context.Context) []domain.LLMModel {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var out []domain.LLMModel
-	for _, cfg := range m.cache {
+	for _, cfg := range m.sortedConfigsLocked() {
 		for _, ref := range cfg.Models {
 			if !ref.Enabled {
 				continue
@@ -160,7 +174,7 @@ func (m *LLMConfigManager) ListModels(ctx context.Context) []domain.LLMModel {
 				Enabled:          ref.Enabled,
 				AvailableEfforts: efforts,
 				Vision:           vision,
-				ProtocolDialect: domain.ResolveProtocolDialect(cfg, ref.Name),
+				ProtocolDialect:  domain.ResolveProtocolDialect(cfg, ref.Name),
 			})
 		}
 	}
@@ -310,8 +324,8 @@ func (m *LLMConfigManager) FetchModels(ctx context.Context, configID string) ([]
 			dialect = prev.ProtocolDialect
 		}
 		merged = append(merged, domain.LLMModelRef{
-			Name:             name,
-			Enabled:          enabled,
+			Name:            name,
+			Enabled:         enabled,
 			ProtocolDialect: dialect,
 		})
 	}

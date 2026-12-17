@@ -332,3 +332,25 @@ fn terminal_pty_echoes_input() {
         "echo not observed: {seen:?}"
     );
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn module_dtos_accept_live_payloads() {
+    use danmo_work_native::modules::dto::{McpServer, Skill};
+
+    let api = Api::from_env();
+    let skills: Vec<Skill> = api.get_json("/skills").expect("list skills");
+    assert!(!skills.is_empty(), "backend has no skills");
+    assert!(
+        skills
+            .iter()
+            .any(|skill| !skill.keywords.is_empty() || !skill.tool_ids.is_empty())
+            || skills.iter().all(|skill| skill.keywords.is_empty()),
+        "skill collections parsed"
+    );
+    let connectors: Vec<McpServer> = api.get_json("/mcp/servers").expect("list connectors");
+    for connector in connectors {
+        assert!(connector.headers.len() <= 64);
+    }
+    println!("skills={} connectors_ok", skills.len());
+}

@@ -166,6 +166,7 @@ impl<'a> Composer<'a> {
             .frame(&theme);
         let mut trailing = self.toolbar_right;
         let footer = self.footer;
+        let mut footer_divider: Option<(f32, Color32)> = None;
         let inner = frame.show(ui, |ui| {
             if let Some(content) = self.top {
                 content(ui);
@@ -261,11 +262,9 @@ impl<'a> Composer<'a> {
             if let Some(content) = footer {
                 let width = ui.available_width();
                 let (line, _) = ui.allocate_exact_size(egui::Vec2::new(width, 1.0), Sense::hover());
-                ui.painter().hline(
-                    line.x_range(),
-                    line.center().y,
-                    egui::Stroke::new(1.0, palette.border_hairline),
-                );
+                // Paint after the frame is allocated so the hairline always spans
+                // the final card width, even if footer content widens the frame.
+                footer_divider = Some((line.center().y, palette.border_hairline));
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(18, 6))
                     .show(ui, |ui| {
@@ -276,6 +275,11 @@ impl<'a> Composer<'a> {
             (edit, changed)
         });
         let (edit, changed) = inner.inner;
+        if let Some((y, color)) = footer_divider {
+            let interior = inner.response.rect.shrink(1.0);
+            ui.painter()
+                .hline(interior.x_range(), y, egui::Stroke::new(1.0, color));
+        }
         if self.floating {
             danmo_ui::widgets::layout::elevation_lit_top(
                 ui,

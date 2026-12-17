@@ -1,0 +1,14 @@
+version: "1"
+agents:
+  - team
+skills:
+  - debugging
+  - requesting-code-review
+  - git-workflow
+  - test-driven-development
+  - writing-plans
+  - mcp-connectors
+  - brainstorming
+  - deep-research
+  - skill-creator
+  - skill-installer

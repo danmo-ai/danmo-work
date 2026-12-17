@@ -1,0 +1,931 @@
+{
+  "apply_patch": {
+    "description": "Applies a patch to one or more files. **Preferred** for multi-hunk or multi-file edits (use instead of many edit calls).\n\n**Preferred format** (Codex-style begin-patch — easiest for models):\n```\n*** Begin Patch\n*** Update File: relative/path.go\n@@ optional_anchor_or_function_name\n context line\n-old line\n+new line\n context line\n*** Add File: relative/new.go\n+package main\n*** Delete File: relative/old.go\n*** End Patch\n```\n\nRules:\n- Paths MUST be relative to the project root (never absolute).\n- Update hunks start with `@@` (optional anchor text after @@ helps locate the region).\n- Each hunk line MUST start with ` ` (context), `-` (remove), or `+` (add).\n- Add File lines are all `+` content. Delete File has no body.\n- Optional `*** Move to: new/path` may follow Update File.\n- Matching is search-based (no line numbers required) and tolerates small whitespace/indent drift.\n- Also accepts classic unified diffs (`---/`+++`/`@@ -l,s +l,s @@`) as a fallback.\n- Read target files first when updating existing content.\n- Hunks in this call are applied in order, including several hunks in the same file.\n- Prefer edit for one exact replacement and edit_batch for several exact replacements. Use this tool when a diff hunk is clearer.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM).",
+    "parameters": {
+      "properties": {
+        "create_if_missing": {
+          "description": "For unified-diff creates: allow creating the file if missing (default: false). Begin-patch *** Add File always creates.",
+          "type": "boolean"
+        },
+        "fuzz": {
+          "description": "Max lines to search around an expected location (default: 40, max: 200)",
+          "type": "integer"
+        },
+        "patch": {
+          "description": "Begin-patch envelope (preferred) or unified diff string",
+          "type": "string"
+        }
+      },
+      "required": [
+        "patch"
+      ],
+      "type": "object"
+    }
+  },
+  "ask_user": {
+    "description": "Ask the human user a question and block until they reply. REQUIRED for clarification, decisions, or missing inputs — never ask in a plain assistant message (that ends the turn without waiting).\n\n## Modes\n1. **Simple question**: just provide `question`. User types a free-text reply.\n2. **Choice**: provide `question` + `options`. User picks one or types custom text.\n   Set `defaultOption` to pre-select one.\n3. **Form**: provide `question` + `form_fields`. User fills a structured form.\n   Supported field types: text, number, select, boolean.\n\nThe user's answer is returned as the tool result.",
+    "parameters": {
+      "properties": {
+        "defaultOption": {
+          "description": "The default selected option (must match one of the options).",
+          "type": "string"
+        },
+        "form_fields": {
+          "description": "Structured form fields for the user to fill in. When provided, options are ignored.",
+          "items": {
+            "properties": {
+              "default": {
+                "description": "Default value for the field."
+              },
+              "label": {
+                "description": "Human-readable label displayed to the user.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Field key name, used in the result JSON.",
+                "type": "string"
+              },
+              "options": {
+                "description": "Choices for 'select' type fields.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "placeholder": {
+                "description": "Placeholder text for text/number fields.",
+                "type": "string"
+              },
+              "required": {
+                "description": "Whether this field is required. Default false.",
+                "type": "boolean"
+              },
+              "type": {
+                "description": "Input type. 'select' requires 'options'.",
+                "enum": [
+                  "text",
+                  "number",
+                  "select",
+                  "boolean"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "options": {
+          "description": "Predefined choices for the user to pick from. User can also type a custom reply.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "The question to ask the user. Be clear and specific.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    }
+  },
+  "create_plan": {
+    "description": "Publish an implementation plan for the Plan panel (review + Execute → composer).\n\nWhen to use: PLAN MODE after research, when the user asked for a plan before coding, or when you need a reviewable handoff before edits.\nNot a progress tracker: while implementing in normal mode, use todowrite for live checklists. create_plan is the plan artifact, not step-by-step execution status.\n\nAfter research, call with full markdown `plan` (+ optional `todos` derived from tasks). The user clicks Execute to send it to the composer.\nDo NOT claim files were written. Prefer this over dumping the plan only as a final assistant message.\nTo revise after feedback, call update_plan.",
+    "parameters": {
+      "properties": {
+        "name": {
+          "description": "Short plan title (e.g. feature name)",
+          "type": "string"
+        },
+        "overview": {
+          "description": "One-sentence summary of the approach",
+          "type": "string"
+        },
+        "plan": {
+          "description": "Full markdown plan: goal, architecture, tasks with files/steps/done-when",
+          "type": "string"
+        },
+        "todos": {
+          "description": "Bite-sized implementation todos derived from the plan",
+          "items": {
+            "properties": {
+              "content": {
+                "description": "Brief description of the task",
+                "type": "string"
+              },
+              "id": {
+                "description": "Stable todo id (e.g. todo-1)",
+                "type": "string"
+              },
+              "status": {
+                "description": "pending | in_progress | completed | cancelled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "content",
+              "status"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "plan"
+      ],
+      "type": "object"
+    }
+  },
+  "delegate_agent": {
+    "description": "Delegate a task to a subagent and get back a structured report.\n\n- agent_id: the ID of the agent to delegate to (see <available_agents> in your system prompt).\n- goal: a clear, specific description of what the subagent should accomplish.\n- context: optional additional background information.\n- Assign complete subtasks, not single actions — let subagents decide how to use their tools.\n- Launch multiple subagents in parallel when their work is independent.\n- Read subagent reports before deciding the next step.",
+    "parameters": {
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "goal"
+      ],
+      "type": "object"
+    }
+  },
+  "edit": {
+    "description": "Replaces one exact string in an existing file.\n\nPaths are relative to the project root (e.g. src/main.go).\n\n- Read this exact path with read_file first in this turn. Fails if it was not read, or if it changed since that read.\n- oldString is file text, not the read_file line-number prefix (e.g. '1: '). Keep indentation. Match order: exact, then indent-strip, then whitespace normalize. A miss returns the closest region — copy that text, or re-read, and retry.\n- newString must differ from oldString. replaceAll changes every match; otherwise the match must be unique.\n- One replacement per call. Several replacements, including more than one in the same file, go in one edit_batch (applied in order; later items see earlier results). Diff hunks go in one apply_patch.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). The result includes a unified diff.",
+    "parameters": {
+      "properties": {
+        "newString": {
+          "description": "The text to replace it with (must be different from oldString)",
+          "type": "string"
+        },
+        "oldString": {
+          "description": "The text to replace",
+          "type": "string"
+        },
+        "path": {
+          "description": "Relative file path from project root (e.g., 'src/main.go')",
+          "type": "string"
+        },
+        "replaceAll": {
+          "description": "Replace all occurrences of oldString (default: false)",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "oldString",
+        "newString"
+      ],
+      "type": "object"
+    }
+  },
+  "edit_batch": {
+    "description": "Applies an ordered list of exact string replacements in one call. Items run one after another, so a later item sees earlier results and the same file may appear more than once.\n\nPaths are relative to the project root (e.g. src/main.go).\n\n- Read every target path with read_file first in this turn.\n- Each item uses the same match rules as edit: exact, then indent-strip, then whitespace normalize. oldString is file text, not the read_file line-number prefix.\n- When a later item overlaps an earlier change, oldString must match the text after that earlier change, not the original read_file output.\n- If any item fails, no file in the batch is written.\n- Use edit for a single replacement. Use apply_patch when a diff hunk is clearer. Use write only to create a file or replace it entirely.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). The result includes one unified diff per file that changed.",
+    "parameters": {
+      "properties": {
+        "edits": {
+          "description": "Ordered replacements, up to 100. Applied serially; the same path may repeat.",
+          "items": {
+            "properties": {
+              "newString": {
+                "description": "The text to replace it with (must differ from oldString)",
+                "type": "string"
+              },
+              "oldString": {
+                "description": "The text to replace, matched against the file as left by earlier items",
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative file path from project root (e.g. src/main.go)",
+                "type": "string"
+              },
+              "replaceAll": {
+                "description": "Replace all occurrences of oldString (default: false)",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "oldString",
+              "newString"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "edits"
+      ],
+      "type": "object"
+    }
+  },
+  "exec_shell": {
+    "description": "Execute a shell command and return its stdout/stderr. HIGH RISK — requires user approval.\n\n**Important**: Commands run in the project root. Under OCI container mode the project is bind-mounted at the same absolute path as on the host, so paths match file tools (read_file/write/edit). Prefer relative paths from the project root.\n\n- Use only for builds, tests, git operations, or commands with no tool alternative.\n- Do NOT use for reading/writing files — use read_file, write, edit, edit_batch, or apply_patch instead.\n- Do NOT use for moving/copying/deleting files — use file_op instead.\n- Do NOT use for searching file contents — use grep or glob instead.\n- Avoid destructive commands unless the user explicitly requests them.",
+    "parameters": {
+      "properties": {
+        "command": {
+          "description": "Shell command to execute",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Timeout in seconds (default: 30)",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    }
+  },
+  "file_op": {
+    "description": "Moves, copies, or deletes a file or directory on the local filesystem.\n\n**Important**: All paths are relative to the project root directory. Use relative paths like 'src/main.go' instead of absolute paths.\n\n- action 'move' renames/moves path to destination; 'copy' duplicates it; 'delete' removes it.\n- The destination must NOT already exist — this tool never overwrites silently. Delete or move the destination first.\n- Directories can only be deleted with recursive=true.\n- Deleting a symlink is refused; copying a directory fails on symlinks inside it.\n- Do NOT use exec_shell mv/cp/rm for file management — use this tool instead.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- The result summarizes what changed for audit.",
+    "parameters": {
+      "properties": {
+        "action": {
+          "description": "Operation to perform",
+          "enum": [
+            "move",
+            "copy",
+            "delete"
+          ],
+          "type": "string"
+        },
+        "destination": {
+          "description": "Relative destination path from project root (required for move/copy)",
+          "type": "string"
+        },
+        "path": {
+          "description": "Relative file or directory path from project root (e.g., 'src/old.go')",
+          "type": "string"
+        },
+        "recursive": {
+          "description": "Required (true) to delete a directory with its contents (default: false)",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "get_kb_doc": {
+    "description": "Get the full Markdown content of a knowledge-base document by doc_id (from list_kb_docs).",
+    "parameters": {
+      "properties": {
+        "doc_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "doc_id"
+      ],
+      "type": "object"
+    }
+  },
+  "glob": {
+    "description": "Fast file pattern matching tool to find files by name.\n\n**Important**: Searches within the project root directory. Use relative paths in patterns.\n\n- Supports glob patterns like \"**/*.go\" or \"src/**/*.ts\".\n- The ** pattern matches any number of directory levels (recursive).\n- Returns matching file paths, including dotfiles.\n- Use this tool when you need to find files by name patterns.\n- Batch multiple glob searches in parallel when looking for different file types.\n- Use the path parameter to scope the search to a specific directory.",
+    "parameters": {
+      "properties": {
+        "max": {
+          "description": "Maximum number of results (default: 50)",
+          "type": "integer"
+        },
+        "path": {
+          "description": "Relative directory path to search in (default: project root)",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Glob pattern, e.g. \"**/*.go\" or \"src/**/*.ts\"",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    }
+  },
+  "grep": {
+    "description": "Fast content search tool that searches file contents using regular expressions.\n\n**Important**: Searches within the project root by default. Absolute paths under $WORK_HOME/plugins are also allowed (read-only).\n\n- Supports full regex syntax (e.g. \"log.*Error\", \"function\\s+\\w+\").\n- Returns file paths, line numbers, and matching lines.\n- Filter files by pattern with the include parameter (e.g. \"*.js\", \"*.{ts,tsx}\").\n- Use this tool when you need to find files containing specific patterns.\n- You can call multiple grep searches in parallel to batch lookups.\n- Respects .gitignore by default (set respect_gitignore=false to search ignored files).\n- Default exclusions: .git, node_modules, vendor, dist, build, __pycache__, .venv, venv, target, .next.",
+    "parameters": {
+      "properties": {
+        "case_insensitive": {
+          "description": "Perform case-insensitive matching (default: false)",
+          "type": "boolean"
+        },
+        "context_lines": {
+          "description": "Number of context lines before and after each match (default: 0)",
+          "type": "integer"
+        },
+        "include": {
+          "description": "File pattern to include in the search (e.g. \"*.js\", \"*.{ts,tsx}\")",
+          "type": "string"
+        },
+        "max": {
+          "description": "Maximum number of results (default: 100)",
+          "type": "integer"
+        },
+        "path": {
+          "description": "Relative directory or file path to search (default: project root)",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Regex pattern to search (e.g. \"log.*Error\", \"function\\s+\\w+\")",
+          "type": "string"
+        },
+        "respect_gitignore": {
+          "description": "Respect .gitignore / .ignore files (default: true)",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    }
+  },
+  "http_request": {
+    "description": "Call an external HTTP/HTTPS API and return status + text body.\n\n- method: GET (default), HEAD, POST, PUT, PATCH, DELETE, OPTIONS.\n- url: HTTP/HTTPS URL (required). Private/local addresses are blocked (SSRF).\n- headers: optional string map (e.g. Authorization, Content-Type, Accept).\n- body: optional UTF-8 text body (JSON/XML/form-urlencoded). Binary and multipart uploads are not supported.\n- timeout_ms / max_chars: request timeout and response truncation.\n- Prefer this over exec_shell curl for REST APIs. Prefer web_fetch for reading web pages.\n- Non-text responses return Content-Type and byte length only (no base64).\n- HTTP URLs on port 80 are automatically upgraded to HTTPS.",
+    "parameters": {
+      "properties": {
+        "body": {
+          "description": "Optional UTF-8 request body",
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Optional request headers (string values)",
+          "type": "object"
+        },
+        "max_chars": {
+          "description": "Maximum response body characters (default 8000)",
+          "type": "integer"
+        },
+        "method": {
+          "description": "HTTP method (default GET)",
+          "enum": [
+            "GET",
+            "HEAD",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "OPTIONS"
+          ],
+          "type": "string"
+        },
+        "timeout_ms": {
+          "description": "Timeout in milliseconds (default 15000)",
+          "type": "integer"
+        },
+        "url": {
+          "description": "HTTP/HTTPS URL",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    }
+  },
+  "list_kb_docs": {
+    "description": "List knowledge-base documents bound to the current agent (id, title, kbId).",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "memory_read": {
+    "description": "Read durable memories for the current user/project/agent.\n\nWhen to read: start of a new session, when the user refers to prior preferences/decisions, or before architecture/style choices that may already be memorized.\n\nOmit scope to search all visible scopes (user + current project + current agent). Provide key for exact lookup, and/or query for keyword search.",
+    "parameters": {
+      "properties": {
+        "key": {
+          "description": "Exact memory key (optional)",
+          "type": "string"
+        },
+        "query": {
+          "description": "Keyword search over key and content (optional)",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Optional filter: user | project | agent",
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "memory_update": {
+    "description": "Write or update a durable memory that persists across sessions.\n\nWhen to update: user preferences/corrections, lasting project conventions, stable decisions, or when the user says \"remember\". Do NOT store one-off task details, large code dumps, secrets, file contents readable from the repo, or short-lived todos (use todowrite). Scopes: user = cross-project preferences; project = this project only; agent = this agent role only. Use a short stable key; keep content to a few factual sentences; update in place instead of duplicating.\n\nmode=set replaces content (default); mode=append appends to existing content.",
+    "parameters": {
+      "properties": {
+        "content": {
+          "description": "Factual memory content (one to a few sentences)",
+          "type": "string"
+        },
+        "key": {
+          "description": "Short stable identifier, e.g. preferred_language or api_style",
+          "type": "string"
+        },
+        "mode": {
+          "description": "set (default) or append",
+          "enum": [
+            "set",
+            "append"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Memory scope: user | project | agent",
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "key",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  "read_file": {
+    "description": "Reads a file or directory from the local filesystem. If the path does not exist, an error is returned.\n\n**Important**: Paths are relative to the project root (e.g. 'src/main.go'). Absolute paths under $WORK_HOME/plugins are also allowed (read-only plugin packs / skill scripts). Other locations outside the project are rejected.\n\nUsage:\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Use grep to find specific content in large files first, then use offset+limit to read around matches.\n- Use glob to look up filenames by pattern.\n- Contents are returned with each line prefixed by its line number as 'line: content'.\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.\n- This tool can also read directories: pass a directory path to list its entries.",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "description": "Maximum number of lines to read (default: 2000)",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "1-based line number to start reading from (default: 1)",
+          "type": "integer"
+        },
+        "path": {
+          "description": "Relative path from project root, or absolute path under $WORK_HOME/plugins",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "read_image": {
+    "description": "Reads an image file (PNG, JPEG, GIF, WebP) from the local filesystem and returns it to the model for visual analysis.\n\n**Important**: All paths are relative to the project root directory. Use relative paths like 'docs/screenshot.png' instead of absolute paths.\n\n- Only use this when you actually need to SEE the image (visual inspection, screenshots, UI mockups, charts).\n- Not for reading text files — use read_file for text.\n- Files larger than 20 MB are refused; resize or crop externally if needed.\n- The current model must accept image input.",
+    "parameters": {
+      "properties": {
+        "path": {
+          "description": "Relative image file path from project root (e.g., 'docs/screenshot.png')",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "read_skill": {
+    "description": "Read a skill's body or resource file by skill id from <available_skills>.\n- Body: id=\"<id>\" (or path=\"<id>\")\n- Resource: path=\"<id>/references/file.md\" or /scripts/... or /assets/...\n- Optional project_id: search that project's skill dirs first, then plugins, then Home.",
+    "parameters": {
+      "properties": {
+        "id": {
+          "description": "Skill id from <available_skills><id> (relative path under a skill root).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Alias of id; may append /references/..., /scripts/..., or /assets/...",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "Optional project id. Project skills override plugin and Home skills with the same id.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "recall_tool_result": {
+    "description": "Recall the full durable output of a prior tool call from the turn log.\n\nUse when compaction pruned or truncated a tool result in the LLM context but you still need the original text. Does not inject into context automatically — returns the text as this tool's result.\n\nProvide call_id from the original tool invocation. turn_id is optional (defaults to the current turn); when not found, searches earlier non-nested turns in the session.\n\nLimitation: output is capped at runtime.tools.max_output_chars at execute time; ingest-truncated results cannot be recovered beyond that cap.",
+    "parameters": {
+      "properties": {
+        "call_id": {
+          "description": "Tool call id to recall (required)",
+          "type": "string"
+        },
+        "turn_id": {
+          "description": "Turn id containing the tool result (optional; defaults to current turn)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "call_id"
+      ],
+      "type": "object"
+    }
+  },
+  "search_kb": {
+    "description": "Search internal knowledge bases for relevant chapter snippets.\n\n- query: search keywords or phrases (required).\n- Searches across all knowledge bases assigned to the current agent.\n- Returns matching chapter contents ranked by relevance (BM25; optional vector hybrid).",
+    "parameters": {
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  "sleep": {
+    "description": "Pause execution for a specified number of seconds. Use this to:\n- Wait between API calls to respect rate limits\n- Poll for async operation completion (e.g. build, deploy, external task)\n- Add backoff delay after errors before retrying\n\nConstraints:\n- Maximum: 300 seconds (5 minutes). Longer values will be truncated.\n- Interruptible: if the session is cancelled, sleep stops immediately.\n- Do NOT use sleep as a substitute for proper async handling.",
+    "parameters": {
+      "properties": {
+        "seconds": {
+          "description": "Number of seconds to sleep (1-300)",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seconds"
+      ],
+      "type": "object"
+    }
+  },
+  "table_delete": {
+    "description": "Delete one row from the agent table store by exact key.\n\nUse table_* for queryable business rows (digests, counters, cursors). Use memory_* for lasting preferences/conventions. Use write for long-form documents. Pick a stable key (date or external id) for idempotent upserts. Do NOT store secrets, large binaries, or full report bodies (store a file path instead). Scopes: user | project | agent (same as memory).",
+    "parameters": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "table",
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  "table_get": {
+    "description": "Get one row from the agent table store by exact key.\n\nUse table_* for queryable business rows (digests, counters, cursors). Use memory_* for lasting preferences/conventions. Use write for long-form documents. Pick a stable key (date or external id) for idempotent upserts. Do NOT store secrets, large binaries, or full report bodies (store a file path instead). Scopes: user | project | agent (same as memory).",
+    "parameters": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "table",
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  "table_list": {
+    "description": "List logical tables and row counts for visible scopes (user + current project + current agent). Optional scope filter.\n\nUse table_* for queryable business rows (digests, counters, cursors). Use memory_* for lasting preferences/conventions. Use write for long-form documents. Pick a stable key (date or external id) for idempotent upserts. Do NOT store secrets, large binaries, or full report bodies (store a file path instead). Scopes: user | project | agent (same as memory).",
+    "parameters": {
+      "properties": {
+        "scope": {
+          "description": "Optional filter: user | project | agent",
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "table_query": {
+    "description": "Query rows from one table. filter supports top-level equality only. Always prefer a small limit.\n\nUse table_* for queryable business rows (digests, counters, cursors). Use memory_* for lasting preferences/conventions. Use write for long-form documents. Pick a stable key (date or external id) for idempotent upserts. Do NOT store secrets, large binaries, or full report bodies (store a file path instead). Scopes: user | project | agent (same as memory).",
+    "parameters": {
+      "properties": {
+        "filter": {
+          "additionalProperties": true,
+          "description": "Top-level equality filter, e.g. {\"date\":\"2026-07-26\"}",
+          "type": "object"
+        },
+        "limit": {
+          "description": "Max rows (default 50, hard max 200)",
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "order": {
+          "description": "updated_at_desc (default) | updated_at_asc | key_asc | key_desc",
+          "enum": [
+            "updated_at_desc",
+            "updated_at_asc",
+            "key_asc",
+            "key_desc"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "table"
+      ],
+      "type": "object"
+    }
+  },
+  "table_upsert": {
+    "description": "Write or update one row in the agent table store (schema-free JSON).\n\nUse table_* for queryable business rows (digests, counters, cursors). Use memory_* for lasting preferences/conventions. Use write for long-form documents. Pick a stable key (date or external id) for idempotent upserts. Do NOT store secrets, large binaries, or full report bodies (store a file path instead). Scopes: user | project | agent (same as memory).\n\nmode=replace overwrites data (default); mode=merge shallow-merges top-level fields.",
+    "parameters": {
+      "properties": {
+        "data": {
+          "additionalProperties": true,
+          "description": "JSON object payload (schema-free)",
+          "type": "object"
+        },
+        "key": {
+          "description": "Stable row key, e.g. 2026-07-26",
+          "type": "string"
+        },
+        "mode": {
+          "description": "replace (default) or merge",
+          "enum": [
+            "replace",
+            "merge"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "user | project | agent",
+          "enum": [
+            "user",
+            "project",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "table": {
+          "description": "Logical table name, e.g. email_digests ([a-z][a-z0-9_]*)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "table",
+        "key",
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "todowrite": {
+    "description": "Create and maintain an execution-progress task list for the current session (Plan panel checklist).\n\nWhen to use (normal / non-plan mode): the work has 3+ distinct steps and you are actively implementing — track pending / in_progress / completed as you go.\nSkip when: single straightforward task, purely conversational, or you are in PLAN MODE.\n\nNot for implementation plans: in plan mode use create_plan / update_plan (markdown plan + Execute button). Do not use todowrite as a substitute for create_plan.\n\nStates: pending, in_progress (exactly one at a time), completed, cancelled.\nPriority levels: high, medium, low.\n\nMark completed only after work is actually done, including verification.\nUpdate status in real time; don't batch completions.",
+    "parameters": {
+      "properties": {
+        "todos": {
+          "description": "The updated todo list",
+          "items": {
+            "properties": {
+              "content": {
+                "description": "Brief description of the task",
+                "type": "string"
+              },
+              "priority": {
+                "description": "Priority level: high, medium, low",
+                "type": "string"
+              },
+              "status": {
+                "description": "Current status: pending, in_progress, completed, cancelled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "content",
+              "status",
+              "priority"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "todos"
+      ],
+      "type": "object"
+    }
+  },
+  "update_plan": {
+    "description": "Revise the implementation plan in the Plan panel after user feedback or new findings.\n\nFirst version: create_plan. Revisions: this tool. Prefer sending the full updated `plan` markdown.\nNot for live execution progress — use todowrite while implementing in normal mode.\nDoes not start execution; the user clicks Execute.",
+    "parameters": {
+      "properties": {
+        "name": {
+          "description": "Updated short plan title",
+          "type": "string"
+        },
+        "overview": {
+          "description": "Updated one-sentence summary",
+          "type": "string"
+        },
+        "plan": {
+          "description": "Full updated markdown plan (preferred on every revision)",
+          "type": "string"
+        },
+        "todos": {
+          "description": "Bite-sized implementation todos derived from the plan",
+          "items": {
+            "properties": {
+              "content": {
+                "description": "Brief description of the task",
+                "type": "string"
+              },
+              "id": {
+                "description": "Stable todo id (e.g. todo-1)",
+                "type": "string"
+              },
+              "status": {
+                "description": "pending | in_progress | completed | cancelled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "content",
+              "status"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "web_fetch": {
+    "description": "Fetch the content of a web page or API endpoint and return readable text.\n\n- url: must be a valid HTTP/HTTPS URL (required).\n- max_chars: limits returned content length (default 8000, min 100).\n- timeout_ms: timeout in milliseconds (default 15000, max 60000).\n- render: auto (default) | always | never. auto uses a headless browser when the HTTP response looks like a JS SPA shell; always requires a browser; never is HTTP-only.\n- HTML pages are extracted via readability (with a simple HTML fallback); JSON is returned as-is.\n- Use after web_search to get full content from interesting results.\n- HTTP URLs on port 80 are automatically upgraded to HTTPS.\n- Private/local addresses are blocked (SSRF protection).\n- JavaScript rendering requires a local Chrome/Edge/Chromium or runtime.browser.cdp_url.",
+    "parameters": {
+      "properties": {
+        "max_chars": {
+          "description": "Maximum characters to return (default 8000)",
+          "type": "integer"
+        },
+        "render": {
+          "description": "auto | always | never (default auto)",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "type": "string"
+        },
+        "timeout_ms": {
+          "description": "Timeout in milliseconds (default 15000)",
+          "type": "integer"
+        },
+        "url": {
+          "description": "URL to fetch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    }
+  },
+  "web_search": {
+    "description": "Search the web and return ranked results with URLs and snippets.\n\n- query: search query string (required).\n- max_results: result count (default 5, max 10).\n- timeout_ms: timeout in milliseconds (default 15000, max 60000).\n- region / language: optional locale hints (honored by Brave, Tavily, SearXNG when set).\n- Use for accessing current events, latest docs, or best practices beyond your knowledge cutoff.\n- Results include title, URL, and snippet for each match.\n- Provider is configurable (DuckDuckGo default; also supports Bing, Brave, Tavily, SearXNG, Baidu, Volcengine, Sofya, Metaso, Bocha).",
+    "parameters": {
+      "properties": {
+        "language": {
+          "description": "Optional language code (e.g. en, zh)",
+          "type": "string"
+        },
+        "max_results": {
+          "description": "Maximum number of results (default 5, max 10)",
+          "type": "integer"
+        },
+        "q": {
+          "description": "Search query alias",
+          "type": "string"
+        },
+        "query": {
+          "description": "Search query",
+          "type": "string"
+        },
+        "region": {
+          "description": "Optional region/country code (e.g. us, cn)",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "description": "Timeout in milliseconds (default 15000, max 60000)",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  "write": {
+    "description": "Creates a file or directory, or replaces a whole file.\n\nPaths are relative to the project root (e.g. src/main.go).\n\n- Parent directories are created automatically. Do not use exec_shell mkdir, cat, echo, or heredoc.\n- Overwrites the file at path when one exists. An existing file must be read with read_file first.\n- Prefer edit for one replacement, edit_batch for several replacements in order (the same file may repeat), and apply_patch for diff hunks. Use write for a new file or a full rewrite.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). Overwriting an existing file includes a unified diff.",
+    "parameters": {
+      "properties": {
+        "content": {
+          "description": "The content to write to the file (required when type is 'file')",
+          "type": "string"
+        },
+        "path": {
+          "description": "Relative file path from project root (e.g., 'src/main.go')",
+          "type": "string"
+        },
+        "write_type": {
+          "default": "file",
+          "description": "'file' to write a file (default), 'directory' to create a directory. content is optional for 'directory'.",
+          "enum": [
+            "file",
+            "directory"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  }
+}

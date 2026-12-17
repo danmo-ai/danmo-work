@@ -6,7 +6,7 @@ use danmo_ui::prelude::*;
 use super::dto::Automation;
 use super::{
     bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell, section,
-    setting_row, setting_toggle, split_page, truncate, Module, ModuleCtx, Remote,
+    setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -15,6 +15,8 @@ pub struct AutomationsModule {
     selected: Option<String>,
     form: Option<Automation>,
     filter: usize,
+    agents: Remote<Vec<crate::api::AgentDto>>,
+    confirm_delete: bool,
 }
 
 impl AutomationsModule {
@@ -23,6 +25,7 @@ impl AutomationsModule {
             self.seed_demo();
         }
         ctx.load(&mut self.automations, |api| api.get_json("/automations"));
+        ctx.load(&mut self.agents, |api| api.agents());
         let all = self.automations.value().cloned().unwrap_or_default();
         let items: Vec<Automation> = all
             .iter()
@@ -34,9 +37,14 @@ impl AutomationsModule {
             .cloned()
             .collect();
         if self.form.is_none() {
-            if let Some(first) = items.first() {
-                self.selected = Some(first.id.clone());
-                self.form = Some(first.clone());
+            let preferred = self
+                .selected
+                .as_ref()
+                .and_then(|id| items.iter().find(|item| &item.id == id))
+                .or_else(|| items.first());
+            if let Some(item) = preferred.cloned() {
+                self.selected = Some(item.id.clone());
+                self.form = Some(item);
             }
         }
         let selected_id = self.selected.clone();
@@ -63,6 +71,7 @@ impl AutomationsModule {
                 }
                 if Button::new(crate::i18n::tr("返回会话"))
                     .icon(Icon::ChevronLeft)
+                    .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -111,14 +120,7 @@ impl AutomationsModule {
                                 }
                                 for item in &items {
                                     let active = selected_id.as_deref() == Some(item.id.as_str());
-                                    let subtitle = truncate(
-                                        if item.schedule.is_empty() {
-                                            item.trigger.as_str()
-                                        } else {
-                                            item.schedule.as_str()
-                                        },
-                                        28,
-                                    );
+                                    let subtitle = trigger_label(item.trigger.as_str());
                                     let state = if item.enabled {
                                         (crate::i18n::tr("进行中"), Tone::Success)
                                     } else {
@@ -130,7 +132,7 @@ impl AutomationsModule {
                                         active,
                                         item.name.as_str(),
                                         item.name.as_str(),
-                                        subtitle.as_str(),
+                                        subtitle,
                                         Some(state),
                                     )
                                     .clicked()
@@ -146,12 +148,13 @@ impl AutomationsModule {
         );
         self.filter = filter;
         if refresh {
+            self.form = None;
             self.automations.reset();
         }
         if new_request {
             self.selected = None;
             self.form = Some(Automation {
-                trigger: "schedule".to_owned(),
+                trigger: "manual".to_owned(),
                 enabled: true,
                 ..Default::default()
             });
@@ -197,6 +200,11 @@ impl AutomationsModule {
                 })
                 .bordered(false)
                 .show(ui);
+                ui.label(
+                    RichText::new(trigger_label(form.trigger.as_str()))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
                 if !form.id.is_empty() {
                     ui.label(
                         RichText::new(form.id.as_str())
@@ -255,6 +263,7 @@ impl AutomationsModule {
                                 ("schedule".to_owned(), crate::i18n::tr("定时")),
                                 ("event".to_owned(), crate::i18n::tr("事件")),
                                 ("webhook".to_owned(), "Webhook"),
+                                ("manual".to_owned(), crate::i18n::tr("手动")),
                             ];
                             Select::new("native-automation-trigger", &mut form.trigger, &triggers)
                                 .width(ui.available_width())
@@ -267,39 +276,75 @@ impl AutomationsModule {
                             "Agent ID",
                             crate::i18n::tr("由哪个专家执行。"),
                             |ui| {
-                                TextInput::new(&mut form.agent_id)
-                                    .accessible_name("Agent ID")
+                                let agents = self.agents.value().cloned().unwrap_or_default();
+                                let mut options: Vec<(String, String)> =
+                                    vec![(String::new(), crate::i18n::tr("选择 Agent").to_owned())];
+                                options.extend(
+                                    agents
+                                        .iter()
+                                        .map(|agent| (agent.id.clone(), agent.name.clone())),
+                                );
+                                if !form.agent_id.is_empty()
+                                    && !options.iter().any(|(id, _)| id == &form.agent_id)
+                                {
+                                    options.push((form.agent_id.clone(), form.agent_id.clone()));
+                                }
+                                let refs: Vec<(String, &str)> = options
+                                    .iter()
+                                    .map(|(id, name)| (id.clone(), name.as_str()))
+                                    .collect();
+                                Select::new("native-automation-agent", &mut form.agent_id, &refs)
+                                    .width(ui.available_width())
                                     .show(ui)
                             },
                         );
                         ui.add_space(12.0);
                         match form.trigger.as_str() {
-                            "schedule" => setting_row(
-                                ui,
-                                theme,
-                                "Cron",
-                                crate::i18n::tr("五段式表达式，例如 0 9 * * *。"),
-                                |ui| {
-                                    TextInput::new(&mut form.schedule)
-                                        .accessible_name("Cron")
-                                        .hint("0 9 * * *")
-                                        .show(ui)
-                                },
-                            ),
+                            "schedule" => {
+                                setting_row(
+                                    ui,
+                                    theme,
+                                    "Cron",
+                                    crate::i18n::tr("五段式表达式，例如 0 9 * * *。"),
+                                    |ui| {
+                                        TextInput::new(&mut form.schedule)
+                                            .accessible_name("Cron")
+                                            .placeholder("0 9 * * *")
+                                            .mono(true)
+                                            .show(ui)
+                                    },
+                                );
+                            }
                             "event" => {
                                 setting_row(ui, theme, crate::i18n::tr("事件类型"), "", |ui| {
                                     TextInput::new(&mut form.event_type)
                                         .accessible_name("事件类型")
                                         .show(ui)
-                                })
+                                });
                             }
-                            _ => {
-                                setting_row(ui, theme, crate::i18n::tr("Webhook 路径"), "", |ui| {
-                                    TextInput::new(&mut form.webhook_path)
-                                        .accessible_name("Webhook 路径")
-                                        .show(ui)
-                                })
+                            "webhook" => {
+                                setting_row(
+                                    ui,
+                                    theme,
+                                    crate::i18n::tr("Webhook 路径"),
+                                    "",
+                                    |ui| {
+                                        TextInput::new(&mut form.webhook_path)
+                                            .accessible_name("Webhook 路径")
+                                            .show(ui)
+                                    },
+                                );
                             }
+                            _ => {}
+                        }
+                        if form.trigger == "manual" {
+                            ui.label(
+                                RichText::new(crate::i18n::tr(
+                                    "手动触发：在列表里点「立即运行」执行。",
+                                ))
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                            );
                         }
                     },
                 );
@@ -318,28 +363,19 @@ impl AutomationsModule {
                         });
                     },
                 );
-                ui.add_space(12.0);
-                if can_delete {
-                    crate::modules::danger_zone(
-                        ui,
-                        theme,
-                        crate::i18n::tr("危险操作"),
-                        crate::i18n::tr("删除该自动化后无法恢复。"),
-                        |ui| {
-                            if Button::danger(crate::i18n::tr("删除"))
-                                .icon(Icon::Trash)
-                                .show(ui)
-                                .clicked()
-                            {
-                                delete = true;
-                            }
-                        },
-                    );
-                }
             });
         bottom_bar(ui, theme, "⌘S 保存", |ui| {
             if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
                 save = true;
+            }
+            if can_delete
+                && Button::danger(crate::i18n::tr("删除自动化"))
+                    .icon(Icon::Trash)
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+            {
+                delete = true;
             }
         });
         let id = form.id.clone();
@@ -351,23 +387,61 @@ impl AutomationsModule {
             let _ = ctx.post(format!("/automations/{id}/run"));
         }
         if delete && !id.is_empty() {
-            if ctx.network {
-                let _ = ctx.api.delete_automation(&id);
-                self.automations.reset();
-            } else if let Some(items) = self.automations.value().cloned() {
-                let kept: Vec<Automation> = items.into_iter().filter(|a| a.id != id).collect();
-                self.automations.set(kept);
+            self.confirm_delete = true;
+        }
+        if self.confirm_delete {
+            let mut open = true;
+            let message = format!(
+                "{} {}",
+                crate::i18n::tr("删除该自动化后无法恢复："),
+                form.name
+            );
+            if danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-automation-delete",
+                &mut open,
+                crate::i18n::tr("删除自动化"),
+                message.as_str(),
+                crate::i18n::tr("确认删除"),
+                true,
+            ) {
+                if ctx.network {
+                    let _ = ctx.api.delete_automation(&id);
+                    self.automations.reset();
+                } else if let Some(items) = self.automations.value().cloned() {
+                    let kept: Vec<Automation> = items.into_iter().filter(|a| a.id != id).collect();
+                    self.automations.set(kept);
+                }
+                self.form = None;
+                self.selected = None;
+                self.confirm_delete = false;
+                ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+            } else if !open {
+                self.confirm_delete = false;
             }
-            self.form = None;
-            self.selected = None;
         }
     }
 
     /// Save the automation being created/edited (⌘S or the footer's 保存).
     pub fn save_current(&mut self, ctx: &mut ModuleCtx) -> bool {
-        let Some(form) = self.form.clone() else {
+        let Some(mut form) = self.form.clone() else {
             return false;
         };
+        if form.name.trim().is_empty() {
+            ctx.toasts.warning(ctx.ctx, crate::i18n::tr("请填写名称"));
+            return false;
+        }
+        if form.trigger == "schedule" && form.schedule.trim().is_empty() {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("请填写 Cron 表达式"));
+            return false;
+        }
+        if form.trigger == "event" && form.event_type.trim().is_empty() {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("请填写事件类型"));
+            return false;
+        }
+        let creating = self.selected.is_none();
         let id = form.id.clone();
         self.form = Some(form.clone());
         let body = serde_json::json!({
@@ -382,10 +456,23 @@ impl AutomationsModule {
             "prompt": form.prompt,
         });
         if ctx.network {
-            let _ = ctx
+            match ctx
                 .api
-                .save_automation(if id.is_empty() { None } else { Some(&id) }, body);
-            self.automations.reset();
+                .save_automation(if creating { None } else { Some(&id) }, body)
+            {
+                Ok(saved_id) => {
+                    if !saved_id.is_empty() {
+                        form.id = saved_id.clone();
+                        self.selected = Some(saved_id);
+                        self.form = Some(form.clone());
+                    }
+                    self.automations.reset();
+                }
+                Err(error) => {
+                    ctx.toasts.danger(ctx.ctx, error.as_str());
+                    return false;
+                }
+            }
         } else if let Some(items) = self.automations.value().cloned() {
             let mut kept = items;
             if let Some(item) = kept.iter_mut().find(|a| a.id == id) {
@@ -421,5 +508,14 @@ impl AutomationsModule {
             prompt: "汇总昨日变更并给出发布清单".to_owned(),
             ..Default::default()
         }]);
+    }
+}
+
+fn trigger_label(trigger: &str) -> &'static str {
+    match trigger {
+        "schedule" => crate::i18n::tr("定时"),
+        "event" => crate::i18n::tr("事件"),
+        "webhook" => "Webhook",
+        _ => crate::i18n::tr("手动"),
     }
 }

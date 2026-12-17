@@ -52,6 +52,8 @@ pub struct AgentDto {
     #[serde(default)]
     pub source: String,
     #[serde(default)]
+    pub market_source: String,
+    #[serde(default)]
     pub category: String,
     #[serde(default)]
     pub steps: i64,
@@ -93,6 +95,8 @@ pub struct UsageSummary {
     #[serde(default)]
     pub cache_read_tokens: i64,
     #[serde(default)]
+    pub cache_creation_tokens: i64,
+    #[serde(default)]
     pub call_count: i64,
     #[serde(default)]
     pub max_prompt_tokens: i64,
@@ -120,6 +124,10 @@ pub struct UsagePoint {
     pub completion_tokens: i64,
     #[serde(default)]
     pub total_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_creation_tokens: i64,
     #[serde(default)]
     pub call_count: i64,
 }
@@ -158,11 +166,21 @@ pub struct UsageRow {
     #[serde(default)]
     pub cache_read_tokens: i64,
     #[serde(default)]
+    pub cache_creation_tokens: i64,
+    #[serde(default)]
     pub call_count: i64,
     #[serde(default)]
     pub max_prompt_tokens: i64,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// `GET /projects/:id/usage` breakdown (only the session rollups).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBreakdown {
+    #[serde(default)]
+    pub sessions: Vec<UsageRow>,
 }
 
 /// Per-session usage from `GET /sessions/:id/usage`.
@@ -279,6 +297,8 @@ pub struct LLMConfigDto {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
     pub base_url: String,
     #[serde(default)]
     pub default_protocol_dialect: String,
@@ -286,7 +306,7 @@ pub struct LLMConfigDto {
     pub models: Vec<LLMConfigModelDto>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LLMConfigModelDto {
     #[serde(default)]
@@ -323,6 +343,27 @@ pub struct ModelDto {
     pub name: String,
     #[serde(default)]
     pub available_efforts: Vec<String>,
+}
+
+/// One model's context limits from GET /model-configs.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ModelConfigEntryDto {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, alias = "contextWindow")]
+    pub context_window: i64,
+    #[serde(default, alias = "maxOutput")]
+    pub max_output: i64,
+}
+
+/// GET /model-configs response.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConfigsDto {
+    #[serde(default)]
+    pub models: Vec<ModelConfigEntryDto>,
+    #[serde(default)]
+    pub catalog_diverged: bool,
 }
 
 /// Git status for a project from `GET /projects/:id/git-changes`.
@@ -386,6 +427,28 @@ pub struct MarketListingDto {
     #[serde(default)]
     pub source_name: String,
     #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub compatibility: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub skill_deps: Vec<String>,
+    #[serde(default)]
+    pub connector_deps: Vec<String>,
+    #[serde(default)]
+    pub deps: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub uninstall_deps: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pub installed: bool,
 }
 
@@ -398,11 +461,17 @@ pub struct SearchConfigDto {
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
     pub timeout_ms: i64,
     #[serde(default)]
     pub max_results: i64,
     #[serde(default)]
     pub proxy: String,
+    #[serde(default)]
+    pub user_agent: String,
+    #[serde(default)]
+    pub html_fallback: Option<bool>,
 }
 
 /// Remotes from `GET /projects/:id/git-remotes`.
@@ -791,9 +860,24 @@ impl Api {
     }
 
     pub fn install_market(&self, source_id: &str, kind: &str, id: &str) -> Result<(), String> {
+        self.install_market_overwrite(source_id, kind, id, false)
+    }
+
+    pub fn install_market_overwrite(
+        &self,
+        source_id: &str,
+        kind: &str,
+        id: &str,
+        overwrite: bool,
+    ) -> Result<(), String> {
         self.post_action_value(
             "/market/install",
-            serde_json::json!({ "sourceId": source_id, "kind": kind, "id": id }),
+            serde_json::json!({
+                "sourceId": source_id,
+                "kind": kind,
+                "id": id,
+                "overwrite": overwrite,
+            }),
         )
     }
 
@@ -807,6 +891,21 @@ impl Api {
 
     pub fn app_config(&self) -> Result<serde_json::Value, String> {
         self.get("/config")
+    }
+
+    pub fn put_app_config(&self, body: serde_json::Value) -> Result<(), String> {
+        self.put_action("/config", body)
+    }
+
+    pub fn download_environment_tar(
+        &self,
+        arch: &str,
+        profile: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.post_json_typed(
+            "/environment/tar/download",
+            serde_json::json!({ "arch": arch, "profile": profile }),
+        )
     }
 
     // ------------------------------------------------------------- agents
@@ -973,23 +1072,10 @@ impl Api {
 
     // ------------------------------------------------------------- skills
 
-    pub fn save_skill(
-        &self,
-        id: Option<&str>,
-        name: &str,
-        description: &str,
-        body: &str,
-    ) -> Result<(), String> {
-        let mut payload = serde_json::json!({
-            "name": name,
-            "description": description,
-            "body": body,
-        });
-        if let Some(id) = id {
-            payload["id"] = serde_json::Value::String(id.to_owned());
-            self.put_action(&format!("/skills/{id}"), payload)
-        } else {
-            self.post_action_value("/skills", payload)
+    pub fn save_skill(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+        match id {
+            Some(id) => self.put_action(&format!("/skills/{id}"), body),
+            None => self.post_action_value("/skills", body),
         }
     }
 
@@ -997,12 +1083,90 @@ impl Api {
         self.delete_url(&format!("/skills/{id}"))
     }
 
+    pub fn import_skill(&self, path: &str) -> Result<String, String> {
+        #[derive(Default, serde::Deserialize)]
+        struct Imported {
+            #[serde(default)]
+            id: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Response {
+            #[serde(default)]
+            skill: Imported,
+        }
+        let response: Response =
+            self.post_json_typed("/skills/import", serde_json::json!({ "path": path }))?;
+        Ok(response.skill.id)
+    }
+
+    pub fn skill_export_md(&self, id: &str) -> Result<String, String> {
+        self.get_text(&format!("/skills/{id}/export"))
+    }
+
+    pub fn skill_files(&self, id: &str) -> Result<Vec<crate::modules::dto::SkillFile>, String> {
+        self.get_json(&format!("/skills/{id}/files"))
+    }
+
+    pub fn skill_file_text(&self, id: &str, path: &str) -> Result<String, String> {
+        let encoded = path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(encode_query)
+            .collect::<Vec<_>>()
+            .join("/");
+        self.get_text(&format!("/skills/{id}/files/{encoded}"))
+    }
+
+    pub fn save_skill_file(&self, id: &str, path: &str, content: &str) -> Result<(), String> {
+        let encoded = path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(encode_query)
+            .collect::<Vec<_>>()
+            .join("/");
+        self.put_action(
+            &format!("/skills/{id}/files/{encoded}"),
+            serde_json::json!({ "content": content }),
+        )
+    }
+
+    pub fn delete_skill_file(&self, id: &str, path: &str) -> Result<(), String> {
+        let encoded = path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(encode_query)
+            .collect::<Vec<_>>()
+            .join("/");
+        self.delete_url(&format!("/skills/{id}/files/{encoded}"))
+    }
+
     // ---------------------------------------------------------------- mcp
 
-    pub fn save_mcp_server(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+    pub fn complete_mcp_oauth(&self, id: &str, token: &str) -> Result<(), String> {
+        self.post_action_value(
+            &format!("/mcp/servers/{id}/oauth/complete"),
+            serde_json::json!({ "accessToken": token }),
+        )
+    }
+
+    pub fn uninstall_market_item(&self, kind: &str, id: &str) -> Result<(), String> {
+        self.post_action_value(
+            "/market/uninstall",
+            serde_json::json!({ "kind": kind, "id": id }),
+        )
+    }
+
+    pub fn save_mcp_server(
+        &self,
+        id: Option<&str>,
+        body: serde_json::Value,
+    ) -> Result<String, String> {
         match id {
-            Some(id) => self.put_action(&format!("/mcp/servers/{id}"), body),
-            None => self.post_action_value("/mcp/servers", body),
+            Some(id) => {
+                self.put_action(&format!("/mcp/servers/{id}"), body)?;
+                Ok(id.to_owned())
+            }
+            None => self.post_action_id("/mcp/servers", body),
         }
     }
 
@@ -1023,6 +1187,19 @@ impl Api {
         self.put_action(
             &format!("/projects/{project_id}/files/content"),
             serde_json::json!({ "path": path, "content": content }),
+        )
+    }
+
+    /// Write a binary document from a base64 data URL.
+    pub fn write_file_binary(
+        &self,
+        project_id: &str,
+        path: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        self.put_action(
+            &format!("/projects/{project_id}/files/content"),
+            serde_json::json!({ "path": path, "content": content, "binary": true }),
         )
     }
 
@@ -1108,46 +1285,60 @@ impl Api {
     pub fn update_llm_config(
         &self,
         config_id: &str,
-        provider: &str,
-        name: &str,
-        base_url: &str,
-        api_key: &str,
+        input: &LLMConfigInput<'_>,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({ "provider": provider, "name": name });
-        if !base_url.trim().is_empty() {
-            body["baseUrl"] = serde_json::Value::String(base_url.trim().to_owned());
-        }
-        if !api_key.trim().is_empty() {
-            body["apiKey"] = serde_json::Value::String(api_key.trim().to_owned());
-        }
-        self.put_action(&format!("/llm/configs/{config_id}"), body)
+        self.put_action(&format!("/llm/configs/{config_id}"), input.body())
     }
 
     pub fn delete_llm_config(&self, config_id: &str) -> Result<(), String> {
         self.delete_url(&format!("/llm/configs/{}", encode_query(config_id)))
     }
 
-    pub fn create_llm_config(
+    pub fn create_llm_config(&self, input: &LLMConfigInput<'_>) -> Result<LLMConfigDto, String> {
+        self.post_json_typed("/llm/configs", input.body())
+    }
+
+    /// Refresh the stored model list from the provider and return it.
+    pub fn refresh_llm_models(&self, config_id: &str) -> Result<Vec<LLMConfigModelDto>, String> {
+        let response: LLMConfigModelsDto = self.post_json_typed(
+            &format!("/llm/configs/{}/refresh-models", encode_query(config_id)),
+            serde_json::json!({}),
+        )?;
+        Ok(response.models)
+    }
+
+    /// Fetch models for an unsaved provider form without touching the store.
+    pub fn fetch_llm_models(
         &self,
         provider: &str,
         name: &str,
         base_url: &str,
         api_key: &str,
-    ) -> Result<LLMConfigDto, String> {
-        let mut body = serde_json::json!({ "provider": provider, "name": name });
-        if !base_url.trim().is_empty() {
-            body["baseUrl"] = serde_json::Value::String(base_url.trim().to_owned());
-        }
-        if !api_key.trim().is_empty() {
-            body["apiKey"] = serde_json::Value::String(api_key.trim().to_owned());
-        }
-        self.post_json_typed("/llm/configs", body)
+    ) -> Result<Vec<LLMConfigModelDto>, String> {
+        let response: LLMConfigModelsDto = self.post_json_typed(
+            "/llm/configs/fetch-models",
+            serde_json::json!({
+                "provider": provider,
+                "name": name,
+                "baseUrl": base_url,
+                "apiKey": api_key,
+                "models": [],
+            }),
+        )?;
+        Ok(response.models)
     }
 
-    pub fn save_automation(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+    pub fn save_automation(
+        &self,
+        id: Option<&str>,
+        body: serde_json::Value,
+    ) -> Result<String, String> {
         match id {
-            Some(id) => self.put_action(&format!("/automations/{id}"), body),
-            None => self.post_action_value("/automations", body),
+            Some(id) => {
+                self.put_action(&format!("/automations/{id}"), body)?;
+                Ok(id.to_owned())
+            }
+            None => self.post_action_id("/automations", body),
         }
     }
 
@@ -1157,6 +1348,16 @@ impl Api {
 
     fn post_action_value(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
         self.post_json(path, body)
+    }
+
+    /// POST that returns the created record id.
+    fn post_action_id(&self, path: &str, body: serde_json::Value) -> Result<String, String> {
+        let value: serde_json::Value = self.post_json_typed(path, body)?;
+        Ok(value
+            .get("id")
+            .and_then(|id| id.as_str())
+            .unwrap_or_default()
+            .to_owned())
     }
 
     pub fn llm_configs(&self) -> Result<Vec<LLMConfigDto>, String> {
@@ -1169,6 +1370,10 @@ impl Api {
 
     pub fn models(&self) -> Result<Vec<ModelDto>, String> {
         self.get("/llm/models")
+    }
+
+    pub fn model_configs(&self) -> Result<ModelConfigsDto, String> {
+        self.get("/model-configs")
     }
 
     /// Create a session with its first message. The backend starts the first
@@ -1538,9 +1743,57 @@ impl Api {
             Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
         }
     }
+
+    fn get_text(&self, path: &str) -> Result<String, String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.get(&url).call() {
+            Ok(response) => response
+                .into_string()
+                .map_err(|error| format!("读取响应失败：{error}")),
+            Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
 }
 
-fn encode_query(value: &str) -> String {
+#[derive(Debug, Default, Deserialize)]
+struct LLMConfigModelsDto {
+    #[serde(default)]
+    models: Vec<LLMConfigModelDto>,
+}
+
+/// Fields shared by provider create/update requests.
+pub struct LLMConfigInput<'a> {
+    pub provider: &'a str,
+    pub name: &'a str,
+    pub base_url: &'a str,
+    pub api_key: &'a str,
+    pub models: &'a [LLMConfigModelDto],
+    pub default_protocol_dialect: &'a str,
+}
+
+impl LLMConfigInput<'_> {
+    fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "provider": self.provider,
+            "name": self.name,
+            "models": self.models,
+        });
+        if !self.base_url.trim().is_empty() {
+            body["baseUrl"] = serde_json::Value::String(self.base_url.trim().to_owned());
+        }
+        if !self.api_key.trim().is_empty() {
+            body["apiKey"] = serde_json::Value::String(self.api_key.trim().to_owned());
+        }
+        if !self.default_protocol_dialect.trim().is_empty() {
+            body["defaultProtocolDialect"] =
+                serde_json::Value::String(self.default_protocol_dialect.trim().to_owned());
+        }
+        body
+    }
+}
+
+pub(crate) fn encode_query(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         let ch = *byte as char;

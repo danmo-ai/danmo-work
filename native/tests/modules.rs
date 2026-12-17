@@ -73,7 +73,13 @@ fn workers_module_lists_agents() {
     assert!(harness.query_all_by_label("专家团").next().is_some());
     assert!(harness.query_all_by_label("Team").next().is_some());
     assert!(harness.query_all_by_label("Reviewer").next().is_some());
-    assert!(harness.query_all_by_label("重置").next().is_some());
+    assert!(harness.query_all_by_label("Office").next().is_some());
+    assert!(harness.query_all_by_label("Document").next().is_none());
+    assert!(harness.query_all_by_label("ArtCraft").next().is_none());
+    // Builtin experts are read-only: no delete, no save, no reset.
+    assert!(harness.query_all_by_label("内置专家只读").next().is_some());
+    assert!(harness.query_all_by_label("删除专家").next().is_none());
+    assert!(harness.query_all_by_label("重置").next().is_none());
 }
 
 #[test]
@@ -122,11 +128,55 @@ fn skills_module_filters_and_expands() {
 }
 
 #[test]
+fn skills_tabs_cover_instructions_files_and_tools() {
+    let (mut harness, _app) = open(Module::Skills);
+    assert!(harness.query_all_by_label("内置技能只读").next().is_some());
+    assert!(harness.query_all_by_label("保存").next().is_none());
+    assert!(harness.query_all_by_label("删除技能").next().is_none());
+    assert!(harness.query_all_by_label("重置").next().is_none());
+    assert!(harness.query_all_by_label("导出").next().is_some());
+    harness.get_by_label("工具").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("read_file").next().is_some());
+    harness.get_by_label("指令").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "SKILL.md")
+        .next()
+        .is_some());
+    harness.get_by_label("文件").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("添加文件").next().is_some());
+}
+
+#[test]
+fn skills_market_rail_and_detail_match_the_catalog() {
+    let (mut harness, _app) = open(Module::Skills);
+    harness.get_by_label("市场").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("可安装").next().is_some());
+    assert!(harness.query_all_by_label("已安装").next().is_some());
+    harness.get_by_label("pdf-extract").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("兼容性要求")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("依赖技能")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("安装").next().is_some());
+}
+
+#[test]
 fn plugins_module_shows_components() {
     let (harness, _app) = open(Module::Plugins);
-    assert!(harness.query_all_by_label("artcraft").next().is_some());
+    assert!(harness.query_all_by_label("browser").next().is_some());
     assert!(harness.query_all_by_label("组件").next().is_some());
-    assert!(harness.query_all_by_label("wordcraft").next().is_some());
+    assert!(harness.query_all_by_label("artcraft").next().is_none());
+    assert!(harness.query_all_by_label("document").next().is_none());
+    assert!(harness.query_all_by_label("kb-office-ir").next().is_none());
 }
 
 #[test]
@@ -202,7 +252,9 @@ fn automation_create_and_delete() {
         .next()
         .is_some());
 
-    harness.get_by_label("删除").click_accesskit();
+    harness.get_by_label("删除自动化").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("确认删除").click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_role_and_label(egui::Role::Button, "nightly")
@@ -236,6 +288,14 @@ fn knowledge_create_base_and_doc() {
         .get_by_role_and_label(egui::Role::TextInput, "标题")
         .type_text("Demo Doc");
     harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Markdown")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Markdown")
+        .type_text("content");
+    harness.run_steps(1);
     harness.get_by_label("保存").click_accesskit();
     harness.run_steps(3);
     assert!(harness
@@ -250,19 +310,21 @@ fn skills_create_dialog() {
     harness.get_by_label("新建技能").click_accesskit();
     harness.run_steps(2);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "ID")
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "ID")
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
         .type_text("demo-skill");
     harness.run_steps(1);
-    harness.get_by_label("保存").click_accesskit();
+    harness.get_by_label("创建").click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_role_and_label(egui::Role::Button, "demo-skill")
         .next()
         .is_some());
+    assert!(harness.query_all_by_label("保存").next().is_some());
+    assert!(harness.query_all_by_label("删除技能").next().is_some());
 }
 
 #[test]
@@ -326,6 +388,10 @@ fn workers_create_agent() {
 #[test]
 fn workers_tools_binding_add_and_remove() {
     let (mut harness, _app) = open(Module::Workers);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Analyst")
+        .click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("工具").click_accesskit();
     harness.run_steps(2);
     harness
@@ -351,6 +417,10 @@ fn workers_tools_binding_add_and_remove() {
 #[test]
 fn workers_skill_binding_toggle() {
     let (mut harness, _app) = open(Module::Workers);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Analyst")
+        .click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("技能").click_accesskit();
     harness.run_steps(2);
     assert!(harness.query_all_by_label("Brainstorming").next().is_some());
@@ -366,15 +436,13 @@ fn workers_skill_binding_toggle() {
 }
 
 #[test]
-fn usage_drill_down_and_back() {
+fn usage_model_row_filters_breakdown() {
     let (mut harness, _app) = open(Module::Usage);
     harness.get_by_label("模型").click();
     harness.run_steps(3);
     harness.get_by_label("claude-sonnet-4.6").click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("返回用量列表").next().is_some());
-    harness.get_by_label("返回用量列表").click();
-    harness.run_steps(3);
+    // Clicking a model row filters every panel, as the Web original does.
     assert!(harness
         .query_all_by_label("claude-sonnet-4.6")
         .next()
@@ -388,6 +456,8 @@ fn knowledge_base_menu_delete() {
     harness.get_by_label("知识库设置").click_accesskit();
     harness.run_steps(2);
     harness.get_by_label("删除").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("确认删除").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("Web UI 测试").next().is_none());
 }
@@ -423,6 +493,10 @@ fn locale_translates_module_chrome() {
     harness.run_steps(2);
     assert!(harness.query_all_by_label("Experts").next().is_some());
     assert!(harness.query_all_by_label("Overview").next().is_some());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Analyst")
+        .click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("Save").next().is_some());
     danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
 }

@@ -40,7 +40,7 @@ events(browser_*) ─► BrowserTrace模型（danmo-work）─► 步骤条 + �
 ## 4. UI / 交互
 
 浏览器面板顶部增加来源切换（Segmented，共享组件）：`我的浏览 | Agent 浏览器`。
-- **我的浏览**：现有 wry WebViewPanel，实例保留不销毁。
+- **我的浏览**：现有 wry WebViewPanel，实例保留不销毁。工具栏「批注元素」在页面内高亮选择元素（选中后页面保持压暗），面板内批注卡片写修改意图；列表可悬停回看、删除，或「填入输入框」把批注整理成给 Composer 的修改请求（本机操作，不经过 Agent 工具）。
 - **Agent 浏览器**（live 模式）：
   - chrome 单行：状态点+文案（connecting/live/closed/error）、只读 Badge、页面标题/URL（truncate+tooltip）、重连按钮；与 Web Stage header 同语义，不画第二套 bar。
   - 视口：FrameView fit-window；无帧时 EmptyState（`等待 Agent 打开页面` / 错误文案）；closed 时显示最后一帧 + 「页面已关闭」Notice。

@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"danmo-work/core/domain"
+	"encoding/json"
 )
 
 // ChatContentPart is a multimodal content block (text or image) for vision models.
@@ -80,6 +81,9 @@ type LLMChatResponse struct {
 	ToolCalls          []ChatToolCall
 	Usage              *LLMUsage
 	Done               bool
+	// EffectiveParameters is the exact PreparedChat view returned by agentd.
+	// Nil for legacy in-process providers and native protocol requests.
+	EffectiveParameters json.RawMessage
 }
 
 type LLMUsage struct {
@@ -100,4 +104,21 @@ func (u *LLMUsage) Empty() bool {
 
 type LLMProvider interface {
 	Chat(ctx context.Context, req LLMChatRequest) (LLMChatResponse, error)
+}
+
+// LLMStreamProvider is optional. Existing non-streaming providers only need
+// to implement LLMProvider; callers can type-assert streaming when available.
+type LLMStreamProvider interface {
+	ChatStream(ctx context.Context, req LLMChatRequest) (<-chan LLMStreamEvent, error)
+}
+
+type LLMStreamEvent struct {
+	Type                string
+	Text                string
+	Reasoning           string
+	ToolCall            *ChatToolCall
+	Usage               *LLMUsage
+	EffectiveParameters json.RawMessage
+	Done                bool
+	Err                 error
 }

@@ -1,0 +1,61 @@
+[package]
+name = "danmo-work-server"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+
+[dependencies]
+agent-catalog = { path = "../../danmo-agent/crates/agent-catalog" }
+agent-core = { path = "../../danmo-agent/crates/agent-core" }
+agent-proto = { path = "../../danmo-agent/crates/agent-proto" }
+agent-provider = { path = "../../danmo-agent/crates/agent-provider" }
+agent-runtime = { path = "../../danmo-agent/crates/agent-runtime" }
+agent-settings = { path = "../../danmo-agent/crates/agent-settings" }
+agent-store = { path = "../../danmo-agent/crates/agent-store" }
+agent-tool-registry = { path = "../../danmo-agent/crates/agent-tool-registry" }
+agent-builtin-tools = { path = "../../danmo-agent/crates/agent-builtin-tools" }
+agent-mcp = { path = "../../danmo-agent/crates/agent-mcp" }
+aes-gcm = "0.10"
+async-stream = "0.3"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["multipart", "ws"] }
+base64 = "0.22"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+qrcodegen = "1"
+aes = "0.8"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+url = "2"
+sha2 = "0.10"
+zip = "2"
+danmo-agent = { path = "../../danmo-agent/crates/agent" }
+danmo-office = { path = "../../danmo-ui/crates/danmo-office" }
+llm-client = { path = "../../danmo-agent/crates/llm-client" }
+futures-core = "0.3"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+path-clean = "1"
+regex = "1"
+walkdir = "2"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }
+os_pipe = "1"
+portable-pty = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+tonic = "0.12"
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+agentd = { path = "../../danmo-agent/crates/agentd" }
+tempfile = "3"
+tower = "0.5"
+wiremock = "0.6"

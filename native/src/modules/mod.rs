@@ -433,9 +433,9 @@ pub fn truncate(text: &str, max: usize) -> String {
 /// Horizontal padding of a module page inside the centre pane.
 const PAGE_PAD: f32 = 20.0;
 /// Width of the list pane of a master-detail page.
-const LIST_WIDTH: f32 = 300.0;
+const LIST_WIDTH: f32 = 276.0;
 /// Gap between the list pane and the detail pane.
-const SPLIT_GAP: f32 = 20.0;
+const SPLIT_GAP: f32 = 16.0;
 
 /// Page shell for every module: padding, header (icon tile, title,
 /// description, actions), then the page content.
@@ -452,43 +452,46 @@ pub fn page_shell(
         .inner_margin(egui::Margin {
             left: PAGE_PAD as i8,
             right: PAGE_PAD as i8,
-            top: 14,
-            bottom: 14,
+            top: 12,
+            bottom: 12,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (tile, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
                 ui.painter().rect_filled(
                     tile,
-                    egui::CornerRadius::same(10),
+                    egui::CornerRadius::same(8),
                     theme.palette.accent_tint,
                 );
                 icon.paint(
                     ui.painter(),
-                    egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(18.0)),
+                    egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(16.0)),
                     theme.palette.accent,
                 );
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 ui.vertical(|ui| {
-                    ui.add(egui::Label::new(
-                        RichText::new(title)
-                            .font(theme.font_id(TextRole::Display))
-                            .color(theme.palette.label_primary),
-                    ));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(title)
+                                .font(theme.heading_font(17.0))
+                                .color(theme.palette.label_primary),
+                        )
+                        .truncate(),
+                    );
                     ui.add(
                         egui::Label::new(
                             RichText::new(description)
-                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                                .color(theme.palette.label_tertiary),
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
                         )
                         .truncate(),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
             });
-            ui.add_space(16.0);
+            ui.add_space(12.0);
             content(ui);
         });
 }
@@ -514,6 +517,7 @@ pub fn split_page(
                     .corner_radius(egui::CornerRadius::same(theme.radius.card))
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
+                        ui.set_width(LIST_WIDTH - 16.0);
                         ui.set_min_height(height - 16.0);
                         left(ui);
                     });
@@ -521,9 +525,7 @@ pub fn split_page(
         );
         ui.add_space(SPLIT_GAP);
         ui.vertical(|ui| {
-            // Long forms read best at a bounded width; the list keeps its
-            // own card, the detail stops stretching on very wide windows.
-            ui.set_max_width(ui.available_width().min(760.0));
+            ui.set_width(ui.available_width());
             right(ui);
         });
     });
@@ -540,11 +542,10 @@ pub fn list_header(
 ) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.label(
             RichText::new(title)
-                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                .strong()
+                .font(theme.medium_font(13.0))
                 .color(theme.palette.label_primary),
         );
         Badge::new(count.to_string()).bordered(false).show(ui);
@@ -571,11 +572,11 @@ pub fn group_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
         ui.add_space(8.0);
         ui.label(
             RichText::new(text)
-                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                .color(theme.palette.label_quaternary),
+                .font(theme.medium_font(11.0))
+                .color(theme.palette.label_tertiary),
         );
     });
-    ui.add_space(2.0);
+    ui.add_space(3.0);
 }
 
 /// Stable colour slot for an avatar, from the id.
@@ -595,8 +596,8 @@ pub fn list_empty(ui: &mut egui::Ui, theme: &Theme, text: &str) {
         ui.add_space(8.0);
         ui.label(
             RichText::new(text)
-                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                .color(theme.palette.label_tertiary),
+                .font(theme.font_id(TextRole::Caption))
+                .color(theme.palette.label_secondary),
         );
     });
 }
@@ -640,85 +641,64 @@ pub fn detail_header(
             ui.add(
                 egui::Label::new(
                     RichText::new(title)
-                        .font(theme.font_id(TextRole::Title))
+                        .font(theme.heading_font(18.0))
                         .color(theme.palette.label_primary),
                 )
                 .truncate(),
             );
-            ui.horizontal(|ui| meta(ui));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                meta(ui);
+            });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
     });
-    ui.add_space(12.0);
+    ui.add_space(14.0);
 }
 
 /// A titled card that groups related fields.
 pub fn section<R>(
     ui: &mut egui::Ui,
-    _theme: &Theme,
+    theme: &Theme,
     title: &str,
     description: &str,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let mut card = Card::new().padding(16.0);
-    if !title.is_empty() {
-        card = card.title(title);
-        if !description.is_empty() {
-            card = card.subtitle(description);
-        }
-    }
-    card.show(ui, content).inner
-}
-
-/// A danger zone at the end of a form: destructive actions live away from
-/// 保存, so an absent-minded click cannot delete by accident.
-pub fn danger_zone(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    title: &str,
-    description: &str,
-    actions: impl FnOnce(&mut egui::Ui),
-) {
     egui::Frame::new()
-        .fill(theme.palette.danger_surface)
-        .stroke(egui::Stroke::new(1.0, theme.palette.danger_border))
+        .fill(theme.palette.bg_base)
+        .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
-        .inner_margin(egui::Margin::symmetric(16, 12))
+        .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                Icon::Alert.paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(
-                        egui::Pos2::new(ui.cursor().min.x + 8.0, ui.cursor().min.y + 8.0),
-                        egui::Vec2::splat(15.0),
-                    ),
-                    theme.palette.danger,
-                );
-                ui.add_space(20.0);
-                ui.vertical(|ui| {
-                    ui.label(
+            if !title.is_empty() {
+                ui.add(
+                    egui::Label::new(
                         RichText::new(title)
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                            .strong()
-                            .color(theme.palette.danger),
+                            .font(theme.medium_font(14.0))
+                            .color(theme.palette.label_primary),
+                    )
+                    .wrap(),
+                );
+                if !description.is_empty() {
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description)
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
+                        )
+                        .wrap(),
                     );
-                    if !description.is_empty() {
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(description)
-                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                    .color(theme.palette.label_tertiary),
-                            )
-                            .wrap(),
-                        );
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-            });
-        });
+                }
+                ui.add_space(12.0);
+            }
+            content(ui)
+        })
+        .inner
 }
+
 /// A settings row: label and description on the left, the control on the
 /// right. The control gets the remaining width.
 pub fn setting_row<R>(
@@ -729,31 +709,31 @@ pub fn setting_row<R>(
     control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let available = ui.available_width();
-    let label_width = (available * 0.36).clamp(140.0, 240.0);
+    let label_width = (available * 0.34).clamp(150.0, 240.0);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(label_width);
             ui.add(
                 egui::Label::new(
                     RichText::new(label)
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                        .font(theme.medium_font(13.0))
                         .color(theme.palette.label_primary),
                 )
                 .wrap(),
             );
             if !description.is_empty() {
-                ui.add_space(2.0);
+                ui.add_space(3.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(description)
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_tertiary),
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
                     )
                     .wrap(),
                 );
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(20.0);
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             control(ui)
@@ -763,9 +743,26 @@ pub fn setting_row<R>(
     .inner
 }
 
-/// A read-only settings row: label on the left, value on the right.
-pub fn info_row(ui: &mut egui::Ui, _theme: &Theme, label: &str, value: &str) {
-    danmo_ui::inspector_kv(ui, label, value);
+/// A read-only settings row: label on the left, value starting beside it.
+pub fn info_row(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str) {
+    ui.horizontal_top(|ui| {
+        ui.add_sized(
+            egui::Vec2::new(88.0, 18.0),
+            egui::Label::new(
+                RichText::new(label)
+                    .font(theme.font_id(TextRole::Caption))
+                    .color(theme.palette.label_secondary),
+            ),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(value)
+                    .font(theme.font_id(TextRole::Body))
+                    .color(theme.palette.label_primary),
+            )
+            .wrap(),
+        );
+    });
 }
 
 /// A navigation row: icon and label, with a selected state.
@@ -818,18 +815,18 @@ pub fn setting_toggle(
             ui.add(
                 egui::Label::new(
                     RichText::new(label)
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                        .font(theme.medium_font(13.0))
                         .color(theme.palette.label_primary),
                 )
                 .wrap(),
             );
             if !description.is_empty() {
-                ui.add_space(2.0);
+                ui.add_space(3.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(description)
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_tertiary),
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
                     )
                     .wrap(),
                 );
@@ -889,6 +886,62 @@ pub fn ellipsized(
     ui.painter().layout_job(job)
 }
 
+/// Render content in an interaction-disabled scope without the default heavy
+/// disabled fade, so read-only builtin details stay legible.
+pub fn read_only_scope<R>(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.scope(|ui| {
+        if !enabled {
+            ui.style_mut().visuals.disabled_alpha = 0.92;
+            ui.disable();
+        }
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// Compact inline notice used on read-only builtin details.
+pub fn read_only_banner(ui: &mut egui::Ui, theme: &Theme, title: &str, body: &str) {
+    egui::Frame::new()
+        .fill(theme.palette.bg_base)
+        .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+        .corner_radius(egui::CornerRadius::same(theme.radius.card))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (slot, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+                Icon::Info.paint(
+                    ui.painter(),
+                    egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(15.0)),
+                    theme.palette.accent,
+                );
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme.medium_font(13.0))
+                            .color(theme.palette.label_primary),
+                    );
+                    if !body.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(body)
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(theme.palette.label_secondary),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            });
+        });
+}
+
 /// Bottom action bar: shortcut hint on the left, actions on the right.
 pub fn bottom_bar(
     ui: &mut egui::Ui,
@@ -906,10 +959,13 @@ pub fn bottom_bar(
     );
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        // The shortcut chip only: a trailing word would repeat the primary
-        // button's label for assistive tech.
-        let keys = hint.split_once(' ').map(|(keys, _)| keys).unwrap_or(hint);
-        danmo_ui::widgets::feedback::kbd(ui, keys);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if !hint.is_empty() {
+            // The shortcut chip only: a trailing word would repeat the primary
+            // button's label for assistive tech.
+            let keys = hint.split_once(' ').map(|(keys, _)| keys).unwrap_or(hint);
+            danmo_ui::widgets::feedback::kbd(ui, keys);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
     });
 }
@@ -920,26 +976,32 @@ pub fn stat_tile(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str, hin
         .fill(theme.palette.bg_base)
         .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
-        .inner_margin(egui::Margin::symmetric(14, 12))
+        .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
-            ui.set_min_width(150.0);
-            ui.label(
-                RichText::new(label)
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                    .color(theme.palette.label_tertiary),
+            ui.set_width(ui.available_width());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(label)
+                        .font(theme.font_id(TextRole::Caption))
+                        .color(theme.palette.label_secondary),
+                )
+                .truncate(),
             );
             ui.add_space(4.0);
             ui.add(egui::Label::new(
                 RichText::new(value)
-                    .font(theme.font_id(TextRole::Display))
+                    .font(theme.heading_font(22.0))
                     .color(theme.palette.label_primary),
             ));
             if !hint.is_empty() {
                 ui.add_space(2.0);
-                ui.label(
-                    RichText::new(hint)
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_quaternary),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(hint)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    )
+                    .truncate(),
                 );
             }
         });
@@ -953,113 +1015,465 @@ pub fn detail_empty(ui: &mut egui::Ui, theme: &Theme, icon: Icon, message: &str)
         icon.paint(
             ui.painter(),
             egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(26.0)),
-            theme.palette.label_quaternary,
+            theme.palette.label_tertiary,
         );
         ui.add_space(10.0);
         ui.label(
             RichText::new(message)
-                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                .color(theme.palette.label_tertiary),
+                .font(theme.medium_font(13.0))
+                .color(theme.palette.label_secondary),
         );
     });
 }
-/// Shared market pane: catalog listings for one kind with install actions.
-pub fn market_pane(
-    ui: &mut egui::Ui,
-    ctx: &ModuleCtx,
-    remote: &mut Remote<crate::api::MarketCatalogDto>,
+/// Demo catalog used by previews and offline mode.
+pub fn demo_market(kind: &str) -> crate::api::MarketCatalogDto {
+    let listing =
+        |id: &str, name: &str, description: &str, installed: bool, compatibility: &str| {
+            crate::api::MarketListingDto {
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+                name: name.to_owned(),
+                description: description.to_owned(),
+                version: "1.2.0".to_owned(),
+                source_id: "danmo-curated".to_owned(),
+                source_name: "Danmo 精选".to_owned(),
+                path: format!("{kind}/{id}"),
+                author: "Danmo".to_owned(),
+                license: "MIT".to_owned(),
+                keywords: vec!["office".to_owned(), "workflow".to_owned()],
+                compatibility: compatibility.to_owned(),
+                skill_deps: if kind == "skill" {
+                    vec!["brainstorming".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                connector_deps: if kind == "connector" {
+                    Vec::new()
+                } else {
+                    vec!["codegraph".to_owned()]
+                },
+                installed,
+                ..Default::default()
+            }
+        };
+    let items = match kind {
+        "skill" => vec![
+            listing(
+                "brainstorming",
+                "brainstorming",
+                "先问清目标，再给方案。",
+                true,
+                "",
+            ),
+            listing(
+                "pdf-extract",
+                "pdf-extract",
+                "从 PDF 中提取结构化文本与表格。",
+                false,
+                "需要 pdftotext",
+            ),
+        ],
+        "plugin" => Vec::new(),
+        _ => vec![
+            listing("blender", "blender", "Blender 3D via MCP.", true, ""),
+            listing(
+                "codegraph",
+                "codegraph",
+                "把代码索引提供给 Agent。",
+                false,
+                "需要 CodeGraph CLI",
+            ),
+        ],
+    };
+    crate::api::MarketCatalogDto {
+        items,
+        warnings: Vec::new(),
+    }
+}
+
+/// Market listings for one kind, sorted by name like the Web catalog rail.
+pub fn market_items(
+    catalog: Option<&crate::api::MarketCatalogDto>,
     kind: &str,
+) -> Vec<crate::api::MarketListingDto> {
+    let mut items: Vec<crate::api::MarketListingDto> = catalog
+        .map(|catalog| {
+            catalog
+                .items
+                .iter()
+                .filter(|item| item.kind == kind)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort_by_key(|item| item.name.to_lowercase());
+    items
+}
+
+/// Market catalog rail: available and installed entries of one kind.
+pub fn market_rail(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    items: &[crate::api::MarketListingDto],
+    selected: &mut Option<String>,
 ) {
-    ctx.load(remote, |api| api.market_catalog());
-    let theme = ctx.theme;
-    let catalog = remote.value().cloned().unwrap_or_default();
-    if let Some(error) = remote.error().cloned() {
-        error_block(ui, &error);
-        return;
+    if selected
+        .as_deref()
+        .is_none_or(|key| !items.iter().any(|item| listing_key(item) == key))
+    {
+        *selected = items
+            .iter()
+            .find(|item| item.installed)
+            .or_else(|| items.first())
+            .map(listing_key);
     }
-    let items: Vec<crate::api::MarketListingDto> = catalog
-        .items
-        .into_iter()
-        .filter(|item| item.kind == kind)
-        .collect();
+    list_header(ui, theme, crate::i18n::tr("市场"), items.len(), None);
     if items.is_empty() {
-        detail_empty(
-            ui,
-            theme,
-            Icon::Sparkles,
-            crate::i18n::tr("市场暂无该类型条目"),
-        );
+        list_empty(ui, theme, crate::i18n::tr("市场暂无该类型条目"));
         return;
     }
-    let mut install: Option<(String, String, String)> = None;
     ScrollArea::vertical()
-        .id_salt(("native-market", kind))
+        .id_salt("native-market-rail")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for item in &items {
-                egui::Frame::new()
-                    .fill(theme.palette.bg_base)
-                    .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
-                    .corner_radius(egui::CornerRadius::same(theme.radius.card))
-                    .inner_margin(egui::Margin::symmetric(14, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            avatar_tile(ui, theme, &item.name);
-                            ui.add_space(12.0);
-                            ui.vertical(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(item.name.as_str())
-                                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                                            .strong()
-                                            .color(theme.palette.label_primary),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add_space(2.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(item.description.as_str())
-                                            .font(
-                                                danmo_ui::theme(ui.ctx())
-                                                    .font_id(TextRole::Caption),
-                                            )
-                                            .color(theme.palette.label_tertiary),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if item.installed {
-                                        Badge::new(crate::i18n::tr("已安装"))
-                                            .tone(Tone::Success)
-                                            .bordered(false)
-                                            .show(ui);
-                                    } else if Button::primary(crate::i18n::tr("安装"))
-                                        .size(ControlSize::Small)
-                                        .show(ui)
-                                        .clicked()
-                                    {
-                                        install = Some((
-                                            item.source_id.clone(),
-                                            item.kind.clone(),
-                                            item.id.clone(),
-                                        ));
-                                    }
-                                },
-                            );
-                        });
-                    });
-                ui.add_space(8.0);
+            for (label, installed) in [
+                (crate::i18n::tr("可安装"), false),
+                (crate::i18n::tr("已安装"), true),
+            ] {
+                let group: Vec<&crate::api::MarketListingDto> = items
+                    .iter()
+                    .filter(|item| item.installed == installed)
+                    .collect();
+                if group.is_empty() {
+                    continue;
+                }
+                group_label(ui, theme, label);
+                for item in group {
+                    let key = listing_key(item);
+                    let active = selected.as_deref() == Some(key.as_str());
+                    let subtitle = if item.source_name.is_empty() {
+                        item.source_id.as_str()
+                    } else {
+                        item.source_name.as_str()
+                    };
+                    let trailing = if item.installed {
+                        Some((crate::i18n::tr("已安装"), Tone::Success))
+                    } else if !item.compatibility.is_empty() {
+                        Some((crate::i18n::tr("兼容性风险"), Tone::Warning))
+                    } else {
+                        None
+                    };
+                    if list_row(
+                        ui,
+                        theme,
+                        active,
+                        initial_of(item.name.as_str()).as_str(),
+                        item.name.as_str(),
+                        subtitle,
+                        trailing,
+                    )
+                    .clicked()
+                    {
+                        *selected = Some(key);
+                    }
+                }
             }
         });
-    if let Some((source, kind, id)) = install {
-        if ctx.network {
-            let _ = ctx.api.install_market(&source, &kind, &id);
-            remote.reset();
+}
+
+/// One action requested from the market detail pane.
+pub enum MarketAction {
+    Install {
+        source_id: String,
+        id: String,
+        overwrite: bool,
+    },
+    Uninstall {
+        id: String,
+    },
+}
+
+/// Market detail: identity, metadata, dependencies and install actions.
+pub fn market_detail(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    item: Option<&crate::api::MarketListingDto>,
+) -> Option<MarketAction> {
+    let Some(item) = item else {
+        detail_empty(ui, theme, Icon::Sparkles, crate::i18n::tr("选择市场条目"));
+        return None;
+    };
+    let mut action = None;
+    detail_header(
+        ui,
+        theme,
+        initial_of(item.name.as_str()).as_str(),
+        item.name.as_str(),
+        |ui| {
+            if item.installed {
+                Badge::new(crate::i18n::tr("已安装"))
+                    .tone(Tone::Success)
+                    .bordered(false)
+                    .show(ui);
+            }
+            if !item.compatibility.is_empty() {
+                Badge::new(crate::i18n::tr("兼容性风险"))
+                    .tone(Tone::Warning)
+                    .bordered(false)
+                    .show(ui);
+            }
+        },
+        |_| {},
+    );
+    ScrollArea::vertical()
+        .id_salt("native-market-detail")
+        .auto_shrink([false, false])
+        .max_height(ui.available_height() - 24.0)
+        .show(ui, |ui| {
+            section(ui, theme, crate::i18n::tr("描述"), "", |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if item.description.is_empty() {
+                            item.id.as_str()
+                        } else {
+                            item.description.as_str()
+                        })
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                        .color(theme.palette.label_secondary),
+                    )
+                    .wrap(),
+                );
+                if !item.compatibility.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            crate::i18n::tr("兼容性要求"),
+                            item.compatibility
+                        ))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.warning),
+                    );
+                }
+                if !item.keywords.is_empty() {
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for keyword in &item.keywords {
+                            Badge::new(keyword.as_str()).bordered(false).show(ui);
+                        }
+                    });
+                }
+            });
+            ui.add_space(12.0);
+            section(ui, theme, crate::i18n::tr("市场信息"), "", |ui| {
+                info_row(ui, theme, "ID", item.id.as_str());
+                if !item.version.is_empty() {
+                    ui.add_space(10.0);
+                    info_row(ui, theme, crate::i18n::tr("版本"), item.version.as_str());
+                }
+                let source = if item.source_name.is_empty() {
+                    item.source_id.as_str()
+                } else {
+                    item.source_name.as_str()
+                };
+                ui.add_space(10.0);
+                info_row(ui, theme, crate::i18n::tr("来源"), source);
+                if !item.author.is_empty() {
+                    ui.add_space(10.0);
+                    info_row(ui, theme, crate::i18n::tr("作者"), item.author.as_str());
+                }
+                if !item.license.is_empty() {
+                    ui.add_space(10.0);
+                    info_row(ui, theme, crate::i18n::tr("许可"), item.license.as_str());
+                }
+                if !item.category.is_empty() {
+                    ui.add_space(10.0);
+                    info_row(ui, theme, crate::i18n::tr("分类"), item.category.as_str());
+                }
+                if !item.updated_at.is_empty() {
+                    ui.add_space(10.0);
+                    info_row(
+                        ui,
+                        theme,
+                        crate::i18n::tr("更新时间"),
+                        item.updated_at.as_str(),
+                    );
+                }
+            });
+            if !item.skill_deps.is_empty()
+                || !item.connector_deps.is_empty()
+                || !item.deps.is_empty()
+                || !item.uninstall_deps.is_empty()
+            {
+                ui.add_space(12.0);
+                section(ui, theme, crate::i18n::tr("依赖"), "", |ui| {
+                    if !item.skill_deps.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("{}:", crate::i18n::tr("依赖技能")))
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                    .color(theme.palette.label_tertiary),
+                            );
+                            for dep in &item.skill_deps {
+                                Badge::new(dep.as_str()).bordered(false).show(ui);
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                    if !item.connector_deps.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("{}:", crate::i18n::tr("依赖连接器")))
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                    .color(theme.palette.label_tertiary),
+                            );
+                            for dep in &item.connector_deps {
+                                Badge::new(dep.as_str()).bordered(false).show(ui);
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                    for (label, map) in [
+                        (crate::i18n::tr("安装脚本"), &item.deps),
+                        (crate::i18n::tr("卸载脚本"), &item.uninstall_deps),
+                    ] {
+                        if map.is_empty() {
+                            continue;
+                        }
+                        ui.label(
+                            RichText::new(label)
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        );
+                        for (platform, path) in map {
+                            ui.label(
+                                RichText::new(format!("{platform}: {path}"))
+                                    .font(theme.font_id(TextRole::MonoSmall))
+                                    .color(theme.palette.label_secondary),
+                            );
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+        });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if item.installed {
+            if Button::danger(crate::i18n::tr("卸载"))
+                .icon(Icon::Trash)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                action = Some(MarketAction::Uninstall {
+                    id: item.id.clone(),
+                });
+            }
+            if Button::primary(crate::i18n::tr("重新安装"))
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                action = Some(MarketAction::Install {
+                    source_id: item.source_id.clone(),
+                    id: item.id.clone(),
+                    overwrite: true,
+                });
+            }
+        } else if Button::primary(crate::i18n::tr("安装")).show(ui).clicked() {
+            action = Some(MarketAction::Install {
+                source_id: item.source_id.clone(),
+                id: item.id.clone(),
+                overwrite: false,
+            });
         }
+    });
+    action
+}
+
+fn listing_key(item: &crate::api::MarketListingDto) -> String {
+    format!("{}:{}", item.source_id, item.id)
+}
+
+fn is_cjk_ideograph(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+    )
+}
+
+/// Single-glyph tile label for a project/session nav icon.
+/// ASCII letters are uppercased; Chinese takes the first Hanzi (not pinyin);
+/// leading whitespace, punctuation, symbols and emoji are skipped.
+pub fn project_icon_glyph(name: &str) -> String {
+    for ch in name.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() {
+            return ch.to_ascii_uppercase().to_string();
+        }
+        if is_cjk_ideograph(ch) {
+            return ch.to_string();
+        }
+        if ch.is_alphanumeric() {
+            return ch.to_uppercase().to_string();
+        }
+    }
+    "?".to_owned()
+}
+
+/// Stable palette slot for a tile glyph: the same first glyph always gets the
+/// same theme avatar color, across sessions and restarts.
+pub fn project_icon_color_index(glyph: &str, palette_len: usize) -> usize {
+    if palette_len == 0 {
+        return 0;
+    }
+    let code = glyph.chars().next().map(|ch| ch as u32).unwrap_or(0);
+    let mixed = code.wrapping_mul(2_654_435_761) >> 16;
+    (mixed as usize) % palette_len
+}
+
+fn initial_of(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+#[cfg(test)]
+mod project_icon_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn project_icon_glyphs_cover_latin_cjk_digits_and_fallbacks() {
+        assert_eq!(project_icon_glyph("danmo-work"), "D");
+        assert_eq!(project_icon_glyph("Danmo Novel"), "D");
+        assert_eq!(project_icon_glyph("  models.dev"), "M");
+        assert_eq!(project_icon_glyph("今日天气"), "今");
+        assert_eq!(project_icon_glyph("默认项目"), "默");
+        assert_eq!(project_icon_glyph("（微信）WeChat"), "微");
+        assert_eq!(project_icon_glyph("5090显卡"), "5");
+        assert_eq!(project_icon_glyph("🚀 Rocket"), "R");
+        assert_eq!(project_icon_glyph("---"), "?");
+    }
+
+    #[test]
+    fn project_icon_colors_are_stable_by_first_glyph() {
+        let first = project_icon_color_index("今", 9);
+        assert_eq!(first, project_icon_color_index("今", 9));
+        assert!(first < 9);
+        let colors: HashSet<usize> = ["D", "今", "默", "R", "M", "5"]
+            .into_iter()
+            .map(|glyph| project_icon_color_index(glyph, 9))
+            .collect();
+        assert!(
+            colors.len() >= 3,
+            "colors should spread across the palette: {colors:?}"
+        );
+        assert_eq!(project_icon_color_index("D", 0), 0);
     }
 }

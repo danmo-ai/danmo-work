@@ -15,10 +15,19 @@ type DefaultLLMProviderClient struct {
 	mgr      *service.LLMConfigManager
 	modelCfg *service.ModelConfigRegistry
 	configs  *service.ConfigManager
+	agent    *AgentdClient
 }
 
 func NewDefaultLLMProvider(mgr *service.LLMConfigManager, modelCfg *service.ModelConfigRegistry, configs *service.ConfigManager) port.LLMProvider {
 	return &DefaultLLMProviderClient{mgr: mgr, modelCfg: modelCfg, configs: configs}
+}
+
+func NewAgentdLLMProvider(mgr *service.LLMConfigManager, modelCfg *service.ModelConfigRegistry, configs *service.ConfigManager, address string) (port.LLMProvider, error) {
+	agent, err := NewAgentdClient(address)
+	if err != nil {
+		return nil, err
+	}
+	return &DefaultLLMProviderClient{mgr: mgr, modelCfg: modelCfg, configs: configs, agent: agent}, nil
 }
 
 func (c *DefaultLLMProviderClient) chatTimeout(ctx context.Context) time.Duration {
@@ -32,37 +41,42 @@ func (c *DefaultLLMProviderClient) chatTimeout(ctx context.Context) time.Duratio
 	return DefaultChatHTTPTimeout
 }
 
-func (c *DefaultLLMProviderClient) Chat(ctx context.Context, req port.LLMChatRequest) (port.LLMChatResponse, error) {
+type preparedChat struct {
+	request      port.LLMChatRequest
+	providerName string
+	modelName    string
+	effort       string
+	cfg          domain.LLMProviderConfig
+	protocol     domain.LLMProviderType
+	effortCfg    *EffortConfig
+	timeout      time.Duration
+}
+
+func (c *DefaultLLMProviderClient) prepareChat(ctx context.Context, req port.LLMChatRequest) (preparedChat, error) {
 	providerName, modelName, effort := ParseModelID(req.Model)
 	if providerName == "" {
-		return port.LLMChatResponse{}, fmt.Errorf("model not specified or invalid format (expected provider/model)")
+		return preparedChat{}, fmt.Errorf("model not specified or invalid format (expected provider/model)")
 	}
 
 	cfg, mn, err := c.mgr.ResolveProvider(ctx, providerName+"/"+modelName)
 	if err != nil {
-		return port.LLMChatResponse{}, err
+		return preparedChat{}, err
 	}
 	if mn == "" {
 		mn = modelName
 	}
 	req.Model = mn
-
 	modelID := providerName + "/" + modelName
 
-	// Non-vision models must not receive image_url / image parts (providers
-	// like DeepSeek reject them with a 400). Strip before provider dispatch.
 	if c.modelCfg == nil || !c.modelCfg.SupportsVision(modelID) {
 		req.Messages = stripImageParts(req.Messages)
 	}
-
-	// Load gen params from registry, merge with caller-provided params.
 	if c.modelCfg != nil {
 		registryParams := c.modelCfg.GenParams(modelID)
 		if registryParams != nil {
 			if req.GenParams == nil {
 				req.GenParams = registryParams
 			} else {
-				// Merge: registry values only fill in missing caller-provided values.
 				gp := req.GenParams
 				rp := registryParams
 				if gp.MaxTokens == 0 {
@@ -91,7 +105,6 @@ func (c *DefaultLLMProviderClient) Chat(ctx context.Context, req port.LLMChatReq
 	}
 
 	protocol := domain.NormalizeProtocol(cfg.Provider)
-	// Dialect is a Chat Completions concern — resolve from provider×model.
 	if protocol == domain.LLMProviderOpenAI || protocol == domain.LLMProviderLocal {
 		if req.GenParams.ProtocolDialect == "" {
 			req.GenParams.ProtocolDialect = domain.ResolveProtocolDialect(cfg, modelName)
@@ -103,7 +116,6 @@ func (c *DefaultLLMProviderClient) Chat(ctx context.Context, req port.LLMChatReq
 
 	var effortCfg *EffortConfig
 	if protocol == domain.LLMProviderAnthropic {
-		// Built-in Anthropic default: adaptive thinking + effort (no YAML).
 		mode := req.GenParams.ThinkingMode
 		if mode == "" {
 			mode = "adaptive"
@@ -112,27 +124,52 @@ func (c *DefaultLLMProviderClient) Chat(ctx context.Context, req port.LLMChatReq
 		if len(budgets) == 0 {
 			budgets = defaultAnthropicEffortBudgets()
 		}
-		effortCfg = &EffortConfig{
-			ThinkingMode:       mode,
-			EffortBudgetTokens: budgets,
-		}
+		effortCfg = &EffortConfig{ThinkingMode: mode, EffortBudgetTokens: budgets}
 	}
+	return preparedChat{
+		request: req, providerName: providerName, modelName: modelName, effort: effort,
+		cfg: cfg, protocol: protocol, effortCfg: effortCfg, timeout: c.chatTimeout(ctx),
+	}, nil
+}
 
-	timeout := c.chatTimeout(ctx)
-	switch protocol {
+func (c *DefaultLLMProviderClient) Chat(ctx context.Context, req port.LLMChatRequest) (port.LLMChatResponse, error) {
+	prepared, err := c.prepareChat(ctx, req)
+	if err != nil {
+		return port.LLMChatResponse{}, err
+	}
+	if c.agent != nil && prepared.protocol != domain.LLMProviderMock {
+		return c.agent.chat(ctx, prepared.request, agentChatOptions{
+			providerID: prepared.providerName, provider: prepared.cfg, modelName: prepared.modelName,
+			effort: prepared.effort, effortCfg: prepared.effortCfg, timeout: prepared.timeout,
+		})
+	}
+	switch prepared.protocol {
 	case domain.LLMProviderAnthropic:
-		return NewAnthropicMessagesClientWithTimeout(cfg.BaseURL, cfg.APIKey, timeout).Chat(ctx, req, effort, effortCfg)
+		return NewAnthropicMessagesClientWithTimeout(prepared.cfg.BaseURL, prepared.cfg.APIKey, prepared.timeout).Chat(ctx, prepared.request, prepared.effort, prepared.effortCfg)
 	case domain.LLMProviderMock:
-		return NewMock().Chat(ctx, req)
+		return NewMock().Chat(ctx, prepared.request)
 	case domain.LLMProviderOpenAI:
-		return NewOpenAIChatCompletionsClientWithTimeout(cfg.BaseURL, cfg.APIKey, timeout).Chat(ctx, req, effort)
+		return NewOpenAIChatCompletionsClientWithTimeout(prepared.cfg.BaseURL, prepared.cfg.APIKey, prepared.timeout).Chat(ctx, prepared.request, prepared.effort)
 	case domain.LLMProviderOpenAIResponses:
-		return NewOpenAIResponsesClientWithTimeout(cfg.BaseURL, cfg.APIKey, timeout).Chat(ctx, req, effort)
+		return NewOpenAIResponsesClientWithTimeout(prepared.cfg.BaseURL, prepared.cfg.APIKey, prepared.timeout).Chat(ctx, prepared.request, prepared.effort)
 	default:
-		return port.LLMChatResponse{}, fmt.Errorf("unsupported LLM protocol %q", cfg.Provider)
+		return port.LLMChatResponse{}, fmt.Errorf("unsupported LLM protocol %q", prepared.cfg.Provider)
 	}
 }
 
+func (c *DefaultLLMProviderClient) ChatStream(ctx context.Context, req port.LLMChatRequest) (<-chan port.LLMStreamEvent, error) {
+	prepared, err := c.prepareChat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if c.agent == nil || prepared.protocol == domain.LLMProviderMock {
+		return nil, fmt.Errorf("streaming is only available through agentd")
+	}
+	return c.agent.chatStream(ctx, prepared.request, agentChatOptions{
+		providerID: prepared.providerName, provider: prepared.cfg, modelName: prepared.modelName,
+		effort: prepared.effort, effortCfg: prepared.effortCfg, timeout: prepared.timeout,
+	})
+}
 func ParseModelID(modelID string) (providerName, modelName, effort string) {
 	parts := strings.SplitN(modelID, "/", 3)
 	if len(parts) >= 1 {

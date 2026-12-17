@@ -279,9 +279,22 @@ fn picker_row(
     active: bool,
     selected: bool,
 ) -> egui::Response {
+    // Keyboard-active row gets a subtle neutral wash (Web is-active); only an
+    // actually selected row gets the selected accent bar and 已选 badge.
+    if active && !selected && ui.is_enabled() {
+        let height = if description.is_empty() { 28.0 } else { 44.0 };
+        let rect =
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+        let theme = ui.danmo_theme();
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(theme.radius.button),
+            theme.palette.row_active,
+        );
+    }
     let mut row = ListRow::new(name)
         .badge(source, Tone::Neutral)
-        .selected(active || selected);
+        .selected(selected);
     if !description.is_empty() {
         row = row.subtitle(description);
     }

@@ -22,8 +22,9 @@ use danmo_ui::{Command, CommandRegistry};
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
     FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitCredentialsDto, GitDiffDto,
-    GitFileChangeDto, GitRemotesDto, LLMConfigDto, MemoryDto, ModelDto, PendingDto, ProjectDto,
-    SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto, UsageRow,
+    GitFileChangeDto, GitRemotesDto, LLMConfigDto, MemoryDto, ModelConfigsDto, ModelDto,
+    PendingDto, ProjectDto, SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto,
+    UsageRow, UsageSummary,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
@@ -45,6 +46,26 @@ const TAB_TRAJECTORY: usize = 6;
 const TAB_INSPECTOR: usize = 7;
 const TAB_BROWSER: usize = 8;
 
+/// Stable popup id for Settings › 外观 › 主题.
+const THEME_PICKER_ID: &str = "native-settings-theme-picker";
+/// Stable popup id for the session usage popover.
+const USAGE_POPUP_ID: &str = "native-session-usage-popover";
+
+/// Reference desktop zoom levels, as whole percentages.
+const ZOOM_OPTIONS: [(u32, &str); 11] = [
+    (50, "50%"),
+    (67, "67%"),
+    (75, "75%"),
+    (80, "80%"),
+    (90, "90%"),
+    (100, "100%"),
+    (110, "110%"),
+    (125, "125%"),
+    (150, "150%"),
+    (175, "175%"),
+    (200, "200%"),
+];
+
 enum FilePreview {
     Markdown {
         preview: Box<MarkdownView>,
@@ -55,7 +76,7 @@ enum FilePreview {
         view: Box<CodeView>,
         kind: DocumentKind,
     },
-    Text(String),
+    Text(Box<CodeView>),
     Image(Box<ImageView>),
     Pdf(Box<PdfView>),
     Word(Box<WordView>),
@@ -88,6 +109,172 @@ impl FilePreview {
             Self::Markdown { .. } | Self::Code { .. } | Self::Text(_)
         )
     }
+
+    /// Whether a raw-source editor is active in this preview.
+    fn is_editing(&self) -> bool {
+        match self {
+            Self::Markdown { source, .. } => source.is_editing(),
+            Self::Code { view, .. } => view.is_editing(),
+            Self::Text(view) => view.is_editing(),
+            _ => false,
+        }
+    }
+
+    /// Enter raw-source editing; markdown editing switches to source view.
+    fn begin_edit(&mut self) -> bool {
+        match self {
+            Self::Markdown {
+                source,
+                show_source,
+                ..
+            } => {
+                *show_source = true;
+                source.begin_edit();
+                true
+            }
+            Self::Code { view, .. } => {
+                view.begin_edit();
+                true
+            }
+            Self::Text(view) => {
+                view.begin_edit();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn cancel_edit(&mut self) {
+        match self {
+            Self::Markdown { source, .. } => source.cancel_edit(),
+            Self::Code { view, .. } => view.cancel_edit(),
+            Self::Text(view) => view.cancel_edit(),
+            _ => {}
+        }
+    }
+
+    /// Commit the active edit and return the new raw source text.
+    fn commit_edit(&mut self) -> Option<String> {
+        match self {
+            Self::Markdown { source, .. } => Some(source.commit_edit()),
+            Self::Code { view, .. } => Some(view.commit_edit()),
+            Self::Text(view) => Some(view.commit_edit()),
+            _ => None,
+        }
+    }
+
+    fn is_office(&self) -> bool {
+        matches!(self, Self::Word(_) | Self::Sheet(_) | Self::Slides(_))
+    }
+
+    fn office_read_only(&self) -> bool {
+        match self {
+            Self::Word(view) => view.is_read_only(),
+            Self::Sheet(view) => view.is_read_only(),
+            Self::Slides(view) => view.is_read_only(),
+            _ => false,
+        }
+    }
+
+    fn set_office_read_only(&mut self, read_only: bool) {
+        match self {
+            Self::Word(view) => view.set_read_only(read_only),
+            Self::Sheet(view) => view.set_read_only(read_only),
+            Self::Slides(view) => view.set_read_only(read_only),
+            _ => {}
+        }
+    }
+
+    fn office_dirty(&self) -> bool {
+        match self {
+            Self::Word(view) => view.is_dirty(),
+            Self::Sheet(view) => view.is_dirty(),
+            Self::Slides(view) => view.is_dirty(),
+            _ => false,
+        }
+    }
+
+    fn office_save_data_url(&self) -> Option<Result<String, String>> {
+        let bytes = match self {
+            Self::Word(view) => view.save_bytes().map_err(|error| error.to_string()),
+            Self::Sheet(view) => view.save_bytes().map_err(|error| error.to_string()),
+            Self::Slides(view) => view.save_bytes().map_err(|error| error.to_string()),
+            _ => return None,
+        };
+        Some(bytes.map(|bytes| office_data_url(&bytes)))
+    }
+
+    fn mark_office_clean(&mut self) {
+        match self {
+            Self::Word(view) => view.mark_clean(),
+            Self::Sheet(view) => view.mark_clean(),
+            Self::Slides(view) => view.mark_clean(),
+            _ => {}
+        }
+    }
+
+    fn can_copy_content(&self) -> bool {
+        matches!(
+            self,
+            Self::Markdown { .. }
+                | Self::Code { .. }
+                | Self::Text(_)
+                | Self::Pdf(_)
+                | Self::Word(_)
+                | Self::Sheet(_)
+                | Self::Slides(_)
+        )
+    }
+
+    /// The text the file panel's copy button writes to the clipboard.
+    fn copy_content(&self) -> Option<String> {
+        match self {
+            Self::Markdown {
+                preview,
+                source,
+                show_source,
+            } => {
+                if *show_source {
+                    source
+                        .selected_text()
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| Some(source.source()))
+                } else {
+                    preview
+                        .selected_text()
+                        .or_else(|| Some(preview.source().to_owned()))
+                }
+            }
+            Self::Code { view, .. } | Self::Text(view) => view
+                .selected_text()
+                .filter(|text| !text.is_empty())
+                .or_else(|| Some(view.source())),
+            Self::Pdf(view) => Some(view.page_text(view.current_page()).plain_text()),
+            Self::Word(view) => Some(view.document().plain_text()),
+            Self::Sheet(view) => {
+                let selected = view.selected_text();
+                if !selected.trim().is_empty() {
+                    Some(selected)
+                } else {
+                    view.workbook()
+                        .sheet(view.active_sheet())
+                        .map(|sheet| sheet.plain_text())
+                }
+            }
+            Self::Slides(view) => view
+                .presentation()
+                .slide(view.current_slide())
+                .map(|slide| slide.plain_text()),
+            _ => None,
+        }
+    }
+}
+
+fn office_data_url(bytes: &[u8]) -> String {
+    format!(
+        "data:application/octet-stream;base64,{}",
+        crate::attach::encode_base64(bytes)
+    )
 }
 
 enum DeleteTarget {
@@ -161,6 +348,11 @@ enum Loaded {
     FileReload {
         path: String,
     },
+    OfficeSaved {
+        path: String,
+        ok: bool,
+        message: String,
+    },
     TableRows {
         rows: Vec<TableRowDto>,
     },
@@ -210,6 +402,13 @@ enum Loaded {
     Settings {
         configs: Vec<LLMConfigDto>,
     },
+    ProviderModels {
+        models: Vec<crate::api::LLMConfigModelDto>,
+    },
+    ProviderRefreshDone {
+        error: Option<String>,
+    },
+    RuntimeDownloadDone,
     SettingsFailed {
         error: String,
     },
@@ -277,10 +476,22 @@ pub struct NativeApp {
     provider_edit: Option<String>,
     search_cfg: Remote<crate::api::SearchConfigDto>,
     search_form: crate::api::SearchConfigDto,
+    search_existing_key: String,
     app_cfg: Remote<serde_json::Value>,
+    model_configs: Remote<ModelConfigsDto>,
+    runtime_json: serde_json::Value,
+    runtime_loaded: bool,
+    runtime_status: Remote<serde_json::Value>,
+    runtime_downloading: Option<String>,
     channels_cfg: Remote<serde_json::Value>,
     market_sources: Remote<serde_json::Value>,
     provider_form: (String, String, String, String),
+    provider_models: Vec<crate::api::LLMConfigModelDto>,
+    provider_existing_key: String,
+    provider_default_dialect: String,
+    provider_models_busy: bool,
+    provider_model_input: String,
+    provider_refreshing: Option<String>,
     model_busy: HashSet<String>,
     traj_filter: String,
     traj_turn: Option<String>,
@@ -371,7 +582,6 @@ pub struct NativeApp {
     file_preview: Option<FilePreview>,
     files_tree_width: f32,
     file_raw: String,
-    file_edit: Option<(String, String)>,
     changes: Option<GitChangesDto>,
     git_branches: Remote<GitBranchesDto>,
     git_remotes: Remote<GitRemotesDto>,
@@ -407,6 +617,20 @@ pub struct NativeApp {
     composer_height: f32,
     theme_id: &'static str,
     theme_dark: bool,
+    /// `system` / `light` / `dark`, persisted in `native-ui.json`.
+    theme_scheme: crate::prefs::ColorScheme,
+    /// The theme picker popover is open (mirrors the egui popup memory).
+    theme_picker_open: bool,
+    theme_query: String,
+    /// Row under the pointer and when hovering started, for the 180 ms
+    /// live-preview warmup.
+    theme_hover: Option<(&'static str, f64)>,
+    /// Theme painted while hovering the picker, without committing it.
+    theme_preview: Option<&'static str>,
+    /// Shared style last installed into `ctx`; avoids re-applying every frame.
+    theme_applied: Option<(&'static str, bool)>,
+    zoom_percent: u32,
+    reduce_motion: crate::prefs::ReduceMotion,
     inspector_open: bool,
     right_tab: usize,
     right_tabs: Vec<usize>,
@@ -507,7 +731,13 @@ impl NativeApp {
             provider_edit: None,
             search_cfg: Remote::new(),
             search_form: crate::api::SearchConfigDto::default(),
+            search_existing_key: String::new(),
             app_cfg: Remote::new(),
+            model_configs: Remote::new(),
+            runtime_json: serde_json::Value::Null,
+            runtime_loaded: false,
+            runtime_status: Remote::new(),
+            runtime_downloading: None,
             channels_cfg: Remote::new(),
             market_sources: Remote::new(),
             provider_form: (
@@ -516,6 +746,12 @@ impl NativeApp {
                 String::new(),
                 String::new(),
             ),
+            provider_models: Vec::new(),
+            provider_existing_key: String::new(),
+            provider_default_dialect: String::new(),
+            provider_models_busy: false,
+            provider_model_input: String::new(),
+            provider_refreshing: None,
             model_busy: HashSet::new(),
             traj_filter: String::new(),
             traj_turn: None,
@@ -606,7 +842,6 @@ impl NativeApp {
             file_preview: None,
             files_tree_width: 150.0,
             file_raw: String::new(),
-            file_edit: None,
             changes: None,
             git_branches: Remote::new(),
             git_remotes: Remote::new(),
@@ -642,6 +877,14 @@ impl NativeApp {
             composer_height: 220.0,
             theme_id: DEFAULT_THEME,
             theme_dark: true,
+            theme_scheme: crate::prefs::ColorScheme::System,
+            theme_picker_open: false,
+            theme_query: String::new(),
+            theme_hover: None,
+            theme_preview: None,
+            theme_applied: None,
+            zoom_percent: 100,
+            reduce_motion: crate::prefs::ReduceMotion::System,
             inspector_open: true,
             right_tab: TAB_PLAN,
             right_tabs: vec![TAB_PLAN],
@@ -712,7 +955,7 @@ impl NativeApp {
                 title: "浏览器回归".to_owned(),
                 project_id: Some("proj-demo".to_owned()),
                 model_id: Some("deepseek/deepseek-flash/high".to_owned()),
-                status: "idle".to_owned(),
+                status: "active".to_owned(),
                 content: "UI 回归记录".to_owned(),
                 updated_at: Some("2026-12-05T10:00:00Z".to_owned()),
                 ..Default::default()
@@ -721,7 +964,7 @@ impl NativeApp {
                 id: "demo-3".to_owned(),
                 title: "Provider 目录".to_owned(),
                 model_id: Some("gemini-3-pro".to_owned()),
-                status: "idle".to_owned(),
+                status: "active".to_owned(),
                 content: "缓存与离线占位".to_owned(),
                 updated_at: Some("2026-12-06T09:10:00Z".to_owned()),
                 ..Default::default()
@@ -894,6 +1137,26 @@ impl NativeApp {
 
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
+    }
+
+    pub fn theme_id(&self) -> &'static str {
+        self.theme_id
+    }
+
+    pub fn theme_scheme(&self) -> crate::prefs::ColorScheme {
+        self.theme_scheme
+    }
+
+    pub fn theme_dark(&self) -> bool {
+        self.theme_dark
+    }
+
+    pub fn zoom_percent(&self) -> u32 {
+        self.zoom_percent
+    }
+
+    pub fn reduce_motion(&self) -> crate::prefs::ReduceMotion {
+        self.reduce_motion
     }
 
     pub fn session_count(&self) -> usize {
@@ -1229,16 +1492,126 @@ impl NativeApp {
         }
     }
 
+    fn mode(&self) -> ThemeMode {
+        if self.theme_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+
+    /// `system` follows the OS appearance; light/dark pin it.
+    fn scheme_is_dark(scheme: crate::prefs::ColorScheme, ctx: &Context) -> bool {
+        match scheme {
+            crate::prefs::ColorScheme::Light => false,
+            crate::prefs::ColorScheme::Dark => true,
+            crate::prefs::ColorScheme::System => ctx
+                .system_theme()
+                .is_none_or(|appearance| appearance == egui::Theme::Dark),
+        }
+    }
+
+    fn effective_theme_id(&self) -> &'static str {
+        self.theme_preview.unwrap_or(self.theme_id)
+    }
+
+    pub(crate) fn effective_theme(&self) -> Theme {
+        Theme::named(self.effective_theme_id(), self.mode())
+    }
+
     fn set_theme(&mut self, id: &'static str, dark: bool) {
         let id = theme_info(id).map(|info| info.id).unwrap_or(DEFAULT_THEME);
         self.theme_id = id;
         self.theme_dark = dark;
-        let mode = if dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
+        self.theme_preview = None;
+        self.theme_hover = None;
+        let ctx = self.ctx.clone();
+        self.sync_applied_theme(&ctx);
+    }
+
+    fn set_scheme(&mut self, scheme: crate::prefs::ColorScheme) {
+        self.theme_scheme = scheme;
+        let ctx = self.ctx.clone();
+        let dark = Self::scheme_is_dark(scheme, &ctx);
+        self.set_theme(self.theme_id, dark);
+    }
+
+    fn apply_zoom(&self, ctx: &Context) {
+        ctx.set_zoom_factor(self.zoom_percent as f32 / 100.0);
+    }
+
+    fn set_zoom(&mut self, percent: u32) {
+        self.zoom_percent = percent.clamp(50, 200);
+        let ctx = self.ctx.clone();
+        self.apply_zoom(&ctx);
+    }
+
+    fn reduce_motion_enabled(&self) -> bool {
+        match self.reduce_motion {
+            crate::prefs::ReduceMotion::System => crate::prefs::system_reduce_motion(),
+            crate::prefs::ReduceMotion::On => true,
+            crate::prefs::ReduceMotion::Off => false,
+        }
+    }
+
+    fn apply_reduce_motion(&self, ctx: &Context) {
+        danmo_ui::widgets::set_reduce_motion(ctx, self.reduce_motion_enabled());
+    }
+
+    fn set_reduce_motion(&mut self, mode: crate::prefs::ReduceMotion) {
+        self.reduce_motion = mode;
+        let ctx = self.ctx.clone();
+        self.apply_reduce_motion(&ctx);
+    }
+
+    /// Install the effective theme into egui once per appearance change. The
+    /// picker's hover preview goes through the same path.
+    fn sync_applied_theme(&mut self, ctx: &Context) {
+        let id = self.effective_theme_id();
+        let dark = self.theme_dark;
+        if self.theme_applied == Some((id, dark)) {
+            return;
+        }
+        apply_theme(
+            ctx,
+            &Theme::named(
+                id,
+                if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+            ),
+        );
+        self.theme_applied = Some((id, dark));
+    }
+
+    /// Hover preview follows the reference: warm up briefly, then paint the
+    /// hovered theme live until the pointer leaves the picker.
+    fn tick_theme_preview(&mut self, ctx: &Context) {
+        let appearance_visible =
+            self.module == crate::modules::Module::Settings && self.settings_tab == 10;
+        if !self.theme_picker_open || !appearance_visible {
+            if self.theme_picker_open {
+                // Leaving the page must not leave the popup or a hover
+                // preview alive behind another module.
+                egui::Popup::close_id(ctx, egui::Id::unique(THEME_PICKER_ID));
+                self.theme_picker_open = false;
+            }
+            self.theme_hover = None;
+            self.theme_preview = None;
+            return;
+        }
+        let Some((id, started)) = self.theme_hover else {
+            self.theme_preview = None;
+            return;
         };
-        apply_theme(&self.ctx, &Theme::named(id, mode));
+        let elapsed = ctx.input(|input| input.time) - started;
+        if elapsed >= 0.18 {
+            self.theme_preview = Some(id);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(0.18 - elapsed));
+        }
     }
 
     /// Check the release manifest (Tauri-compatible latest.json) in the background.
@@ -1358,6 +1731,7 @@ impl NativeApp {
         self.diff_view = None;
         self.diff_target = None;
         self.changes_filter.clear();
+        egui::Popup::close_id(&self.ctx, egui::Id::unique(USAGE_POPUP_ID));
         self.session_usage.reset();
         self.file_changes.reset();
         self.turn_busy = false;
@@ -1457,6 +1831,7 @@ impl NativeApp {
         };
         self.file_selected = Some(path.clone());
         self.file_preview = None;
+        self.file_raw.clear();
         if !self.network {
             if let Some(content) = demo_file_content(&path) {
                 self.file_preview = Some(file_preview(&self.ctx, &content));
@@ -2091,6 +2466,12 @@ impl NativeApp {
 
     fn new_session(&mut self, project_id: Option<String>) {
         self.ensure_compose_defaults();
+        let project_id = project_id
+            .or_else(|| {
+                self.current()
+                    .and_then(|session| session.project_id.clone())
+            })
+            .or_else(|| self.projects.first().map(|project| project.id.clone()));
         self.compose_open = true;
         self.compose_project = project_id.clone();
         self.compose_busy = false;
@@ -2303,6 +2684,21 @@ impl NativeApp {
                     self.settings_loading = false;
                     self.settings_error = Some(error);
                 }
+                Loaded::ProviderModels { models } => {
+                    self.provider_models_busy = false;
+                    self.provider_models = merge_provider_models(models, &self.provider_models);
+                }
+                Loaded::ProviderRefreshDone { error } => {
+                    self.provider_models_busy = false;
+                    self.provider_refreshing = None;
+                    if let Some(error) = error {
+                        self.toasts.danger(&self.ctx, error);
+                    }
+                }
+                Loaded::RuntimeDownloadDone => {
+                    self.runtime_downloading = None;
+                    self.runtime_status.reset();
+                }
                 Loaded::UpdateChecked(Ok(Some(update))) => {
                     let version = update.version.clone();
                     self.update = crate::updater::State::Available(update);
@@ -2504,6 +2900,9 @@ impl NativeApp {
                         && self.file_selected.as_deref() == Some(path.as_str())
                     {
                         self.file_preview = Some(file_preview(&self.ctx, &content));
+                        // Keep the raw source for text editing; without this the
+                        // network-loaded editor opens blank (demo path already set it).
+                        self.file_raw = content.content.clone();
                         self.files_loading = false;
                     }
                 }
@@ -2522,6 +2921,18 @@ impl NativeApp {
                 }
                 Loaded::FileReload { path } => {
                     self.load_file(path);
+                }
+                Loaded::OfficeSaved { path, ok, message } => {
+                    if ok && self.file_selected.as_deref() == Some(path.as_str()) {
+                        if let Some(preview) = &mut self.file_preview {
+                            preview.mark_office_clean();
+                        }
+                    }
+                    if ok {
+                        self.toasts.success(&self.ctx, message);
+                    } else {
+                        self.toasts.danger(&self.ctx, message);
+                    }
                 }
                 Loaded::FilesFailed { error } => {
                     self.files_loading = false;
@@ -2636,9 +3047,22 @@ impl NativeApp {
                 self.ctx
                     .open_url(egui::OpenUrl::new_tab("http://127.0.0.1:5801/app/"));
             }
-            "theme.toggle" => self.set_theme(self.theme_id, !self.theme_dark),
-            "theme.default-dark" => self.set_theme(DEFAULT_THEME, true),
-            "theme.default-light" => self.set_theme(DEFAULT_THEME, false),
+            "theme.toggle" => {
+                let scheme = if self.theme_dark {
+                    crate::prefs::ColorScheme::Light
+                } else {
+                    crate::prefs::ColorScheme::Dark
+                };
+                self.set_scheme(scheme);
+            }
+            "theme.default-dark" => {
+                self.theme_scheme = crate::prefs::ColorScheme::Dark;
+                self.set_theme(DEFAULT_THEME, true);
+            }
+            "theme.default-light" => {
+                self.theme_scheme = crate::prefs::ColorScheme::Light;
+                self.set_theme(DEFAULT_THEME, false);
+            }
             "theme.fog-teal" => self.set_theme("fog-teal", true),
             "theme.night-blue" => self.set_theme("night-blue", true),
             "theme.mist-violet" => self.set_theme("mist-violet", true),
@@ -3274,6 +3698,7 @@ impl NativeApp {
 
         let mut activate: Option<String> = None;
         let mut close_tab: Option<String> = None;
+        let mut close_compose = false;
         let mut new_tab = false;
         let mut toggle_rail = false;
         let mut toggle_panel = false;
@@ -3320,7 +3745,7 @@ impl NativeApp {
                             let active =
                                 self.selected.as_deref() == Some(id.as_str()) && !compose_open;
                             let (tone, _) = session
-                                .map(|session| session_state(session, &self.activity))
+                                .map(|session| self.session_state_for(session))
                                 .unwrap_or((Tone::Neutral, ""));
                             let dot = match tone {
                                 Tone::Warning => palette.warning,
@@ -3329,15 +3754,34 @@ impl NativeApp {
                                 _ if active => palette.label_secondary,
                                 _ => palette.label_quaternary,
                             };
+                            let mark = match session {
+                                Some(session) => {
+                                    let (initial, color_index) =
+                                        self.session_project_icon(session, palette.avatars.len());
+                                    let status = match tone {
+                                        Tone::Warning => Some(palette.warning),
+                                        Tone::Accent => Some(palette.accent),
+                                        Tone::Danger => Some(palette.danger),
+                                        _ => None,
+                                    };
+                                    TabMark::ProjectAvatar {
+                                        initial,
+                                        color_index,
+                                        status,
+                                    }
+                                }
+                                None => TabMark::Dot(dot),
+                            };
                             let chip = tab_chip(
                                 ui,
                                 theme,
                                 active,
                                 title.as_str(),
-                                TabMark::Dot(dot),
+                                mark,
                                 None,
                                 t!("关闭标签"),
                                 true,
+                                TabStyle::Session,
                             );
                             if chip.clicked {
                                 activate = Some(id.clone());
@@ -3347,20 +3791,24 @@ impl NativeApp {
                             }
                         }
                         if compose_open {
-                            let _ = tab_chip(
+                            let chip = tab_chip(
                                 ui,
                                 theme,
                                 true,
                                 t!("新会话"),
-                                TabMark::Dot(palette.accent),
+                                TabMark::Icon(Icon::Edit),
                                 None,
-                                "",
-                                false,
+                                t!("关闭标签"),
+                                true,
+                                TabStyle::Session,
                             );
+                            if chip.closed {
+                                close_compose = true;
+                            }
                         }
                     });
                 });
-            if IconButton::new(Icon::Plus, t!("新建标签"))
+            if IconButton::new(Icon::Plus, t!("新会话"))
                 .size(ControlSize::Medium)
                 .show(ui)
                 .clicked()
@@ -3446,6 +3894,9 @@ impl NativeApp {
         }
         if toggle_panel {
             self.inspector_open = !self.inspector_open;
+        }
+        if close_compose {
+            self.cancel_compose();
         }
         if new_tab {
             self.new_session(None);
@@ -3551,18 +4002,17 @@ impl NativeApp {
             self.theme_id = theme_info(&prefs.theme_id)
                 .map(|info| info.id)
                 .unwrap_or(DEFAULT_THEME);
-            self.theme_dark = prefs.theme_dark;
-            apply_theme(
-                &ctx,
-                &Theme::named(
-                    self.theme_id,
-                    if self.theme_dark {
-                        ThemeMode::Dark
-                    } else {
-                        ThemeMode::Light
-                    },
-                ),
-            );
+            self.theme_scheme =
+                crate::prefs::ColorScheme::parse(prefs.theme_scheme.as_deref().unwrap_or("system"));
+            self.theme_dark = Self::scheme_is_dark(self.theme_scheme, &ctx);
+            self.theme_preview = None;
+            self.theme_hover = None;
+            self.theme_applied = None;
+            self.sync_applied_theme(&ctx);
+            self.zoom_percent = prefs.zoom_percent.clamp(50, 200);
+            self.reduce_motion = prefs.reduce_motion;
+            self.apply_zoom(&ctx);
+            self.apply_reduce_motion(&ctx);
             self.session_view = prefs.session_view;
             self.traj_fold_tools = prefs.fold_tools;
             self.prefs_saved = prefs;
@@ -3640,14 +4090,15 @@ impl NativeApp {
             self.inspector_open = false;
         }
 
-        let theme = Theme::named(
-            self.theme_id,
-            if self.theme_dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-        );
+        if self.theme_scheme == crate::prefs::ColorScheme::System {
+            let dark = Self::scheme_is_dark(self.theme_scheme, &ctx);
+            if dark != self.theme_dark {
+                self.theme_dark = dark;
+            }
+        }
+        self.tick_theme_preview(&ctx);
+        self.sync_applied_theme(&ctx);
+        let theme = self.effective_theme();
         let palette = theme.palette;
         root.painter()
             .rect_filled(root.max_rect(), egui::CornerRadius::ZERO, palette.bg_page);
@@ -3700,20 +4151,7 @@ impl NativeApp {
                 if !expanded {
                     return;
                 }
-                let mut new_session_click = false;
                 let mut new_project_click = false;
-                if Button::new(t!("新会话"))
-                    .icon(Icon::Plus)
-                    .full_width()
-                    .show(ui)
-                    .clicked()
-                {
-                    new_session_click = true;
-                }
-                if new_session_click {
-                    new_session_request = Some(None);
-                }
-                ui.add_space(6.0);
                 // Read before the search field is drawn: a focused text field
                 // may consume the arrow keys while it lays out.
                 let sidebar_keys = ui.input(|input| {
@@ -3727,6 +4165,7 @@ impl NativeApp {
                     .id_salt("native-sidebar-search")
                     .placeholder(t!("搜索会话或项目"))
                     .icon(Icon::Search)
+                    .clearable(true)
                     .accessible_name("搜索会话或项目")
                     .show(ui)
                     .id;
@@ -3756,17 +4195,21 @@ impl NativeApp {
                 }
                 ui.add_space(6.0);
 
-                let list_height = (ui.available_height() - 46.0).max(120.0);
+                let list_height = (ui.available_height() - 47.0).max(120.0);
+                let mut clear_search_request = false;
                 ScrollArea::vertical()
                     .id_salt("native-session-list")
                     .auto_shrink([false, false])
                     .max_height(list_height)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         if self.loading_sessions && self.sessions.is_empty() {
                             for _ in 0..5 {
                                 Skeleton::text().show(ui);
                                 ui.add_space(8.0);
                             }
+                        } else if self.session_view == 1 {
+                            self.session_board(ui);
                         } else if self.sessions.is_empty() {
                             Notice::warning(t!("还没有会话"))
                                 .body(t!("启动后端后点击刷新，或先在 Web UI 创建会话。"))
@@ -3774,10 +4217,15 @@ impl NativeApp {
                             if Button::primary("刷新").show(ui).clicked() {
                                 self.refresh_sessions();
                             }
-                        } else if self.session_view == 1 {
-                            self.session_board(ui);
                         } else {
                             let filter = self.sidebar_filter.trim().to_lowercase();
+                            let activity_states: HashMap<String, (Tone, &'static str)> = self
+                                .sessions
+                                .iter()
+                                .map(|session| {
+                                    (session.id.clone(), self.session_state_for(session))
+                                })
+                                .collect();
                             let mut groups = session_groups(&self.sessions, &self.projects);
                             if !filter.is_empty() {
                                 groups.retain_mut(|group| {
@@ -3792,6 +4240,31 @@ impl NativeApp {
                                     !group.sessions.is_empty()
                                 });
                             }
+                            if groups.is_empty() && !filter.is_empty() {
+                                ui.add_space(28.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(t!("没有匹配的会话"))
+                                            .font(theme.font_id(TextRole::Nav))
+                                            .color(palette.label_secondary),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(t!("换个关键词试试"))
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(palette.label_tertiary),
+                                    );
+                                    ui.add_space(10.0);
+                                    if Button::new(t!("清除搜索"))
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ControlSize::Small)
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        clear_search_request = true;
+                                    }
+                                });
+                            }
                             let mut clicked_session = None;
                             let mut visible_sessions: Vec<String> = Vec::new();
                             let mut toggle_project = None;
@@ -3802,31 +4275,45 @@ impl NativeApp {
                             let mut session_rename_request: Option<(String, String)> = None;
                             let mut delete_session_request: Option<(String, String)> = None;
                             for group in &groups {
-                                let expanded = self.expanded_projects.contains(&group.id);
+                                // While searching, keep matching projects open so
+                                // hits are visible without manual expansion.
+                                let expanded = !filter.is_empty()
+                                    || self.expanded_projects.contains(&group.id);
                                 let (rect, response) = ui.allocate_exact_size(
-                                    egui::Vec2::new(ui.available_width(), 26.0),
+                                    egui::Vec2::new(ui.available_width(), 30.0),
                                     egui::Sense::click(),
                                 );
-                                if response.hovered() {
+                                let row_hovered = response.hovered();
+                                if row_hovered {
                                     ui.painter().rect_filled(
                                         rect,
                                         egui::CornerRadius::same(theme.radius.button),
                                         palette.surface_inset_hover,
                                     );
                                 }
+                                let header_icon_color = if row_hovered {
+                                    palette.accent
+                                } else {
+                                    palette.label_tertiary
+                                };
                                 Icon::Folder.paint(
                                     ui.painter(),
                                     egui::Rect::from_center_size(
                                         egui::Pos2::new(rect.left() + 12.0, rect.center().y),
-                                        egui::Vec2::splat(13.0),
+                                        egui::Vec2::splat(14.0),
                                     ),
-                                    palette.label_tertiary,
+                                    header_icon_color,
                                 );
+                                let name_color = if row_hovered {
+                                    palette.accent
+                                } else {
+                                    palette.label_secondary
+                                };
                                 let name = crate::modules::ellipsized(
                                     ui,
                                     group.name.as_str(),
                                     theme.font_id(TextRole::Nav),
-                                    palette.label_secondary,
+                                    name_color,
                                     rect.width() - 24.0 - 44.0,
                                 );
                                 ui.painter().galley(
@@ -3835,7 +4322,7 @@ impl NativeApp {
                                         rect.center().y - name.size().y / 2.0,
                                     ),
                                     name,
-                                    palette.label_secondary,
+                                    name_color,
                                 );
                                 let icon = if expanded {
                                     Icon::ChevronDown
@@ -3845,14 +4332,18 @@ impl NativeApp {
                                 icon.paint(
                                     ui.painter(),
                                     egui::Rect::from_center_size(
-                                        egui::Pos2::new(rect.right() - 8.0, rect.center().y),
+                                        egui::Pos2::new(rect.right() - 10.0, rect.center().y),
                                         egui::Vec2::splat(12.0),
                                     ),
-                                    palette.label_quaternary,
+                                    if row_hovered {
+                                        palette.accent
+                                    } else {
+                                        palette.label_quaternary
+                                    },
                                 );
                                 // Hover reveals a quick "new session here".
                                 let quick = egui::Rect::from_center_size(
-                                    egui::Pos2::new(rect.right() - 28.0, rect.center().y),
+                                    egui::Pos2::new(rect.right() - 32.0, rect.center().y),
                                     egui::Vec2::splat(22.0),
                                 );
                                 let quick_hovered = ui.ctx().input(|input| {
@@ -3861,7 +4352,7 @@ impl NativeApp {
                                         .hover_pos()
                                         .is_some_and(|pos| quick.contains(pos))
                                 });
-                                if response.hovered() || quick_hovered {
+                                if row_hovered || quick_hovered {
                                     let clicked = egui::Area::new(ui.make_persistent_id((
                                         "native-project-quick-new",
                                         &group.id,
@@ -3885,6 +4376,7 @@ impl NativeApp {
                                         });
                                     }
                                 }
+                                let response = response.on_hover_text(group.name.as_str());
                                 response.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::Role::Button,
@@ -3893,7 +4385,7 @@ impl NativeApp {
                                         group.name.clone(),
                                     )
                                 });
-                                if response.clicked() {
+                                if response.clicked() && filter.is_empty() {
                                     toggle_project = Some(group.id.clone());
                                 }
                                 let project_id = group.id.clone();
@@ -3929,111 +4421,145 @@ impl NativeApp {
                                     }
                                 });
                                 if expanded {
-                                    ui.indent(("native-project", group.id.as_str()), |ui| {
-                                        let show_all = self.expanded_sessions.contains(&group.id);
-                                        let limit = if show_all {
-                                            group.sessions.len()
-                                        } else {
-                                            group.sessions.len().min(4)
-                                        };
-                                        for session in &group.sessions[..limit] {
-                                            let selected = self.selected.as_deref()
-                                                == Some(session.id.as_str());
-                                            let time = relative_time(session.updated_at.as_deref());
-                                            let (tone, _label) =
-                                                session_state(session, &self.activity);
-                                            let row = ListRow::new(Self::session_title(session))
-                                                .dot(tone)
-                                                .live(tone == Tone::Accent)
-                                                .trailing(time.as_str())
-                                                .selected(selected);
-                                            let response = row.show(ui);
-                                            if response.clicked() {
-                                                clicked_session = Some(session.id.clone());
-                                            }
-                                            if selected && self.sidebar_keyboard_nav {
-                                                // Keep the row the arrow keys just
-                                                // moved to inside the viewport.
-                                                response.scroll_to_me(Some(egui::Align::Center));
-                                                self.sidebar_keyboard_nav = false;
-                                            }
-                                            visible_sessions.push(session.id.clone());
-                                            let session_id = session.id.clone();
-                                            let session_title =
-                                                Self::session_title(session).to_owned();
-                                            response.context_menu(|ui| {
-                                                if menu_item(
-                                                    ui,
-                                                    "重命名会话",
-                                                    Some(Icon::TextBox),
-                                                    None,
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    session_rename_request = Some((
-                                                        session_id.clone(),
-                                                        session_title.clone(),
-                                                    ));
-                                                }
-                                                if menu_item(
-                                                    ui,
-                                                    "归档会话",
-                                                    Some(Icon::Folder),
-                                                    None,
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    archive_request = Some(session_id.clone());
-                                                }
-                                                menu_separator(ui);
-                                                if menu_item_danger(
-                                                    ui,
-                                                    "删除会话",
-                                                    Some(Icon::Trash),
-                                                    None,
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    delete_session_request = Some((
-                                                        session_id.clone(),
-                                                        session_title.clone(),
-                                                    ));
-                                                }
-                                            });
-                                        }
-                                        if group.sessions.len() > 4 {
-                                            let label = if show_all {
-                                                "收起".to_owned()
+                                    let guide_x = ui.cursor().left() + 8.0;
+                                    let guide_top = ui.cursor().top() + 2.0;
+                                    let inner =
+                                        ui.indent(("native-project", group.id.as_str()), |ui| {
+                                            let show_all =
+                                                self.expanded_sessions.contains(&group.id);
+                                            let limit = if show_all {
+                                                group.sessions.len()
                                             } else {
-                                                format!("显示更多（{}）", group.sessions.len() - 4)
+                                                group.sessions.len().min(4)
                                             };
-                                            if Button::new(label.as_str())
-                                                .variant(ButtonVariant::Ghost)
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                toggle_more = Some(group.id.clone());
-                                            }
-                                        }
-                                        if group.sessions.is_empty() {
-                                            ui.label(
-                                                RichText::new("暂无会话")
-                                                    .font(
-                                                        danmo_ui::theme(ui.ctx())
-                                                            .font_id(TextRole::Caption),
+                                            for session in &group.sessions[..limit] {
+                                                let selected = self.selected.as_deref()
+                                                    == Some(session.id.as_str());
+                                                let time =
+                                                    relative_time(session.updated_at.as_deref());
+                                                let (tone, _label) = activity_states
+                                                    .get(&session.id)
+                                                    .copied()
+                                                    .unwrap_or((Tone::Neutral, ""));
+                                                let row =
+                                                    ListRow::new(Self::session_title(session))
+                                                        .dot(tone)
+                                                        .live(tone == Tone::Accent)
+                                                        .trailing(time.as_str())
+                                                        .selected(selected);
+                                                let response = row
+                                                    .show(ui)
+                                                    .on_hover_text(Self::session_title(session));
+                                                if response.clicked() {
+                                                    clicked_session = Some(session.id.clone());
+                                                }
+                                                if selected && self.sidebar_keyboard_nav {
+                                                    // Keep the row the arrow keys just
+                                                    // moved to inside the viewport.
+                                                    response
+                                                        .scroll_to_me(Some(egui::Align::Center));
+                                                    self.sidebar_keyboard_nav = false;
+                                                }
+                                                visible_sessions.push(session.id.clone());
+                                                let session_id = session.id.clone();
+                                                let session_title =
+                                                    Self::session_title(session).to_owned();
+                                                response.context_menu(|ui| {
+                                                    if menu_item(
+                                                        ui,
+                                                        "重命名会话",
+                                                        Some(Icon::TextBox),
+                                                        None,
+                                                        true,
                                                     )
-                                                    .color(palette.label_quaternary),
-                                            );
-                                        }
-                                    });
+                                                    .clicked()
+                                                    {
+                                                        session_rename_request = Some((
+                                                            session_id.clone(),
+                                                            session_title.clone(),
+                                                        ));
+                                                    }
+                                                    if menu_item(
+                                                        ui,
+                                                        "归档会话",
+                                                        Some(Icon::Folder),
+                                                        None,
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        archive_request = Some(session_id.clone());
+                                                    }
+                                                    menu_separator(ui);
+                                                    if menu_item_danger(
+                                                        ui,
+                                                        "删除会话",
+                                                        Some(Icon::Trash),
+                                                        None,
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        delete_session_request = Some((
+                                                            session_id.clone(),
+                                                            session_title.clone(),
+                                                        ));
+                                                    }
+                                                });
+                                            }
+                                            if group.sessions.len() > 4 {
+                                                let (label, icon) = if show_all {
+                                                    ("收起".to_owned(), Icon::ChevronUp)
+                                                } else {
+                                                    (
+                                                        format!(
+                                                            "显示更多（{}）",
+                                                            group.sessions.len() - 4
+                                                        ),
+                                                        Icon::ChevronDown,
+                                                    )
+                                                };
+                                                if Button::new(label.as_str())
+                                                    .icon(icon)
+                                                    .variant(ButtonVariant::Ghost)
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    toggle_more = Some(group.id.clone());
+                                                }
+                                            }
+                                            if group.sessions.is_empty()
+                                                && Button::new(t!("开始第一个会话"))
+                                                    .icon(Icon::Plus)
+                                                    .variant(ButtonVariant::Ghost)
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                            {
+                                                new_session_request =
+                                                    Some(if group.id == "__none__" {
+                                                        None
+                                                    } else {
+                                                        Some(group.id.clone())
+                                                    });
+                                            }
+                                        });
+                                    let guide_bottom = inner.response.rect.bottom() - 2.0;
+                                    if guide_bottom > guide_top {
+                                        ui.painter().vline(
+                                            guide_x,
+                                            guide_top..=guide_bottom,
+                                            egui::Stroke::new(1.0, palette.border_hairline),
+                                        );
+                                    }
                                 }
                                 ui.add_space(3.0);
                             }
                             drop(groups);
+                            if clear_search_request {
+                                self.sidebar_filter.clear();
+                            }
                             // While the search box has the keyboard, ↑/↓ walk
                             // the visible sessions and Enter hands over to the
                             // composer.
@@ -4107,23 +4633,45 @@ impl NativeApp {
                             }
                         }
                     });
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+                let (separator, _) = ui.allocate_exact_size(
+                    egui::Vec2::new(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().hline(
+                    separator.x_range(),
+                    separator.center().y,
+                    egui::Stroke::new(1.0, palette.border_hairline),
+                );
+                ui.add_space(6.0);
                 let mut module_request: Option<Module> = None;
                 ui.horizontal(|ui| {
-                    egui::Frame::new()
-                        .fill(palette.fill_muted)
-                        .corner_radius(egui::CornerRadius::same(12))
-                        .inner_margin(Margin::symmetric(6, 3))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("N")
-                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                    .color(palette.label_secondary),
-                            );
-                        });
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (avatar, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        avatar,
+                        egui::CornerRadius::same(6),
+                        palette.fill_muted,
+                    );
+                    let initial = ui.painter().layout_no_wrap(
+                        "N".to_owned(),
+                        theme.font_id(TextRole::Nav),
+                        palette.label_secondary,
+                    );
+                    ui.painter().galley(
+                        avatar.center() - initial.size() / 2.0,
+                        initial,
+                        palette.label_secondary,
+                    );
                     Badge::new(format!("v{}", crate::updater::APP_VERSION))
                         .bordered(false)
-                        .show(ui);
+                        .show(ui)
+                        .on_hover_text(format!(
+                            "{}: v{}",
+                            t!("当前版本"),
+                            crate::updater::APP_VERSION
+                        ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // One entry point for every module; Settings sits
                         // beside them, not apart.
@@ -4159,9 +4707,14 @@ impl NativeApp {
         self.rail_collapsed = !rail_expanded;
 
         if self.module == Module::Sessions {
-            if self.inspector_open {
-                self.load_session_extras();
+            if self.network {
+                let api = self.api.clone();
+                let ctx = self.ctx.clone();
+                self.model_configs.ensure(&ctx, move || api.model_configs());
+            } else if self.model_configs.value().is_none() {
+                self.model_configs.set(demo_model_configs());
             }
+            self.load_session_extras();
             // Every tab stays draggable; exact_size would disable the splitter
             // (the Files panel used to freeze the centre/right ratio).
             let (panel_width, panel_min, panel_max) = match self.right_tab {
@@ -4216,6 +4769,7 @@ impl NativeApp {
                                         trailing,
                                         t!("关闭面板"),
                                         true,
+                                        TabStyle::Panel,
                                     );
                                     if chip.clicked {
                                         activate = Some(*tab);
@@ -4815,94 +5369,151 @@ impl NativeApp {
                             // Status strip above the composer card: compact
                             // content-hugging chips, never a full-width banner.
                             if turn_running || browser_active || pending_count > 0 {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if turn_running || pending_count > 0 {
-                                        let meta = if pending_count > 0 {
-                                            format!("{} {}", pending_count, t!("项待处理"))
-                                        } else {
-                                            String::new()
-                                        };
-                                        StatusChip::new(t!("Agent 运行中"))
-                                            .pulse(turn_running)
-                                            .tone(if turn_running {
-                                                Tone::Accent
-                                            } else {
-                                                Tone::Warning
-                                            })
-                                            .meta(&meta)
-                                            .show(ui);
-                                    }
-                                    if browser_active {
-                                        let page = if self.browser_live.status.title.is_empty() {
-                                            self.browser_live.status.url.clone()
-                                        } else {
-                                            self.browser_live.status.title.clone()
-                                        };
-                                        if StatusChip::new(t!("浏览器活动中"))
-                                            .pulse(true)
-                                            .meta(&page)
-                                            .actionable(true)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            open_browser_window = true;
-                                        }
-                                    }
-                                    if computer_active || self.computer_window {
-                                        let geometry = self
-                                            .env_status
-                                            .as_ref()
-                                            .filter(|status| status.desktop_width > 0)
-                                            .map(|status| {
-                                                format!(
-                                                    "{}×{}",
-                                                    status.desktop_width, status.desktop_height
-                                                )
-                                            })
-                                            .unwrap_or_default();
-                                        if StatusChip::new(t!("Computer 活动中"))
-                                            .pulse(true)
-                                            .meta(&geometry)
-                                            .actionable(true)
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            open_computer_window = true;
-                                        }
-                                    }
-                                    if turn_running {
-                                        if let Some(doc) = &plan_doc {
-                                            let unfinished = doc
-                                                .todos
-                                                .iter()
-                                                .filter(|todo| {
-                                                    !crate::plan::is_finished(&todo.status)
-                                                })
-                                                .count();
-                                            if unfinished > 0 {
-                                                let current = crate::plan::current_todo(&doc.todos)
-                                                    .expect("unfinished");
-                                                let done = doc.todos.len() - unfinished;
-                                                let meta = format!(
-                                                    "{done}/{} · {}",
-                                                    doc.todos.len(),
-                                                    current.content
-                                                );
-                                                if StatusChip::new(t!("当前步骤"))
+                                // Keep the strip inside the composer width: a plain
+                                // horizontal row expands the whole Area and the
+                                // card beyond composer_width. Scroll horizontally
+                                // with a hidden bar when chips exceed the width.
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("native-composer-status-strip")
+                                    .max_width(composer_width)
+                                    .auto_shrink([false, true])
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            if turn_running || pending_count > 0 {
+                                                let meta = if pending_count > 0 {
+                                                    format!("{} {}", pending_count, t!("项待处理"))
+                                                } else {
+                                                    String::new()
+                                                };
+                                                StatusChip::new(t!("Agent 运行中"))
+                                                    .pulse(turn_running)
+                                                    .tone(if turn_running {
+                                                        Tone::Accent
+                                                    } else {
+                                                        Tone::Warning
+                                                    })
                                                     .meta(&meta)
+                                                    .show(ui);
+                                            }
+                                            if browser_active {
+                                                let page =
+                                                    if self.browser_live.status.title.is_empty() {
+                                                        self.browser_live.status.url.clone()
+                                                    } else {
+                                                        self.browser_live.status.title.clone()
+                                                    };
+                                                if StatusChip::new(t!("浏览器活动中"))
+                                                    .pulse(true)
+                                                    .meta(&page)
                                                     .actionable(true)
                                                     .show(ui)
                                                     .clicked()
                                                 {
-                                                    open_plan = true;
+                                                    open_browser_window = true;
                                                 }
                                             }
-                                        }
-                                    }
-                                });
+                                            if computer_active || self.computer_window {
+                                                let geometry = self
+                                                    .env_status
+                                                    .as_ref()
+                                                    .filter(|status| status.desktop_width > 0)
+                                                    .map(|status| {
+                                                        format!(
+                                                            "{}×{}",
+                                                            status.desktop_width,
+                                                            status.desktop_height
+                                                        )
+                                                    })
+                                                    .unwrap_or_default();
+                                                if StatusChip::new(t!("Computer 活动中"))
+                                                    .pulse(true)
+                                                    .meta(&geometry)
+                                                    .actionable(true)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    open_computer_window = true;
+                                                }
+                                            }
+                                            if turn_running {
+                                                if let Some(doc) = &plan_doc {
+                                                    let unfinished = doc
+                                                        .todos
+                                                        .iter()
+                                                        .filter(|todo| {
+                                                            !crate::plan::is_finished(&todo.status)
+                                                        })
+                                                        .count();
+                                                    if unfinished > 0 {
+                                                        let current =
+                                                            crate::plan::current_todo(&doc.todos)
+                                                                .expect("unfinished");
+                                                        let done = doc.todos.len() - unfinished;
+                                                        let meta = format!(
+                                                            "{done}/{} · {}",
+                                                            doc.todos.len(),
+                                                            current.content
+                                                        );
+                                                        if StatusChip::new(t!("当前步骤"))
+                                                            .meta(&meta)
+                                                            .actionable(true)
+                                                            .show(ui)
+                                                            .clicked()
+                                                        {
+                                                            open_plan = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
                                 ui.add_space(8.0);
                             }
+                            let context_usage = if self.compose_open {
+                                let compose_model = self.compose_model.clone();
+                                let window = self.model_context_window(&compose_model);
+                                (0, window, 0)
+                            } else {
+                                let summary = self.session_usage_summary();
+                                let prompt = self.latest_prompt_tokens(&summary);
+                                let model_id = self
+                                    .current()
+                                    .and_then(|session| session.model_id.clone())
+                                    .unwrap_or_default();
+                                let window = self.model_context_window(&model_id);
+                                let pct = if window > 0 {
+                                    ((prompt as f64 / window as f64) * 100.0).round() as i64
+                                } else {
+                                    0
+                                };
+                                (prompt, window, pct)
+                            };
+                            let (context_prompt, context_window, context_pct) = context_usage;
+                            let context_tone = if context_pct >= 90 {
+                                palette.danger
+                            } else if context_pct >= 75 {
+                                palette.warning
+                            } else {
+                                palette.label_tertiary
+                            };
+                            let context_text = format!(
+                                "{} {} / {} · {}%",
+                                t!("上下文"),
+                                crate::modules::format_compact(context_prompt),
+                                crate::modules::format_compact(context_window),
+                                context_pct
+                            );
+                            let context_hover = format!(
+                                "{}: {} / {} · {}%",
+                                t!("上下文占用"),
+                                crate::modules::format_compact(context_prompt),
+                                crate::modules::format_compact(context_window),
+                                context_pct
+                            );
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
                                     .floating(true)
@@ -5305,81 +5916,76 @@ impl NativeApp {
                                                         .map(|changes| changes.branch.clone())
                                                 })
                                                 .unwrap_or_default();
+                                            let show_context =
+                                                composer_width >= 420.0 && context_prompt > 0;
+                                            let context_width = if show_context {
+                                                ui.painter()
+                                                    .layout_no_wrap(
+                                                        context_text.clone(),
+                                                        theme.font_id(TextRole::Caption),
+                                                        context_tone,
+                                                    )
+                                                    .size()
+                                                    .x
+                                            } else {
+                                                0.0
+                                            };
                                             if composer_width >= 420.0 && !branch.is_empty() {
-                                                let (slot, _) = ui.allocate_exact_size(
-                                                    egui::Vec2::splat(16.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                Icon::GitBranch.paint(
-                                                    ui.painter(),
-                                                    egui::Rect::from_center_size(
-                                                        slot.center(),
-                                                        egui::Vec2::splat(12.0),
-                                                    ),
-                                                    palette.label_tertiary,
-                                                );
-                                                ui.add_space(4.0);
-                                                ui.label(
-                                                    RichText::new(branch)
-                                                        .font(
-                                                            danmo_ui::theme(ui.ctx())
-                                                                .font_id(TextRole::Caption),
-                                                        )
-                                                        .color(palette.label_tertiary),
-                                                );
+                                                let branch_font = danmo_ui::theme(ui.ctx())
+                                                    .font_id(TextRole::Caption);
+                                                let reserved = if show_context {
+                                                    context_width + 12.0
+                                                } else {
+                                                    0.0
+                                                };
+                                                let max_label =
+                                                    (ui.available_width() - reserved - 20.0)
+                                                        .max(0.0);
+                                                let branch_label = if max_label >= 12.0 {
+                                                    clamp_text_width(
+                                                        ui,
+                                                        branch.as_str(),
+                                                        &branch_font,
+                                                        max_label,
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                };
+                                                if !branch_label.is_empty() {
+                                                    let (slot, _) = ui.allocate_exact_size(
+                                                        egui::Vec2::splat(16.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    Icon::GitBranch.paint(
+                                                        ui.painter(),
+                                                        egui::Rect::from_center_size(
+                                                            slot.center(),
+                                                            egui::Vec2::splat(12.0),
+                                                        ),
+                                                        palette.label_tertiary,
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        RichText::new(branch_label)
+                                                            .font(branch_font)
+                                                            .color(palette.label_tertiary),
+                                                    )
+                                                    .on_hover_text(branch.as_str());
+                                                }
                                             }
-                                            if composer_width >= 420.0 {
+                                            if show_context {
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
-                                                        let prompt = self
-                                                            .events
-                                                            .iter()
-                                                            .rev()
-                                                            .find(|event| event.kind == "llm.usage")
-                                                            .map(|event| {
-                                                                event.payload["promptTokens"]
-                                                                    .as_i64()
-                                                                    .unwrap_or(0)
-                                                            })
-                                                            .unwrap_or(0);
-                                                        let total: i64 = self
-                                                            .events
-                                                            .iter()
-                                                            .filter(|event| {
-                                                                event.kind == "llm.usage"
-                                                            })
-                                                            .map(|event| {
-                                                                event.payload["promptTokens"]
-                                                                    .as_i64()
-                                                                    .unwrap_or(0)
-                                                                    + event.payload
-                                                                        ["completionTokens"]
-                                                                        .as_i64()
-                                                                        .unwrap_or(0)
-                                                            })
-                                                            .sum();
-                                                        let pct = (prompt as f64 / 1_000_000.0
-                                                            * 100.0)
-                                                            .round()
-                                                            as i64;
                                                         ui.label(
-                                                            RichText::new(format!(
-                                                                "{}/1.0M  {}%  Σ{}",
-                                                                crate::modules::format_compact(
-                                                                    prompt
-                                                                ),
-                                                                pct,
-                                                                crate::modules::format_compact(
-                                                                    total
+                                                            RichText::new(context_text.as_str())
+                                                                .font(
+                                                                    theme
+                                                                        .font_id(TextRole::Caption),
                                                                 )
-                                                            ))
-                                                            .font(
-                                                                danmo_ui::theme(ui.ctx())
-                                                                    .font_id(TextRole::Caption),
-                                                            )
-                                                            .color(palette.label_quaternary),
-                                                        );
+                                                                .color(context_tone),
+                                                        )
+                                                        .on_hover_text(context_hover.as_str());
                                                     },
                                                 );
                                             }
@@ -5669,7 +6275,6 @@ impl NativeApp {
         }
 
         let mut actions = Vec::new();
-        let mut cancel_compose = false;
         egui::CentralPanel::default()
             .frame(WorkspacePane::new().margin(4, 8).frame(&theme))
             .show(root, |ui| {
@@ -5681,6 +6286,10 @@ impl NativeApp {
                     self.module_view(ui, &theme);
                     return;
                 }
+                if self.compose_open {
+                    self.compose_workspace(ui, &theme);
+                    return;
+                }
                 ui.add_space(14.0);
                 ui.horizontal_top(|ui| {
                     let content_width = (ui.available_width() - 48.0).clamp(180.0, 696.0);
@@ -5688,32 +6297,20 @@ impl NativeApp {
                     ui.add_space(gutter);
                     ui.vertical(|ui| {
                         ui.set_max_width(content_width);
-                        if self.compose_open {
-                            if self.compose_header(ui, &theme) {
-                                cancel_compose = true;
-                            }
-                        } else {
-                            self.session_header(ui, &theme);
-                        }
+                        self.session_header(ui, &theme);
                         if let Some(error) = &self.error {
                             Notice::danger(t!("后端请求失败")).body(error).show(ui);
                             ui.add_space(10.0);
                         }
                     });
                 });
-                let timeline_id = if self.compose_open {
-                    "native-timeline-draft".to_owned()
-                } else {
-                    format!(
-                        "native-timeline-{}",
-                        self.selected.as_deref().unwrap_or("none")
-                    )
-                };
+                let timeline_id = format!(
+                    "native-timeline-{}",
+                    self.selected.as_deref().unwrap_or("none")
+                );
                 let mut timeline_scroll = ScrollArea::vertical()
                     .id_salt(timeline_id)
                     .auto_shrink([false, false])
-                    // Web assigns scrollTop directly. Smoothly chasing every new
-                    // event leaves the transcript in perpetual motion.
                     .animated(false)
                     .stick_to_bottom(self.timeline_follow && !self.had_pending);
                 if self.timeline_scroll_to_bottom {
@@ -5727,11 +6324,7 @@ impl NativeApp {
                         ui.add_space(gutter);
                         ui.vertical(|ui| {
                             ui.set_max_width(content_width);
-                            if self.compose_open {
-                                self.compose_welcome(ui, &theme);
-                            } else {
-                                self.timeline(ui, &theme, &mut actions);
-                            }
+                            self.timeline(ui, &theme, &mut actions);
                             ui.add_space(self.composer_height + 24.0);
                         });
                     });
@@ -5740,18 +6333,13 @@ impl NativeApp {
                     (timeline_output.content_size.y - timeline_output.inner_rect.height()).max(0.0);
                 let bottom_distance =
                     (max_offset - timeline_output.state.clamped_offset().y).max(0.0);
-                // Match Web's 120px smart-follow threshold. Once the reader has
-                // moved farther up, incoming events never yank the viewport.
                 self.timeline_follow = bottom_distance <= 120.0;
                 if self.timeline_scroll_to_bottom
-                    && (self.compose_open || (!self.loading_session && !self.events.is_empty()))
+                    && (!self.loading_session && !self.events.is_empty())
                 {
                     self.timeline_scroll_to_bottom = false;
                 }
             });
-        if cancel_compose {
-            self.cancel_compose();
-        }
         for action in actions {
             self.perform_action(action);
         }
@@ -5857,7 +6445,10 @@ impl NativeApp {
             session_view: self.session_view,
             fold_tools: self.traj_fold_tools,
             theme_id: self.theme_id.to_owned(),
+            theme_scheme: Some(self.theme_scheme.name().to_owned()),
             theme_dark: self.theme_dark,
+            zoom_percent: self.zoom_percent,
+            reduce_motion: self.reduce_motion,
         };
         if prefs != self.prefs_saved {
             crate::prefs::save(&prefs);
@@ -5865,86 +6456,210 @@ impl NativeApp {
         }
     }
 
-    /// Returns `true` when the user cancels the draft.
-    fn compose_header(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
-        let mut cancel = false;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(t!("新会话"))
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Display))
-                    .strong()
-                    .color(theme.palette.label_primary),
-            );
-            if let Some(project) = self.compose_project_label() {
-                Badge::new(project).bordered(false).show(ui);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if IconButton::new(Icon::Close, "取消新会话")
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    cancel = true;
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.add_space(12.0);
-        cancel
-    }
-
-    fn compose_welcome(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("开始新会话")
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Display))
-                    .strong()
-                    .color(theme.palette.label_primary),
-            );
-            ui.add_space(8.0);
-            let project = self.compose_project_label();
-            let description = match project {
-                Some(project) => {
-                    format!("选择项目与模型，描述目标，Agent 会在「{project}」执行并展示 Trace。")
-                }
-                None => "选择项目与模型，描述目标，Agent 会在工作区执行并展示 Trace。".to_owned(),
-            };
-            ui.label(
-                RichText::new(description)
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                    .color(theme.palette.label_secondary),
-            );
-            ui.add_space(20.0);
-            let suggestions = [
-                "梳理当前项目结构并给出改进建议",
-                "查找并解释最近改动相关的核心代码",
-                "写一份简短的任务计划，再逐步实现",
-            ];
-            let mut picked: Option<&str> = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().item_spacing.y = 8.0;
-                for suggestion in suggestions {
-                    if Button::new(suggestion)
-                        .variant(ButtonVariant::Secondary)
-                        .show(ui)
-                        .clicked()
-                    {
-                        picked = Some(suggestion);
-                    }
-                }
-            });
-            if let Some(suggestion) = picked {
-                self.draft = suggestion.to_owned();
-            }
+    fn compose_workspace(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let palette = theme.palette;
+        let reserved_bottom = self.composer_height + 28.0;
+        let available_height = (ui.available_height() - reserved_bottom).max(260.0);
+        let content_width = (ui.available_width() - 48.0).clamp(280.0, 720.0);
+        let gutter = ((ui.available_width() - content_width) / 2.0).max(0.0);
+        if let Some(error) = self.error.clone() {
             ui.add_space(12.0);
-            ui.label(
-                RichText::new("准备就绪 — 在下方 Composer 输入并发送。")
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                    .color(theme.palette.label_tertiary),
-            );
+            ui.horizontal(|ui| {
+                ui.add_space(gutter);
+                ui.vertical(|ui| {
+                    ui.set_max_width(content_width);
+                    Notice::danger(t!("后端请求失败"))
+                        .body(error.as_str())
+                        .show(ui);
+                });
+            });
+        }
+        let content_height = 380.0;
+        let top = ((available_height - content_height) * 0.42).max(18.0);
+        ui.add_space(top);
+        let mut picked: Option<&'static str> = None;
+        ui.horizontal(|ui| {
+            ui.add_space(gutter);
+            ui.vertical(|ui| {
+                ui.set_width(content_width);
+                let project = self.compose_project_label();
+                let project_label = project.as_deref().unwrap_or(t!("选择项目"));
+                let pill_font = theme.font_id(TextRole::Caption);
+                let pill_galley = ui.painter().layout_no_wrap(
+                    project_label.to_owned(),
+                    pill_font,
+                    palette.label_secondary,
+                );
+                let pill_width = 12.0 + 14.0 + 6.0 + pill_galley.size().x + 12.0;
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(pill_width, 28.0),
+                        egui::Sense::hover(),
+                    );
+                    let painter = ui.painter();
+                    painter.rect(
+                        rect,
+                        egui::CornerRadius::same(theme.radius.pill),
+                        palette.surface_inset,
+                        egui::Stroke::new(1.0, palette.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    let icon_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(rect.left() + 12.0, rect.center().y - 7.0),
+                        egui::Vec2::splat(14.0),
+                    );
+                    Icon::Folder.paint(painter, icon_rect, palette.label_tertiary);
+                    painter.galley(
+                        egui::Pos2::new(
+                            rect.left() + 12.0 + 14.0 + 6.0,
+                            rect.center().y - pill_galley.size().y / 2.0,
+                        ),
+                        pill_galley,
+                        palette.label_secondary,
+                    );
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new(t!("开始新会话"))
+                            .font(theme.font_id(TextRole::Display))
+                            .strong()
+                            .color(palette.label_primary),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(t!(
+                            "描述目标，选择项目与模型，Agent 会在工作区执行并展示 Trace。"
+                        ))
+                        .font(theme.font_id(TextRole::Nav))
+                        .color(palette.label_secondary),
+                    );
+                    ui.add_space(24.0);
+                });
+                let suggestions: [(&'static str, &'static str, Icon); 4] = [
+                    (
+                        t!("梳理当前项目结构并给出改进建议"),
+                        t!("快速了解代码库结构、入口与可改进之处"),
+                        Icon::Sparkles,
+                    ),
+                    (
+                        t!("查找并解释最近改动相关的核心代码"),
+                        t!("定位改动涉及的实现、调用链与影响范围"),
+                        Icon::Search,
+                    ),
+                    (
+                        t!("写一份简短的任务计划，再逐步实现"),
+                        t!("先拆解任务与验收标准，再开始编码"),
+                        Icon::List,
+                    ),
+                    (
+                        t!("检查当前未提交的改动并总结风险"),
+                        t!("审阅工作区变更，找出潜在回归与遗漏"),
+                        Icon::GitBranch,
+                    ),
+                ];
+                let columns = if content_width >= 460.0 { 2 } else { 1 };
+                let gap = 12.0;
+                let card_width = if columns == 2 {
+                    ((content_width - gap) / 2.0).floor()
+                } else {
+                    content_width
+                };
+                for row in suggestions.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (title, description, icon) in row {
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::Vec2::new(card_width, 98.0),
+                                egui::Sense::click(),
+                            );
+                            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, *title)
+                            });
+                            let hovered = response.hovered();
+                            let fill = if hovered {
+                                palette.surface_inset_hover
+                            } else {
+                                palette.surface_inset
+                            };
+                            let border = if hovered {
+                                palette.accent_border
+                            } else {
+                                palette.border_subtle
+                            };
+                            let painter = ui.painter();
+                            painter.rect(
+                                rect,
+                                egui::CornerRadius::same(theme.radius.card),
+                                fill,
+                                egui::Stroke::new(1.0, border),
+                                egui::StrokeKind::Inside,
+                            );
+                            let icon_box = egui::Rect::from_min_size(
+                                rect.min + egui::Vec2::new(16.0, 16.0),
+                                egui::Vec2::splat(26.0),
+                            );
+                            painter.rect_filled(
+                                icon_box,
+                                egui::CornerRadius::same(8),
+                                palette.accent_tint,
+                            );
+                            icon.paint(painter, icon_box.shrink(7.0), palette.accent);
+                            let text_x = rect.left() + 16.0;
+                            let max_text_width = (rect.width() - 32.0).max(40.0);
+                            let title_galley = crate::modules::ellipsized(
+                                ui,
+                                title,
+                                theme.font_id(TextRole::Body),
+                                palette.label_primary,
+                                max_text_width,
+                            );
+                            painter.galley(
+                                egui::Pos2::new(text_x, rect.top() + 50.0),
+                                title_galley,
+                                palette.label_primary,
+                            );
+                            let desc_galley = crate::modules::ellipsized(
+                                ui,
+                                description,
+                                theme.font_id(TextRole::Caption),
+                                palette.label_tertiary,
+                                max_text_width,
+                            );
+                            painter.galley(
+                                egui::Pos2::new(text_x, rect.top() + 73.0),
+                                desc_galley,
+                                palette.label_tertiary,
+                            );
+                            if hovered {
+                                Icon::ArrowRight.paint(
+                                    painter,
+                                    egui::Rect::from_min_size(
+                                        egui::Pos2::new(rect.right() - 24.0, rect.top() + 16.0),
+                                        egui::Vec2::splat(14.0),
+                                    ),
+                                    palette.accent,
+                                );
+                            }
+                            if response.clicked() {
+                                picked = Some(*title);
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+                ui.add_space(2.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(t!("准备就绪 — 在下方 Composer 输入并发送。"))
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(palette.label_tertiary),
+                    );
+                });
+            });
         });
+        if let Some(suggestion) = picked {
+            self.draft = suggestion.to_owned();
+        }
     }
 
     fn ai_show_diff(&mut self, turn_id: String, path: String) {
@@ -6210,6 +6925,79 @@ impl NativeApp {
         }
     }
 
+    fn session_project_icon(&self, session: &SessionDto, palette_len: usize) -> (String, usize) {
+        let project_name = session
+            .project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().find(|project| project.id == id))
+            .map(project_display_name)
+            .filter(|name| !name.trim().is_empty());
+        match project_name {
+            Some(name) => {
+                let glyph = crate::modules::project_icon_glyph(name.as_str());
+                let color = crate::modules::project_icon_color_index(&glyph, palette_len);
+                (glyph, color)
+            }
+            None => ("?".to_owned(), palette_len.saturating_sub(1)),
+        }
+    }
+
+    fn activity_state_for(&self, session: &SessionDto) -> &'static str {
+        if self.selected.as_deref() == Some(session.id.as_str()) && !self.compose_open {
+            let pending_approval = self
+                .events
+                .iter()
+                .any(|event| event.kind == "permission.ask" && !self.approval_closed(event));
+            let pending_ask = self
+                .events
+                .iter()
+                .any(|event| event.kind == "ask_user.pending" && !self.ask_closed(event));
+            if pending_approval || pending_ask {
+                if pending_approval {
+                    return "awaiting_approval";
+                }
+                return "awaiting_ask";
+            }
+            let running = self
+                .activity
+                .get(&session.id)
+                .and_then(|activity| activity.running_turn_id.as_ref())
+                .is_some()
+                || self
+                    .turns
+                    .iter()
+                    .any(|turn| turn.status == "running" && !turn.nested);
+            if running {
+                return "running";
+            }
+        }
+        match self
+            .activity
+            .get(&session.id)
+            .map(|activity| activity.state.as_str())
+        {
+            Some("running") => "running",
+            Some("awaiting_approval") => "awaiting_approval",
+            Some("awaiting_ask") => "awaiting_ask",
+            _ => "idle",
+        }
+    }
+
+    fn session_state_for(&self, session: &SessionDto) -> (Tone, &'static str) {
+        match self.activity_state_for(session) {
+            "running" => (Tone::Accent, t!("运行中")),
+            "awaiting_approval" => (Tone::Warning, t!("等待审批")),
+            "awaiting_ask" => (Tone::Warning, t!("等待回答")),
+            _ => match session.status.as_str() {
+                "running" => (Tone::Accent, t!("运行中")),
+                "failed" | "error" => (Tone::Danger, t!("失败")),
+                "cancelled" | "canceled" => (Tone::Warning, t!("已取消")),
+                "completed" => (Tone::Success, ""),
+                _ => (Tone::Neutral, ""),
+            },
+        }
+    }
+
     fn session_board(&mut self, ui: &mut egui::Ui) {
         let filter = self.sidebar_filter.trim().to_lowercase();
         let mut waiting: Vec<&SessionDto> = Vec::new();
@@ -6221,14 +7009,20 @@ impl NativeApp {
             }
             if !filter.is_empty() {
                 let title = Self::session_title(session).to_lowercase();
-                if !title.contains(&filter) && !session.content.to_lowercase().contains(&filter) {
+                let project_name = session
+                    .project_id
+                    .as_deref()
+                    .and_then(|id| self.projects.iter().find(|project| project.id == id))
+                    .map(project_display_name)
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if !title.contains(&filter) && !project_name.contains(&filter) {
                     continue;
                 }
             }
-            let (_, label) = session_state(session, &self.activity);
-            match label {
-                "等待审批" | "等待回答" => waiting.push(session),
-                "运行中" => running.push(session),
+            match self.activity_state_for(session) {
+                "awaiting_approval" | "awaiting_ask" => waiting.push(session),
+                "running" => running.push(session),
                 _ => {
                     if session.status == "active" || session.status.is_empty() {
                         idle.push(session);
@@ -6251,7 +7045,11 @@ impl NativeApp {
         running.sort_by(by_updated);
         idle.sort_by(by_updated);
         idle.truncate(40);
-        let groups = [("等待中", waiting), ("运行中", running), ("空闲", idle)];
+        let groups = [
+            (t!("等待中"), waiting),
+            (t!("运行中"), running),
+            (t!("空闲"), idle),
+        ];
         let mut clicked = None;
         let mut any = false;
         for (label, items) in groups {
@@ -6271,7 +7069,7 @@ impl NativeApp {
             for session in items {
                 let selected = self.selected.as_deref() == Some(session.id.as_str());
                 let time = short_time(session.updated_at.as_deref());
-                let (tone, state_label) = session_state(session, &self.activity);
+                let (tone, state_label) = self.session_state_for(session);
                 let mut row = ListRow::new(Self::session_title(session))
                     .dot(tone)
                     .live(tone == Tone::Accent)
@@ -6288,17 +7086,256 @@ impl NativeApp {
         }
         if !any {
             ui.add_space(20.0);
+            let mut clear_search = false;
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(t!("暂无匹配会话"))
                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(ui.danmo_theme().palette.label_tertiary),
                 );
+                if !self.sidebar_filter.trim().is_empty() {
+                    ui.add_space(6.0);
+                    clear_search = Button::new(t!("清除搜索"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked();
+                }
             });
+            if clear_search {
+                self.sidebar_filter.clear();
+            }
         }
         if let Some(id) = clicked {
             self.select_session(id);
             self.open_module(Module::Sessions);
+        }
+    }
+
+    fn session_usage_summary(&mut self) -> UsageSummary {
+        let live = usage_summary_from_events(&self.events);
+        if live.call_count > 0 {
+            return live;
+        }
+        self.session_usage
+            .value()
+            .map(|usage| usage.summary.clone())
+            .unwrap_or_default()
+    }
+
+    fn latest_prompt_tokens(&self, summary: &UsageSummary) -> i64 {
+        self.events
+            .iter()
+            .rev()
+            .filter(|event| event.kind == "llm.usage")
+            .find_map(|event| event.payload["promptTokens"].as_i64())
+            .unwrap_or(summary.max_prompt_tokens)
+    }
+
+    fn model_context_window(&mut self, model_id: &str) -> i64 {
+        let base = split_model_effort(model_id).0;
+        let parts: Vec<&str> = base.splitn(3, '/').collect();
+        let bare = if parts.len() >= 2 {
+            parts[1]
+        } else {
+            base.as_str()
+        };
+        let lower_full = base.to_lowercase();
+        let lower_bare = bare.to_lowercase();
+        self.model_configs
+            .value()
+            .and_then(|configs| {
+                configs.models.iter().find_map(|model| {
+                    let lower = model.model.to_lowercase();
+                    if lower != lower_full && lower != lower_bare {
+                        return None;
+                    }
+                    Some(model.context_window).filter(|value| *value > 0)
+                })
+            })
+            .unwrap_or(128_000)
+    }
+
+    fn session_usage_chip(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let summary = self.session_usage_summary();
+        if summary.total_tokens <= 0 && summary.prompt_tokens <= 0 && summary.call_count <= 0 {
+            return;
+        }
+        let palette = theme.palette;
+        let ctx = ui.ctx().clone();
+        let popup_id = egui::Id::unique(USAGE_POPUP_ID);
+        let mut open = egui::Popup::is_id_open(&ctx, popup_id);
+        let hit = cache_hit_percent(&summary);
+        let cache_text = match hit {
+            Some(percent) => format!("{} {}%", t!("缓存"), percent),
+            None => format!("{} —", t!("缓存")),
+        };
+        let text = format!(
+            "Σ {} · {}",
+            crate::modules::format_compact(summary.total_tokens),
+            cache_text
+        );
+        let color = if open {
+            palette.label_primary
+        } else {
+            palette.label_secondary
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, theme.font_id(TextRole::Caption), color);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::Vec2::new(galley.size().x + 18.0, 24.0),
+            egui::Sense::click(),
+        );
+        let hovered_or_open = response.hovered() || open;
+        if hovered_or_open {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(6), palette.surface_inset);
+        }
+        ui.painter().galley(
+            egui::Pos2::new(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("会话用量")));
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(t!("会话用量"));
+        if response.clicked() {
+            if open {
+                egui::Popup::close_id(&ctx, popup_id);
+            } else {
+                egui::Popup::open_id(&ctx, popup_id);
+            }
+            open = !open;
+        }
+        if !open {
+            return;
+        }
+        let model_id = self
+            .current()
+            .and_then(|session| session.model_id.clone())
+            .unwrap_or_default();
+        let window = self.model_context_window(&model_id);
+        let latest = self.latest_prompt_tokens(&summary);
+        let percent = if window > 0 {
+            ((latest as f64 / window as f64) * 100.0).round() as i64
+        } else {
+            0
+        };
+        let turns = if summary.turn_count > 0 {
+            summary.turn_count
+        } else {
+            self.turns.len() as i64
+        };
+        let frame = egui::Frame::new()
+            .fill(palette.bg_base)
+            .stroke(egui::Stroke::new(1.0, palette.elevation_ring))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 16],
+                blur: 32,
+                spread: 0,
+                color: palette.shadow_far,
+            });
+        let mut open_details = false;
+        egui::Popup::new(popup_id, ctx.clone(), &response, response.layer_id)
+            .open_memory(None)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_END)
+            .width(300.0)
+            .frame(frame)
+            .show(|ui| {
+                ui.set_width(276.0);
+                ui.label(
+                    RichText::new(t!("会话用量"))
+                        .font(theme.medium_font(13.0))
+                        .strong()
+                        .color(palette.label_primary),
+                );
+                ui.add_space(6.0);
+                inspector_kv(
+                    ui,
+                    t!("总 Tokens"),
+                    &crate::modules::format_compact(summary.total_tokens),
+                );
+                inspector_kv(
+                    ui,
+                    t!("输入 / 输出"),
+                    &format!(
+                        "{} / {}",
+                        crate::modules::format_compact(summary.prompt_tokens),
+                        crate::modules::format_compact(summary.completion_tokens)
+                    ),
+                );
+                inspector_kv(
+                    ui,
+                    t!("缓存命中率"),
+                    &hit.map(|value| format!("{value}%"))
+                        .unwrap_or_else(|| "—".to_owned()),
+                );
+                if summary.cache_read_tokens > 0 {
+                    inspector_kv(
+                        ui,
+                        t!("缓存读取"),
+                        &crate::modules::format_compact(summary.cache_read_tokens),
+                    );
+                }
+                if summary.cache_creation_tokens > 0 {
+                    inspector_kv(
+                        ui,
+                        t!("缓存写入"),
+                        &crate::modules::format_compact(summary.cache_creation_tokens),
+                    );
+                }
+                inspector_kv(
+                    ui,
+                    t!("调用 / 回合"),
+                    &format!("{} / {}", summary.call_count, turns),
+                );
+                if summary.avg_turn_tokens > 0 {
+                    inspector_kv(
+                        ui,
+                        t!("平均每回合"),
+                        &crate::modules::format_compact(summary.avg_turn_tokens),
+                    );
+                }
+                if summary.max_prompt_tokens > 0 {
+                    inspector_kv(
+                        ui,
+                        t!("峰值输入"),
+                        &crate::modules::format_compact(summary.max_prompt_tokens),
+                    );
+                }
+                inspector_kv(
+                    ui,
+                    t!("上下文"),
+                    &format!(
+                        "{} / {} · {}%",
+                        crate::modules::format_compact(latest),
+                        crate::modules::format_compact(window),
+                        percent
+                    ),
+                );
+                if !model_id.is_empty() {
+                    inspector_kv(ui, t!("模型"), &model_id);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if Button::new(t!("查看用量详情"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        open_details = true;
+                    }
+                });
+            });
+        if open_details {
+            egui::Popup::close_id(&ctx, popup_id);
+            self.open_right_tab(TAB_INSPECTOR);
         }
     }
 
@@ -6335,7 +7372,7 @@ impl NativeApp {
         // / raw ID live in the inspector and composer tray, not here.
         ui.horizontal(|ui| {
             let full_title = Self::session_title(&session);
-            let title_max = (ui.available_width() - 300.0).max(120.0);
+            let title_max = (ui.available_width() - 440.0).max(120.0);
             let shown_title =
                 clamp_text_width(ui, full_title, &theme.font_id(TextRole::Title), title_max);
             ui.add(egui::Label::new(
@@ -6409,6 +7446,7 @@ impl NativeApp {
                             self.create_snapshots();
                         }
                     });
+                self.session_usage_chip(ui, theme);
             });
         });
         ui.add_space(16.0);
@@ -7361,9 +8399,16 @@ impl NativeApp {
         if usage.total_tokens > 0 {
             stats.push(format!(
                 "{} {} tokens",
-                t!("累计"),
+                t!("本轮"),
                 crate::modules::format_compact(usage.total_tokens)
             ));
+        }
+        if let Some(hit) = cache_hit_percent_for_counts(
+            usage.prompt_tokens,
+            usage.cache_read_tokens,
+            usage.cache_creation_tokens,
+        ) {
+            stats.push(format!("{} {}%", t!("缓存"), hit));
         }
         let mut detail = Vec::new();
         if usage.prompt_tokens > 0 || usage.completion_tokens > 0 {
@@ -7841,7 +8886,6 @@ impl NativeApp {
                                 t!("模型"),
                                 &[
                                     (0, Icon::Sliders, t!("提供商")),
-                                    (1, Icon::Code, t!("模型参数")),
                                     (2, Icon::Search, t!("搜索")),
                                 ],
                             ),
@@ -7887,7 +8931,6 @@ impl NativeApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| match current {
                                 0 => self.settings_providers(ui, theme),
-                                1 => self.settings_models(ui, theme),
                                 2 => self.settings_search(ui, theme),
                                 3 => self.settings_runtime(ui, theme),
                                 4 => self.settings_channel(ui, theme, "weixin", t!("微信")),
@@ -7906,6 +8949,13 @@ impl NativeApp {
         self.settings_tab = tab;
         if refresh {
             self.llm_configs.clear();
+            self.search_cfg.reset();
+            self.search_form = crate::api::SearchConfigDto::default();
+            self.search_existing_key.clear();
+            self.app_cfg.reset();
+            self.runtime_json = serde_json::Value::Null;
+            self.runtime_loaded = false;
+            self.runtime_status.reset();
             self.load_settings();
         }
         if back {
@@ -7913,12 +8963,30 @@ impl NativeApp {
         }
     }
     fn settings_about(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("关于"), "");
-        let version = crate::updater::APP_VERSION;
-        crate::modules::section(ui, theme, "Danmo Work", "", |ui| {
-            crate::modules::info_row(ui, theme, t!("版本"), version);
-            ui.add_space(10.0);
+        crate::modules::pane_title(ui, theme, t!("关于"), t!("连接状态、版本与更新。"));
+        crate::modules::section(ui, theme, t!("连接"), "", |ui| {
             crate::modules::info_row(ui, theme, t!("后端"), self.api.base());
+            ui.add_space(10.0);
+            crate::modules::info_row(
+                ui,
+                theme,
+                t!("连接"),
+                if !self.network {
+                    "演示数据"
+                } else if self.stream_alive {
+                    "SSE 已连接"
+                } else {
+                    "未连接"
+                },
+            );
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("版本"), crate::updater::APP_VERSION);
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("会话"), &self.sessions.len().to_string());
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("项目"), &self.projects.len().to_string());
+            ui.add_space(10.0);
+            crate::modules::info_row(ui, theme, t!("模型"), &self.models.len().to_string());
         });
         ui.add_space(12.0);
 
@@ -8005,90 +9073,1099 @@ impl NativeApp {
     }
 
     fn settings_search(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("搜索"), t!("联网搜索服务；留空则不启用。"));
-        let api = self.api.clone();
-        let ctx = self.ctx.clone();
-        self.search_cfg.ensure(&ctx, move || api.search_config());
-        if self.search_form.provider.is_empty() {
-            if let Some(cfg) = self.search_cfg.value() {
-                self.search_form = cfg.clone();
+        crate::modules::pane_title(
+            ui,
+            theme,
+            t!("联网搜索"),
+            t!("搜索服务用于 web_search / web_fetch；配置后会替换内置的免费搜索。"),
+        );
+        if self.network {
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.search_cfg.ensure(&ctx, move || api.search_config());
+            if let Some(error) = self.search_cfg.error().cloned() {
+                Notice::danger(t!("读取搜索配置失败"))
+                    .body(error.as_str())
+                    .show(ui);
+                ui.add_space(12.0);
             }
+            if self.search_form.provider.is_empty() {
+                if let Some(cfg) = self.search_cfg.value().cloned() {
+                    self.search_existing_key = cfg.api_key.clone();
+                    self.search_form = cfg;
+                    self.search_form.api_key.clear();
+                }
+            }
+        } else if self.search_form.provider.is_empty() {
+            self.search_form = crate::api::SearchConfigDto {
+                provider: "duckduckgo".to_owned(),
+                timeout_ms: 15_000,
+                max_results: 8,
+                html_fallback: Some(true),
+                ..Default::default()
+            };
         }
         let mut save = false;
         crate::modules::section(ui, theme, t!("搜索服务"), "", |ui| {
-            crate::modules::setting_row(ui, theme, "Provider", "", |ui| {
-                TextInput::new(&mut self.search_form.provider)
-                    .accessible_name("Provider")
-                    .show(ui)
+            let options: Vec<(String, &str)> = SEARCH_PROVIDERS
+                .iter()
+                .map(|meta| (meta.value.to_owned(), meta.label))
+                .collect();
+            crate::modules::setting_row(ui, theme, t!("搜索提供商"), "", |ui| {
+                Select::new(
+                    "native-search-provider",
+                    &mut self.search_form.provider,
+                    &options,
+                )
+                .width(ui.available_width())
+                .show(ui)
             });
-            ui.add_space(12.0);
-            crate::modules::setting_row(ui, theme, "Base URL", "", |ui| {
-                TextInput::new(&mut self.search_form.base_url)
-                    .accessible_name("Base URL")
-                    .show(ui)
-            });
-            ui.add_space(12.0);
-            crate::modules::setting_row(ui, theme, "Max Results", "", |ui| {
-                let mut max = self.search_form.max_results as f32;
-                if Slider::new(&mut max)
-                    .range(1.0, 20.0)
-                    .step(1.0)
-                    .show(ui)
-                    .changed()
-                {
-                    self.search_form.max_results = max as i64;
+            let meta = search_provider_meta(&self.search_form.provider);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(crate::i18n::tr(meta.hint))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+                if let Some(url) = meta.docs {
+                    ui.hyperlink_to(
+                        if meta.needs_base {
+                            t!("查看文档")
+                        } else {
+                            t!("获取 API Key")
+                        },
+                        url,
+                    );
                 }
+            });
+            if meta.needs_key {
+                ui.add_space(12.0);
+                crate::modules::setting_row(ui, theme, t!("API Key"), "", |ui| {
+                    let placeholder = if self.search_existing_key.is_empty() {
+                        t!("此提供商必填")
+                    } else {
+                        t!("留空则保留原密钥")
+                    };
+                    TextInput::new(&mut self.search_form.api_key)
+                        .accessible_name("API Key")
+                        .placeholder(placeholder)
+                        .show(ui);
+                });
+            }
+            if meta.needs_base {
+                ui.add_space(12.0);
+                crate::modules::setting_row(
+                    ui,
+                    theme,
+                    "Base URL",
+                    t!("必填 — 你的 SearXNG 实例地址"),
+                    |ui| {
+                        TextInput::new(&mut self.search_form.base_url)
+                            .accessible_name("Base URL")
+                            .placeholder("https://searxng.example.com")
+                            .show(ui)
+                    },
+                );
+            }
+            ui.add_space(12.0);
+            Collapse::new("native-search-advanced", t!("高级选项")).show(ui, |ui| {
+                if meta.optional_base {
+                    crate::modules::setting_row(
+                        ui,
+                        theme,
+                        t!("Base URL（可选）"),
+                        t!("留空使用默认站点。"),
+                        |ui| {
+                            TextInput::new(&mut self.search_form.base_url)
+                                .accessible_name("Base URL（可选）")
+                                .placeholder("https://html.duckduckgo.com/html")
+                                .show(ui)
+                        },
+                    );
+                    ui.add_space(12.0);
+                }
+                crate::modules::setting_row(ui, theme, t!("HTTP 代理"), "", |ui| {
+                    TextInput::new(&mut self.search_form.proxy)
+                        .accessible_name("HTTP 代理")
+                        .placeholder("http://127.0.0.1:7890")
+                        .show(ui)
+                });
+                ui.add_space(12.0);
+                crate::modules::setting_row(ui, theme, "User-Agent", "", |ui| {
+                    TextInput::new(&mut self.search_form.user_agent)
+                        .accessible_name("User-Agent")
+                        .placeholder(t!("留空则使用默认 Chrome UA"))
+                        .show(ui)
+                });
+                ui.add_space(12.0);
+                crate::modules::setting_row(ui, theme, t!("超时"), "", |ui| {
+                    let mut timeout = self.search_form.timeout_ms.clamp(1000, 60000) as f32;
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 90.0).max(80.0);
+                        if Slider::new(&mut timeout)
+                            .range(1000.0, 60000.0)
+                            .step(1000.0)
+                            .show_value(false)
+                            .width(width)
+                            .show(ui)
+                            .changed()
+                        {
+                            self.search_form.timeout_ms = timeout as i64;
+                        }
+                        ui.label(
+                            RichText::new(format!("{}ms", self.search_form.timeout_ms))
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::MonoSmall))
+                                .color(theme.palette.label_secondary),
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+                crate::modules::setting_row(ui, theme, t!("最大结果数"), "", |ui| {
+                    let mut max = self.search_form.max_results.clamp(1, 10) as f32;
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 60.0).max(80.0);
+                        if Slider::new(&mut max)
+                            .range(1.0, 10.0)
+                            .step(1.0)
+                            .show_value(false)
+                            .width(width)
+                            .show(ui)
+                            .changed()
+                        {
+                            self.search_form.max_results = max as i64;
+                        }
+                        ui.label(
+                            RichText::new(self.search_form.max_results.to_string())
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::MonoSmall))
+                                .color(theme.palette.label_secondary),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                let mut html_fallback = self.search_form.html_fallback.unwrap_or(true);
+                crate::modules::setting_toggle(
+                    ui,
+                    theme,
+                    t!("HTML 回退"),
+                    t!("当 API 提供商失败或无结果时，回退到 DuckDuckGo/Bing HTML 搜索。"),
+                    &mut html_fallback,
+                );
+                self.search_form.html_fallback = Some(html_fallback);
             });
         });
         crate::modules::bottom_bar(ui, theme, "⌘S 保存", |ui| {
-            if Button::primary("保存").show(ui).clicked() {
+            if Button::primary(t!("保存")).show(ui).clicked() {
                 save = true;
             }
         });
         if save {
-            let body = serde_json::to_value(&self.search_form).unwrap_or_default();
-            if self.network {
-                let api = self.api.clone();
-                let ctx = self.ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = api.put_search_config(body);
-                    ctx.request_repaint();
-                });
+            let meta = search_provider_meta(&self.search_form.provider);
+            let effective_key = if self.search_form.api_key.trim().is_empty() {
+                self.search_existing_key.clone()
+            } else {
+                self.search_form.api_key.trim().to_owned()
+            };
+            if self.search_form.provider.is_empty() {
+                self.toasts.warning(&self.ctx, t!("请选择搜索提供商"));
+            } else if meta.needs_key && effective_key.is_empty() {
+                self.toasts.warning(&self.ctx, t!("此提供商需要 API Key"));
+            } else if meta.needs_base && self.search_form.base_url.trim().is_empty() {
+                self.toasts
+                    .warning(&self.ctx, t!("请填写 SearXNG 实例地址"));
+            } else {
+                let mut body = self.search_form.clone();
+                body.api_key = effective_key.clone();
+                body.timeout_ms = body.timeout_ms.clamp(1000, 60000);
+                body.max_results = body.max_results.clamp(1, 10);
+                self.search_existing_key = effective_key;
+                self.search_form.api_key.clear();
+                if self.network {
+                    let api = self.api.clone();
+                    let tx = self.tx.clone();
+                    let ctx = self.ctx.clone();
+                    let payload = serde_json::to_value(&body).unwrap_or_default();
+                    std::thread::spawn(move || {
+                        let message = match api.put_search_config(payload) {
+                            Ok(()) => Loaded::Toast {
+                                success: true,
+                                message: t!("搜索配置已保存").to_owned(),
+                            },
+                            Err(error) => Loaded::Toast {
+                                success: false,
+                                message: error,
+                            },
+                        };
+                        let _ = tx.send(message);
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.toasts.success(&self.ctx, t!("已保存搜索配置"));
+                }
             }
-            self.toasts.success(&self.ctx, "已保存搜索配置");
         }
     }
+
     fn settings_runtime(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("运行时"), t!("来自后端配置，只读。"));
-        let api = self.api.clone();
-        let ctx = self.ctx.clone();
-        self.app_cfg.ensure(&ctx, move || api.app_config());
-        let cfg = self.app_cfg.value().cloned().unwrap_or_default();
-        let runtime = &cfg["runtime"];
-        crate::modules::section(ui, theme, t!("运行时"), "", |ui| {
-            if let Some(obj) = runtime.as_object() {
-                if obj.is_empty() {
-                    ui.label(
-                        RichText::new("无运行时配置")
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_tertiary),
+        crate::modules::pane_title(
+            ui,
+            theme,
+            t!("运行时"),
+            t!("配置 Turn 循环、团队协作、沙箱、浏览器、桌面控制与上下文压缩。"),
+        );
+        if self.network {
+            let api = self.api.clone();
+            let ctx = self.ctx.clone();
+            self.app_cfg.ensure(&ctx, move || api.app_config());
+            if let Some(error) = self.app_cfg.error().cloned() {
+                Notice::danger(t!("读取运行时配置失败"))
+                    .body(error.as_str())
+                    .show(ui);
+                ui.add_space(12.0);
+            }
+            if !self.runtime_loaded {
+                if let Some(cfg) = self.app_cfg.value() {
+                    self.runtime_json = cfg
+                        .get("runtime")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    self.runtime_loaded = true;
+                }
+            }
+            let api = self.api.clone();
+            self.runtime_status.ensure(&ctx, move || {
+                let mut map = serde_json::Map::new();
+                for (key, path) in [
+                    ("sandbox", "/sandbox/status"),
+                    ("environment", "/environment/status"),
+                    ("browser", "/browser/status"),
+                    ("computer", "/computer/status"),
+                ] {
+                    let value = api.get_json::<serde_json::Value>(path).unwrap_or_default();
+                    map.insert(key.to_owned(), value);
+                }
+                Ok(serde_json::Value::Object(map))
+            });
+        } else if !self.runtime_loaded {
+            self.runtime_json = demo_runtime();
+            self.runtime_loaded = true;
+            self.runtime_status.set(demo_runtime_status());
+        }
+        if !self.runtime_loaded {
+            for _ in 0..5 {
+                Skeleton::new(ui.available_width(), 14.0).show(ui);
+                ui.add_space(10.0);
+            }
+            return;
+        }
+        let mut runtime = self.runtime_json.clone();
+        let status = self.runtime_status.value().cloned().unwrap_or_default();
+        let mut save = false;
+        let mut download_tar: Option<(String, String)> = None;
+
+        crate::modules::section(
+            ui,
+            theme,
+            t!("Turn 循环"),
+            t!("控制每次 Turn 的最大步骤、LLM 失败上限和死循环阈值。"),
+            |ui| {
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("死循环阈值"),
+                    "turn.doomLoopThreshold",
+                    &mut runtime,
+                    1.0,
+                    50.0,
+                    1.0,
+                    "",
+                );
+                ui.add_space(12.0);
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("默认最大步数"),
+                    "turn.maxStepsDefault",
+                    &mut runtime,
+                    5.0,
+                    500.0,
+                    1.0,
+                    "",
+                );
+                ui.add_space(12.0);
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("连续 LLM 失败上限"),
+                    "turn.maxLLMFailures",
+                    &mut runtime,
+                    1.0,
+                    20.0,
+                    1.0,
+                    "",
+                );
+                ui.add_space(12.0);
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("LLM HTTP 超时"),
+                    "turn.llmHttpTimeoutSec",
+                    &mut runtime,
+                    60.0,
+                    1800.0,
+                    30.0,
+                    "s",
+                );
+            },
+        );
+        ui.add_space(12.0);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("团队协作"),
+            t!("控制团队模式下子 Agent 委托的最大深度。"),
+            |ui| {
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("最大委托深度"),
+                    "team.maxDelegationDepth",
+                    &mut runtime,
+                    1.0,
+                    10.0,
+                    1.0,
+                    "",
+                );
+            },
+        );
+        ui.add_space(12.0);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("记忆与知识库"),
+            t!("控制每次 Turn 召回的记忆和知识库搜索数量。"),
+            |ui| {
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("记忆召回数量"),
+                    "memory.readTopK",
+                    &mut runtime,
+                    1.0,
+                    20.0,
+                    1.0,
+                    "",
+                );
+                ui.add_space(12.0);
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("知识库搜索数量"),
+                    "knowledge.searchTopK",
+                    &mut runtime,
+                    1.0,
+                    20.0,
+                    1.0,
+                    "",
+                );
+                ui.add_space(12.0);
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("章节合并预算"),
+                    "knowledge.chapterMaxTokens",
+                    &mut runtime,
+                    128.0,
+                    2048.0,
+                    64.0,
+                    "",
+                );
+                ui.add_space(12.0);
+                let mut hybrid = rt_bool(&runtime, "knowledge.vectorHybrid", false);
+                if crate::modules::setting_toggle(
+                    ui,
+                    theme,
+                    t!("向量混合检索"),
+                    t!("在 BM25 之外启用向量召回。"),
+                    &mut hybrid,
+                ) {
+                    rt_set(
+                        &mut runtime,
+                        "knowledge.vectorHybrid",
+                        serde_json::json!(hybrid),
                     );
                 }
-                for (index, (key, value)) in obj.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(10.0);
-                    }
-                    crate::modules::info_row(ui, theme, key.as_str(), &value.to_string());
-                }
-            } else {
-                ui.label(
-                    RichText::new("无运行时配置")
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_tertiary),
+            },
+        );
+        ui.add_space(12.0);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("本地工具"),
+            t!("限制单次工具结果进入上下文的最大长度。"),
+            |ui| {
+                runtime_slider_row(
+                    ui,
+                    theme,
+                    t!("工具输出上限（字符）"),
+                    "tools.maxOutputChars",
+                    &mut runtime,
+                    5000.0,
+                    200000.0,
+                    5000.0,
+                    "",
                 );
+            },
+        );
+        ui.add_space(12.0);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("审批"),
+            t!("自动批准以及权限模式。"),
+            |ui| {
+                let mut auto_approve = rt_bool(&runtime, "autoApprove", false);
+                if crate::modules::setting_toggle(
+                    ui,
+                    theme,
+                    t!("自动批准"),
+                    t!("强沙箱下跳过多数等待，但不会跳过危险命令。"),
+                    &mut auto_approve,
+                ) {
+                    rt_set(&mut runtime, "autoApprove", serde_json::json!(auto_approve));
+                }
+                ui.add_space(12.0);
+                crate::modules::setting_row(ui, theme, t!("权限模式"), "", |ui| {
+                    let modes = [
+                        ("discuss".to_owned(), t!("讨论")),
+                        ("plan".to_owned(), t!("计划")),
+                        ("interactive".to_owned(), t!("交互")),
+                        ("auto".to_owned(), t!("自动")),
+                    ];
+                    let mut current = rt_string(&runtime, "permissionMode", "interactive");
+                    if Select::new("native-runtime-permission", &mut current, &modes)
+                        .width(ui.available_width())
+                        .show(ui)
+                        .changed()
+                    {
+                        rt_set(&mut runtime, "permissionMode", serde_json::json!(current));
+                    }
+                });
+            },
+        );
+        ui.add_space(12.0);
+        let sandbox_enabled = rt_bool(&runtime, "sandbox.enabled", true);
+        let sandbox_backend = rt_string(&runtime, "sandbox.backend", "");
+        let container_backend = matches!(
+            sandbox_backend.as_str(),
+            "podman" | "docker" | "apple-container"
+        );
+        crate::modules::section(
+            ui,
+            theme,
+            t!("沙箱"),
+            t!("限制文件系统与网络访问；容器后端可隔离命令执行。"),
+            |ui| {
+                let mut enabled = sandbox_enabled;
+                if crate::modules::setting_toggle(ui, theme, t!("启用沙箱"), "", &mut enabled) {
+                    rt_set(&mut runtime, "sandbox.enabled", serde_json::json!(enabled));
+                }
+                if !enabled {
+                    return;
+                }
+                ui.add_space(12.0);
+                crate::modules::setting_row(ui, theme, t!("后端"), "", |ui| {
+                    let mut options = vec![
+                        (String::new(), t!("自动")),
+                        ("seatbelt".to_owned(), "seatbelt"),
+                        ("podman".to_owned(), "podman"),
+                        ("docker".to_owned(), "docker"),
+                        ("apple-container".to_owned(), "apple-container"),
+                    ];
+                    if !options.iter().any(|(value, _)| value == &sandbox_backend) {
+                        options.push((sandbox_backend.clone(), sandbox_backend.as_str()));
+                    }
+                    let mut current = sandbox_backend.clone();
+                    if Select::new("native-runtime-sandbox-backend", &mut current, &options)
+                        .width(ui.available_width())
+                        .show(ui)
+                        .changed()
+                    {
+                        rt_set(&mut runtime, "sandbox.backend", serde_json::json!(current));
+                    }
+                });
+                ui.add_space(12.0);
+                ui.columns(2, |columns| {
+                    crate::modules::field(&mut columns[0], theme, t!("沙箱模式"), "", |ui| {
+                        let modes = [
+                            ("read-only".to_owned(), t!("只读")),
+                            ("workspace-write".to_owned(), t!("工作区可写")),
+                            ("danger-full-access".to_owned(), t!("完全访问")),
+                        ];
+                        let mut current = rt_string(&runtime, "sandbox.mode", "workspace-write");
+                        if Select::new("native-runtime-sandbox-mode", &mut current, &modes)
+                            .width(ui.available_width())
+                            .show(ui)
+                            .changed()
+                        {
+                            rt_set(&mut runtime, "sandbox.mode", serde_json::json!(current));
+                        }
+                    });
+                    crate::modules::field(&mut columns[1], theme, t!("网络"), "", |ui| {
+                        let networks = [
+                            ("deny".to_owned(), t!("禁止")),
+                            ("allowlist".to_owned(), t!("仅白名单")),
+                            ("allow".to_owned(), t!("允许")),
+                        ];
+                        let mut current = rt_string(&runtime, "sandbox.network", "deny");
+                        if Select::new("native-runtime-sandbox-network", &mut current, &networks)
+                            .width(ui.available_width())
+                            .show(ui)
+                            .changed()
+                        {
+                            rt_set(&mut runtime, "sandbox.network", serde_json::json!(current));
+                        }
+                    });
+                });
+                if rt_string(&runtime, "sandbox.network", "deny") == "allowlist" {
+                    ui.add_space(12.0);
+                    let mut domains =
+                        rt_string_list(&runtime, "sandbox.allowlistDomains").join("\n");
+                    crate::modules::field(
+                        ui,
+                        theme,
+                        t!("允许的域名"),
+                        t!("每行一个域名，支持 *.example.com。"),
+                        |ui| {
+                            let mut text = domains.clone();
+                            if TextInput::new(&mut text)
+                                .accessible_name("允许的域名")
+                                .multiline(5)
+                                .show(ui)
+                                .changed()
+                            {
+                                domains = text;
+                            }
+                        },
+                    );
+                    let mut apply_preset: Option<&[&str]> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        if Button::new(t!("开发依赖"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            apply_preset = Some(ALLOWLIST_DEV_DEPS);
+                        }
+                        if Button::new(t!("Web 搜索"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            apply_preset = Some(ALLOWLIST_WEB_SEARCH);
+                        }
+                    });
+                    if let Some(preset) = apply_preset {
+                        let mut current: Vec<String> = domains
+                            .split(['\n', ','])
+                            .map(|item| item.trim().to_owned())
+                            .filter(|item| !item.is_empty())
+                            .collect();
+                        for domain in preset {
+                            if !current.iter().any(|item| item.eq_ignore_ascii_case(domain)) {
+                                current.push((*domain).to_owned());
+                            }
+                        }
+                        domains = current.join("\n");
+                        rt_set(
+                            &mut runtime,
+                            "sandbox.network",
+                            serde_json::json!("allowlist"),
+                        );
+                    }
+                    let list: Vec<String> = domains
+                        .split(['\n', ','])
+                        .map(|item| item.trim().to_owned())
+                        .filter(|item| !item.is_empty())
+                        .collect();
+                    rt_set(
+                        &mut runtime,
+                        "sandbox.allowlistDomains",
+                        serde_json::json!(list),
+                    );
+                }
+                if container_backend {
+                    ui.add_space(12.0);
+                    ui.columns(2, |columns| {
+                        crate::modules::field(
+                            &mut columns[0],
+                            theme,
+                            t!("环境镜像"),
+                            "",
+                            |ui| {
+                                let profiles = [
+                                    ("cli".to_owned(), "CLI"),
+                                    ("desktop".to_owned(), t!("桌面")),
+                                ];
+                                let mut current = rt_string(&runtime, "sandbox.profile", "cli");
+                                if Select::new(
+                                    "native-runtime-env-profile",
+                                    &mut current,
+                                    &profiles,
+                                )
+                                .width(ui.available_width())
+                                .show(ui)
+                                .changed()
+                                {
+                                    rt_set(
+                                        &mut runtime,
+                                        "sandbox.profile",
+                                        serde_json::json!(current),
+                                    );
+                                }
+                            },
+                        );
+                        crate::modules::field(
+                            &mut columns[1],
+                            theme,
+                            t!("工作区挂载"),
+                            "",
+                            |ui| {
+                                let mut value = rt_string(&runtime, "sandbox.workspaceMount", "");
+                                if TextInput::new(&mut value)
+                                    .accessible_name("工作区挂载")
+                                    .placeholder("/workspace")
+                                    .show(ui)
+                                    .changed()
+                                {
+                                    rt_set(
+                                        &mut runtime,
+                                        "sandbox.workspaceMount",
+                                        serde_json::json!(value),
+                                    );
+                                }
+                            },
+                        );
+                    });
+                    let profile = rt_string(&runtime, "sandbox.profile", "cli");
+                    if profile == "desktop" {
+                        ui.add_space(12.0);
+                        runtime_number_row(
+                            ui,
+                            theme,
+                            t!("桌面宽度"),
+                            "sandbox.desktopWidth",
+                            &mut runtime,
+                            640.0,
+                            3840.0,
+                            1.0,
+                        );
+                        ui.add_space(12.0);
+                        runtime_number_row(
+                            ui,
+                            theme,
+                            t!("桌面高度"),
+                            "sandbox.desktopHeight",
+                            &mut runtime,
+                            480.0,
+                            2160.0,
+                            1.0,
+                        );
+                        ui.add_space(12.0);
+                        runtime_number_row(
+                            ui,
+                            theme,
+                            t!("截图最大边"),
+                            "sandbox.desktopMaxShotEdge",
+                            &mut runtime,
+                            256.0,
+                            2048.0,
+                            1.0,
+                        );
+                    }
+                    ui.add_space(12.0);
+                    ui.columns(2, |columns| {
+                        crate::modules::field(&mut columns[0], theme, t!("镜像"), "", |ui| {
+                            let mut value = rt_string(&runtime, "sandbox.image", "");
+                            if TextInput::new(&mut value)
+                                .accessible_name("镜像")
+                                .placeholder("danmo-work-env:latest")
+                                .show(ui)
+                                .changed()
+                            {
+                                rt_set(&mut runtime, "sandbox.image", serde_json::json!(value));
+                            }
+                        });
+                        crate::modules::field(
+                            &mut columns[1],
+                            theme,
+                            t!("离线镜像包"),
+                            "",
+                            |ui| {
+                                let mut value = rt_string(&runtime, "sandbox.tarPath", "");
+                                if TextInput::new(&mut value)
+                                    .accessible_name("离线镜像包")
+                                    .placeholder("~/.danmo-work/env/*.tar.gz")
+                                    .show(ui)
+                                    .changed()
+                                {
+                                    rt_set(
+                                        &mut runtime,
+                                        "sandbox.tarPath",
+                                        serde_json::json!(value),
+                                    );
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(12.0);
+                    ui.columns(2, |columns| {
+                        crate::modules::field(&mut columns[0], theme, t!("CPU"), "", |ui| {
+                            let mut value = rt_string(&runtime, "sandbox.resources.cpus", "");
+                            if TextInput::new(&mut value)
+                                .accessible_name("CPU")
+                                .placeholder("2")
+                                .show(ui)
+                                .changed()
+                            {
+                                rt_set(
+                                    &mut runtime,
+                                    "sandbox.resources.cpus",
+                                    serde_json::json!(value),
+                                );
+                            }
+                        });
+                        crate::modules::field(&mut columns[1], theme, t!("内存"), "", |ui| {
+                            let mut value = rt_string(&runtime, "sandbox.resources.memory", "");
+                            if TextInput::new(&mut value)
+                                .accessible_name("内存")
+                                .placeholder("4g")
+                                .show(ui)
+                                .changed()
+                            {
+                                rt_set(
+                                    &mut runtime,
+                                    "sandbox.resources.memory",
+                                    serde_json::json!(value),
+                                );
+                            }
+                        });
+                    });
+                    let (variants_key, profile) = if profile == "desktop" {
+                        ("desktopTarVariants", "desktop")
+                    } else {
+                        ("tarVariants", "cli")
+                    };
+                    if let Some(variants) = status
+                        .get("environment")
+                        .and_then(|value| value.get(variants_key))
+                        .and_then(|value| value.as_array())
+                    {
+                        for variant in variants {
+                            let arch = variant.get("arch").and_then(|v| v.as_str()).unwrap_or("");
+                            let present = variant
+                                .get("present")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let recommended = variant
+                                .get("recommended")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            ui.horizontal(|ui| {
+                                let label = if present {
+                                    format!("{} {arch}", t!("重新下载镜像包"))
+                                } else {
+                                    format!("{} {arch}", t!("下载镜像包"))
+                                };
+                                if Button::new(label.as_str())
+                                    .size(ControlSize::Small)
+                                    .enabled(self.runtime_downloading.is_none())
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    download_tar = Some((arch.to_owned(), profile.to_owned()));
+                                }
+                                if recommended {
+                                    Badge::new(t!("推荐")).bordered(false).show(ui);
+                                }
+                                if present {
+                                    if let Some(bytes) =
+                                        variant.get("bytes").and_then(|v| v.as_i64())
+                                    {
+                                        ui.label(
+                                            RichText::new(format_size_bytes(bytes))
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Caption),
+                                                )
+                                                .color(theme.palette.label_tertiary),
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                runtime_status_block(ui, theme, t!("沙箱状态"), status.get("sandbox"));
+            },
+        );
+        ui.add_space(12.0);
+        let browser_enabled = rt_bool(&runtime, "browser.enabled", true);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("无头浏览器"),
+            t!("web_search / web_fetch 与页面自动化使用的浏览器。"),
+            |ui| {
+                let mut enabled = browser_enabled;
+                if crate::modules::setting_toggle(ui, theme, t!("启用浏览器"), "", &mut enabled)
+                {
+                    rt_set(&mut runtime, "browser.enabled", serde_json::json!(enabled));
+                }
+                if enabled {
+                    ui.add_space(12.0);
+                    ui.columns(2, |columns| {
+                        crate::modules::field(
+                            &mut columns[0],
+                            theme,
+                            t!("可执行文件"),
+                            "",
+                            |ui| {
+                                let mut value = rt_string(&runtime, "browser.executablePath", "");
+                                if TextInput::new(&mut value)
+                                    .accessible_name("可执行文件")
+                                    .placeholder("/Applications/Google Chrome.app/…")
+                                    .show(ui)
+                                    .changed()
+                                {
+                                    rt_set(
+                                        &mut runtime,
+                                        "browser.executablePath",
+                                        serde_json::json!(value),
+                                    );
+                                }
+                            },
+                        );
+                        crate::modules::field(&mut columns[1], theme, "CDP URL", "", |ui| {
+                            let mut value = rt_string(&runtime, "browser.cdpUrl", "");
+                            if TextInput::new(&mut value)
+                                .accessible_name("CDP URL")
+                                .placeholder("http://127.0.0.1:9222")
+                                .show(ui)
+                                .changed()
+                            {
+                                rt_set(&mut runtime, "browser.cdpUrl", serde_json::json!(value));
+                            }
+                        });
+                    });
+                    runtime_status_block(ui, theme, t!("浏览器状态"), status.get("browser"));
+                }
+            },
+        );
+        ui.add_space(12.0);
+        let computer_enabled = rt_bool(&runtime, "computer.enabled", false);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("桌面控制 (Computer Use)"),
+            t!("允许 Agent 截屏并操作桌面。"),
+            |ui| {
+                let mut enabled = computer_enabled;
+                if crate::modules::setting_toggle(ui, theme, t!("启用桌面控制"), "", &mut enabled)
+                {
+                    rt_set(&mut runtime, "computer.enabled", serde_json::json!(enabled));
+                }
+                if enabled {
+                    ui.add_space(12.0);
+                    crate::modules::setting_row(ui, theme, t!("目标"), "", |ui| {
+                        let targets = [
+                            ("auto".to_owned(), t!("自动")),
+                            ("host".to_owned(), t!("宿主机")),
+                            ("sandbox".to_owned(), t!("沙箱")),
+                        ];
+                        let mut current = rt_string(&runtime, "computer.target", "auto");
+                        if Select::new("native-runtime-computer-target", &mut current, &targets)
+                            .width(ui.available_width())
+                            .show(ui)
+                            .changed()
+                        {
+                            rt_set(&mut runtime, "computer.target", serde_json::json!(current));
+                        }
+                    });
+                    ui.add_space(12.0);
+                    crate::modules::setting_row(ui, theme, t!("显示器"), "", |ui| {
+                        let mut value = rt_string(&runtime, "computer.display", "");
+                        if TextInput::new(&mut value)
+                            .accessible_name("显示器")
+                            .placeholder(":0")
+                            .show(ui)
+                            .changed()
+                        {
+                            rt_set(&mut runtime, "computer.display", serde_json::json!(value));
+                        }
+                    });
+                    runtime_status_block(ui, theme, t!("桌面控制状态"), status.get("computer"));
+                }
+            },
+        );
+        ui.add_space(12.0);
+        let compaction_enabled = rt_bool(&runtime, "compaction.enabled", true);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("上下文压缩"),
+            t!("上下文接近模型窗口上限时自动压缩历史。"),
+            |ui| {
+                let mut enabled = compaction_enabled;
+                if crate::modules::setting_toggle(ui, theme, t!("启用上下文压缩"), "", &mut enabled)
+                {
+                    rt_set(
+                        &mut runtime,
+                        "compaction.enabled",
+                        serde_json::json!(enabled),
+                    );
+                }
+                if enabled {
+                    ui.add_space(12.0);
+                    runtime_ratio_row(
+                        ui,
+                        theme,
+                        t!("高水位比例"),
+                        "compaction.triggerRatio",
+                        &mut runtime,
+                        0.1,
+                        1.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_ratio_row(
+                        ui,
+                        theme,
+                        t!("低水位比例"),
+                        "compaction.lowWaterRatio",
+                        &mut runtime,
+                        0.1,
+                        1.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("保留 Token 数"),
+                        "compaction.cutTokens",
+                        &mut runtime,
+                        1000.0,
+                        64000.0,
+                        1000.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("工具结果截断阈值"),
+                        "compaction.toolTruncate",
+                        &mut runtime,
+                        1024.0,
+                        32768.0,
+                        1024.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("保留最近工具批次"),
+                        "compaction.keepRecentToolSteps",
+                        &mut runtime,
+                        1.0,
+                        20.0,
+                        1.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("会话压缩间隔（Turn）"),
+                        "compaction.turnInterval",
+                        &mut runtime,
+                        1.0,
+                        50.0,
+                        1.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("子 Turn 压缩间隔"),
+                        "compaction.subInterval",
+                        &mut runtime,
+                        1.0,
+                        50.0,
+                        1.0,
+                    );
+                }
+            },
+        );
+        runtime_status_block(ui, theme, t!("环境状态"), status.get("environment"));
+        crate::modules::bottom_bar(ui, theme, "⌘S 保存", |ui| {
+            if Button::primary(t!("保存")).show(ui).clicked() {
+                save = true;
             }
         });
+        let body = serde_json::json!({ "runtime": runtime });
+        self.runtime_json = runtime;
+        if save {
+            if self.network {
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message = match api.put_app_config(body) {
+                        Ok(()) => Loaded::Toast {
+                            success: true,
+                            message: t!("运行时配置已保存").to_owned(),
+                        },
+                        Err(error) => Loaded::Toast {
+                            success: false,
+                            message: error,
+                        },
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            } else {
+                self.toasts
+                    .success(&self.ctx, "运行时配置已保存（演示数据）");
+            }
+            self.runtime_status.reset();
+        }
+        if let Some((arch, profile)) = download_tar {
+            self.runtime_downloading = Some(format!("{profile}:{arch}"));
+            if self.network {
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let message = match api.download_environment_tar(&arch, &profile) {
+                        Ok(_) => Loaded::Toast {
+                            success: true,
+                            message: format!("{} {}", t!("镜像包已下载"), arch),
+                        },
+                        Err(error) => Loaded::Toast {
+                            success: false,
+                            message: error,
+                        },
+                    };
+                    let _ = tx.send(message);
+                    let _ = tx.send(Loaded::RuntimeDownloadDone);
+                    ctx.request_repaint();
+                });
+            } else {
+                self.toasts.success(&self.ctx, "镜像包已下载（演示数据）");
+                self.runtime_downloading = None;
+                self.runtime_status.reset();
+            }
+        }
     }
+
     fn settings_channel(&mut self, ui: &mut egui::Ui, theme: &Theme, channel: &str, title: &str) {
         crate::modules::pane_title(ui, theme, title, t!("配置该渠道的接入与消息转发。"));
         let api = self.api.clone();
@@ -8200,15 +10277,19 @@ impl NativeApp {
             t!("提供商"),
             t!("管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。"),
         );
-        let configs = self.llm_configs.clone();
+        let mut configs = self.llm_configs.clone();
+        configs.sort_by_key(|config| config.name.to_lowercase());
         let mut edit: Option<String> = None;
         let mut delete: Option<String> = None;
+        let mut refresh_models: Option<String> = None;
+        let mut toggles: Vec<(String, String, bool)> = Vec::new();
         ScrollArea::vertical()
             .id_salt("native-providers-scroll")
             .auto_shrink([false, false])
             .max_height(ui.available_height() - 70.0)
             .show(ui, |ui| {
                 for config in &configs {
+                    let enabled_count = config.models.iter().filter(|model| model.enabled).count();
                     crate::modules::section(ui, theme, "", "", |ui| {
                         ui.horizontal(|ui| {
                             crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
@@ -8223,11 +10304,18 @@ impl NativeApp {
                                     )
                                     .truncate(),
                                 );
-                                ui.label(
-                                    RichText::new(protocol_label(&config.default_protocol_dialect))
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(protocol_label(
+                                            &config.default_protocol_dialect,
+                                        ))
                                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                         .color(theme.palette.label_quaternary),
-                                );
+                                    );
+                                    Badge::new(format!("{enabled_count} 个可用模型"))
+                                        .bordered(false)
+                                        .show(ui);
+                                });
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if Button::danger("删除")
@@ -8244,29 +10332,65 @@ impl NativeApp {
                                 {
                                     edit = Some(config.id.clone());
                                 }
-                            });
-                        });
-                        if !config.models.is_empty() {
-                            ui.add_space(10.0);
-                            ui.horizontal_wrapped(|ui| {
-                                for model in &config.models {
-                                    if model.enabled {
-                                        Badge::new(model.name.as_str()).show(ui);
+                                if Button::new(
+                                    if self.provider_refreshing.as_deref()
+                                        == Some(config.id.as_str())
+                                    {
+                                        "刷新中"
                                     } else {
-                                        Badge::new(format!("{} 已禁用", model.name))
-                                            .tone(Tone::Neutral)
-                                            .bordered(false)
-                                            .show(ui);
-                                    }
+                                        "刷新模型"
+                                    },
+                                )
+                                .size(ControlSize::Small)
+                                .enabled(
+                                    self.provider_refreshing.as_deref() != Some(config.id.as_str()),
+                                )
+                                .show(ui)
+                                .clicked()
+                                {
+                                    refresh_models = Some(config.id.clone());
                                 }
                             });
+                        });
+                        if config.models.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("还没有模型。编辑服务后刷新模型列表。")
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                    .color(theme.palette.label_tertiary),
+                            );
+                        } else {
+                            ui.add_space(10.0);
+                            for model in &config.models {
+                                let busy = self.model_busy.contains(&model.name);
+                                let mut enabled = model.enabled;
+                                if crate::modules::setting_toggle(
+                                    ui,
+                                    theme,
+                                    model.name.as_str(),
+                                    "",
+                                    &mut enabled,
+                                ) {
+                                    toggles.push((config.id.clone(), model.name.clone(), enabled));
+                                }
+                                if busy {
+                                    Spinner::new().show(ui);
+                                }
+                                ui.add_space(6.0);
+                            }
                         }
                     });
                     ui.add_space(12.0);
                 }
             });
+        for (config_id, model, enabled) in toggles {
+            self.toggle_model(config_id, model, enabled);
+        }
+        if let Some(id) = refresh_models {
+            self.refresh_provider_models(id);
+        }
         let mut add = false;
-        crate::modules::bottom_bar(ui, theme, "添加提供商以配置模型", |ui| {
+        crate::modules::bottom_bar(ui, theme, "", |ui| {
             if Button::primary("添加提供商").show(ui).clicked() {
                 add = true;
             }
@@ -8279,6 +10403,11 @@ impl NativeApp {
                 String::new(),
                 String::new(),
             );
+            self.provider_models.clear();
+            self.provider_existing_key.clear();
+            self.provider_default_dialect.clear();
+            self.provider_model_input.clear();
+            self.provider_models_busy = false;
             self.provider_open = true;
         }
         if let Some(id) = edit {
@@ -8290,122 +10419,16 @@ impl NativeApp {
                     config.base_url.clone(),
                     String::new(),
                 );
+                self.provider_models = config.models.clone();
+                self.provider_existing_key = config.api_key.clone().unwrap_or_default();
+                self.provider_default_dialect = config.default_protocol_dialect.clone();
+                self.provider_model_input.clear();
+                self.provider_models_busy = false;
                 self.provider_open = true;
             }
         }
         if let Some(id) = delete {
             self.delete_provider(id);
-        }
-    }
-    fn settings_models(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(
-            ui,
-            theme,
-            t!("模型参数"),
-            t!("为每个模型服务开关可用模型。"),
-        );
-        if self.settings_loading {
-            for _ in 0..4 {
-                Skeleton::new(ui.available_width(), 14.0).show(ui);
-                ui.add_space(10.0);
-            }
-            return;
-        }
-        if let Some(error) = &self.settings_error {
-            Notice::danger(t!("读取模型配置失败"))
-                .body(error.as_str())
-                .show(ui);
-            return;
-        }
-        if self.llm_configs.is_empty() {
-            EmptyState::new(Icon::Sliders, t!("还没有模型服务"))
-                .description(t!("在 Web 设置中添加 provider 后，这里会自动出现。"))
-                .show(ui);
-            return;
-        }
-        let configs = self.llm_configs.clone();
-        for config in &configs {
-            let enabled_count = config.models.iter().filter(|model| model.enabled).count();
-            let mut delete_request = None;
-            let mut toggles: Vec<(String, bool)> = Vec::new();
-            crate::modules::section(ui, theme, config.name.as_str(), config.id.as_str(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if !config.provider.is_empty() {
-                        Badge::new(config.provider.as_str())
-                            .tone(Tone::Accent)
-                            .show(ui);
-                    }
-                    Badge::new(format!("{enabled_count} 个可用模型")).show(ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::Trash, t!("删除服务"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
-                            delete_request = Some(config.id.clone());
-                        }
-                    });
-                });
-                if !config.base_url.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(config.base_url.as_str())
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_quaternary),
-                    );
-                }
-                if self.provider_delete.as_deref() == Some(config.id.as_str()) {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("删除该模型服务？会话历史不受影响。")
-                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                .color(theme.palette.label_secondary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if Button::danger(t!("删除"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                self.delete_provider(config.id.clone());
-                            }
-                            if Button::new(t!("取消"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked()
-                            {
-                                self.provider_delete = None;
-                            }
-                        });
-                    });
-                }
-                ui.add_space(10.0);
-                for model in &config.models {
-                    let busy = self.model_busy.contains(&model.name);
-                    let mut enabled = model.enabled;
-                    if crate::modules::setting_toggle(
-                        ui,
-                        theme,
-                        model.name.as_str(),
-                        "",
-                        &mut enabled,
-                    ) {
-                        toggles.push((model.name.clone(), enabled));
-                    }
-                    if busy {
-                        Spinner::new().show(ui);
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-            ui.add_space(12.0);
-            if let Some(id) = delete_request {
-                self.provider_delete = Some(id);
-            }
-            for (name, enabled) in toggles {
-                self.toggle_model(config.id.clone(), name, enabled);
-            }
         }
     }
     fn toggle_model(&mut self, config_id: String, model: String, enabled: bool) {
@@ -8461,81 +10484,349 @@ impl NativeApp {
         });
     }
 
+    fn refresh_provider_models(&mut self, id: String) {
+        if self.provider_refreshing.is_some() {
+            return;
+        }
+        self.provider_refreshing = Some(id.clone());
+        if !self.network {
+            if let Some(config) = self.llm_configs.iter_mut().find(|config| config.id == id) {
+                let name = format!("{}-new", config.name.to_lowercase().replace(' ', "-"));
+                if !config.models.iter().any(|model| model.name == name) {
+                    config.models.push(crate::api::LLMConfigModelDto {
+                        name,
+                        enabled: true,
+                    });
+                }
+            }
+            self.provider_refreshing = None;
+            self.toasts.success(&self.ctx, "模型列表已刷新（演示数据）");
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            match api.refresh_llm_models(&id) {
+                Ok(models) => {
+                    let _ = tx.send(Loaded::ProviderModels { models });
+                    if let Ok(configs) = api.llm_configs() {
+                        let _ = tx.send(Loaded::Settings { configs });
+                    }
+                    let _ = tx.send(Loaded::Toast {
+                        success: true,
+                        message: t!("模型列表已刷新").to_owned(),
+                    });
+                    let _ = tx.send(Loaded::ProviderRefreshDone { error: None });
+                }
+                Err(error) => {
+                    let _ = tx.send(Loaded::ProviderRefreshDone { error: Some(error) });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn provider_dialog_ui(&mut self, ctx: &Context) {
         if !self.provider_open {
             return;
         }
         let ctx = ctx.clone();
+        let editing = self.provider_edit.is_some();
+        let (mut provider, mut name, mut base_url, mut api_key) = self.provider_form.clone();
+        let mut models = self.provider_models.clone();
+        let mut model_input = self.provider_model_input.clone();
+        let busy = self.provider_models_busy;
         let mut open = self.provider_open;
         let mut create = false;
         let mut cancel = false;
-        let (provider, name, base_url, api_key) = &mut self.provider_form;
-        danmo_ui::widgets::Dialog::new("native-new-provider", "添加模型服务")
-            .width(460.0)
-            .show(&ctx, &mut open, |ui| {
-                let providers = [
-                    ("openai".to_owned(), "OpenAI 兼容"),
-                    ("anthropic".to_owned(), "Anthropic"),
-                ];
-                Select::new("native-provider-kind", provider, &providers)
-                    .width(200.0)
-                    .show(ui);
-                ui.add_space(6.0);
-                TextInput::new(name)
-                    .label(t!("名称"))
-                    .hint("例如 DeepSeek")
-                    .show(ui);
-                ui.add_space(6.0);
-                TextInput::new(base_url)
-                    .label("Base URL")
-                    .hint("https://api.example.com/v1")
-                    .show(ui);
-                ui.add_space(6.0);
-                TextInput::new(api_key)
-                    .label("API Key")
-                    .hint("仅保存在后端配置")
-                    .show(ui);
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if Button::new(t!("取消")).show(ui).clicked() {
-                        cancel = true;
+        let mut refresh = false;
+        danmo_ui::widgets::Dialog::new(
+            "native-new-provider",
+            if editing {
+                t!("编辑模型服务")
+            } else {
+                t!("添加模型服务")
+            },
+        )
+        .width(520.0)
+        .show(&ctx, &mut open, |ui| {
+            let providers = [
+                ("openai".to_owned(), "OpenAI 兼容"),
+                ("anthropic".to_owned(), "Anthropic"),
+            ];
+            Select::new("native-provider-kind", &mut provider, &providers)
+                .width(200.0)
+                .show(ui);
+            ui.add_space(6.0);
+            TextInput::new(&mut name)
+                .label(t!("名称"))
+                .placeholder("例如 DeepSeek")
+                .show(ui);
+            ui.add_space(6.0);
+            TextInput::new(&mut base_url)
+                .label("Base URL")
+                .placeholder("https://api.example.com/v1")
+                .show(ui);
+            ui.add_space(6.0);
+            TextInput::new(&mut api_key)
+                .label("API Key")
+                .placeholder(if editing {
+                    "留空则保留原密钥"
+                } else {
+                    "sk-..."
+                })
+                .hint("仅保存在后端配置")
+                .show(ui);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(t!("模型"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                        .strong(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Button::new(if busy {
+                        t!("刷新中")
+                    } else {
+                        t!("刷新模型")
+                    })
+                    .size(ControlSize::Small)
+                    .enabled(!busy)
+                    .show(ui)
+                    .clicked()
+                    {
+                        refresh = true;
                     }
-                    if Button::primary(t!("创建"))
-                        .enabled(!name.trim().is_empty())
+                });
+            });
+            ui.add_space(6.0);
+            if models.is_empty() {
+                ui.label(
+                    RichText::new(t!("还没有模型，点「刷新模型」从服务端获取。"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(danmo_ui::theme(ui.ctx()).palette.label_tertiary),
+                );
+            } else {
+                let mut remove: Option<usize> = None;
+                egui::Frame::new()
+                    .fill(danmo_ui::theme(ui.ctx()).palette.surface_inset)
+                    .corner_radius(egui::CornerRadius::same(
+                        danmo_ui::theme(ui.ctx()).radius.button,
+                    ))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("native-provider-models")
+                            .auto_shrink([false, true])
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                for (index, model) in models.iter_mut().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(model.name.as_str())
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Nav),
+                                                )
+                                                .color(if model.enabled {
+                                                    danmo_ui::theme(ui.ctx()).palette.label_primary
+                                                } else {
+                                                    danmo_ui::theme(ui.ctx()).palette.label_tertiary
+                                                }),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if IconButton::new(Icon::Trash, t!("移除模型"))
+                                                    .size(ControlSize::Small)
+                                                    .show(ui)
+                                                    .clicked()
+                                                {
+                                                    remove = Some(index);
+                                                }
+                                                Switch::new(&mut model.enabled, "")
+                                                    .show(ui)
+                                                    .accessible_name(model.name.as_str());
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                            });
+                    });
+                if let Some(index) = remove {
+                    models.remove(index);
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                TextInput::new(&mut model_input)
+                    .accessible_name(t!("手动添加模型"))
+                    .placeholder(t!("手动添加模型名"))
+                    .width((ui.available_width() - 84.0).max(120.0))
+                    .show(ui);
+                if Button::new(t!("添加"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    let model_name = model_input.trim().to_owned();
+                    if !model_name.is_empty()
+                        && !models.iter().any(|model| model.name == model_name)
+                    {
+                        models.push(crate::api::LLMConfigModelDto {
+                            name: model_name,
+                            enabled: true,
+                        });
+                        model_input.clear();
+                    }
+                }
+            });
+            if !models.iter().any(|model| model.enabled) {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(t!("至少启用一个模型后才能保存。"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(danmo_ui::theme(ui.ctx()).palette.warning),
+                );
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Button::primary(if editing { t!("保存") } else { t!("创建") })
+                        .enabled(
+                            !name.trim().is_empty() && models.iter().any(|model| model.enabled),
+                        )
                         .show(ui)
                         .clicked()
                     {
                         create = true;
                     }
+                    if Button::new(t!("取消")).show(ui).clicked() {
+                        cancel = true;
+                    }
                 });
             });
+        });
+        self.provider_form = (
+            provider.clone(),
+            name.clone(),
+            base_url.clone(),
+            api_key.clone(),
+        );
+        self.provider_models = models.clone();
+        self.provider_model_input = model_input;
+        if refresh {
+            self.provider_models_busy = true;
+            if self.network {
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                let edit_id = self.provider_edit.clone();
+                std::thread::spawn(move || {
+                    let result = match edit_id {
+                        Some(id) => api.refresh_llm_models(&id),
+                        None => api.fetch_llm_models(&provider, &name, &base_url, &api_key),
+                    };
+                    match result {
+                        Ok(models) => {
+                            let _ = tx.send(Loaded::ProviderModels { models });
+                            let _ = tx.send(Loaded::Toast {
+                                success: true,
+                                message: t!("模型列表已刷新").to_owned(),
+                            });
+                            if let Ok(configs) = api.llm_configs() {
+                                let _ = tx.send(Loaded::Settings { configs });
+                            }
+                            let _ = tx.send(Loaded::ProviderRefreshDone { error: None });
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Loaded::ProviderRefreshDone { error: Some(error) });
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            } else {
+                let fallback = format!(
+                    "{}-new",
+                    if name.trim().is_empty() {
+                        "demo-model"
+                    } else {
+                        name.trim()
+                    }
+                );
+                if !models.iter().any(|model| model.name == fallback) {
+                    models.push(crate::api::LLMConfigModelDto {
+                        name: fallback,
+                        enabled: true,
+                    });
+                }
+                self.provider_models = models;
+                self.provider_models_busy = false;
+                self.toasts.success(&self.ctx, "模型列表已刷新（演示数据）");
+            }
+        }
         if cancel || !open {
             self.provider_open = false;
+            self.provider_models.clear();
+            self.provider_model_input.clear();
+            self.provider_models_busy = false;
         } else if create {
-            let (provider, name, base_url, api_key) = self.provider_form.clone();
+            let (provider, name, base_url, typed_key) = self.provider_form.clone();
+            let api_key = if typed_key.trim().is_empty() {
+                self.provider_existing_key.clone()
+            } else {
+                typed_key
+            };
+            let models = self.provider_models.clone();
+            let dialect = self.provider_default_dialect.clone();
             let edit_id = self.provider_edit.take();
             self.provider_open = false;
+            self.provider_models.clear();
+            self.provider_model_input.clear();
             if !self.network {
-                self.llm_configs.push(LLMConfigDto {
-                    id: format!("llm-demo-{}", self.llm_configs.len() + 1),
-                    provider,
-                    name,
-                    base_url,
-                    models: Vec::new(),
-                    ..Default::default()
-                });
-                self.toasts.success(&self.ctx, "已添加模型服务（演示数据）");
+                if let Some(id) = edit_id {
+                    if let Some(config) = self.llm_configs.iter_mut().find(|config| config.id == id)
+                    {
+                        config.provider = provider;
+                        config.name = name;
+                        config.base_url = base_url;
+                        config.models = models;
+                        if !dialect.is_empty() {
+                            config.default_protocol_dialect = dialect;
+                        }
+                    }
+                    self.toasts.success(&self.ctx, "已保存模型服务（演示数据）");
+                } else {
+                    self.llm_configs.push(LLMConfigDto {
+                        id: format!("llm-demo-{}", self.llm_configs.len() + 1),
+                        provider,
+                        name,
+                        api_key: Some(api_key),
+                        base_url,
+                        default_protocol_dialect: dialect,
+                        models,
+                    });
+                    self.toasts.success(&self.ctx, "已添加模型服务（演示数据）");
+                }
                 return;
             }
             let api = self.api.clone();
             let tx = self.tx.clone();
-            let ctx = self.ctx.clone();
+            let ctx = ctx.clone();
             std::thread::spawn(move || {
+                let input = crate::api::LLMConfigInput {
+                    provider: &provider,
+                    name: &name,
+                    base_url: &base_url,
+                    api_key: &api_key,
+                    models: &models,
+                    default_protocol_dialect: &dialect,
+                };
                 let result = match edit_id {
-                    Some(id) => api.update_llm_config(&id, &provider, &name, &base_url, &api_key),
-                    None => api
-                        .create_llm_config(&provider, &name, &base_url, &api_key)
-                        .map(|_| ()),
+                    Some(id) => api.update_llm_config(&id, &input),
+                    None => api.create_llm_config(&input).map(|_| ()),
                 };
                 let message = match result {
                     Ok(()) => Loaded::Settings {
@@ -8550,7 +10841,7 @@ impl NativeApp {
     }
 
     fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、主题与连接状态。"));
+        crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、主题、缩放与动效。"));
         crate::modules::section(ui, theme, t!("界面"), "", |ui| {
             crate::modules::setting_row(ui, theme, t!("语言"), "", |ui| {
                 let mut locale = crate::i18n::locale();
@@ -8567,63 +10858,254 @@ impl NativeApp {
                 }
             });
             ui.add_space(12.0);
-            crate::modules::setting_row(ui, theme, t!("主题"), "", |ui| {
-                let mut theme_id = self.theme_id;
-                let info = all_themes();
-                let options: Vec<(&str, &str)> =
-                    info.iter().map(|info| (info.id, info.name)).collect();
-                if Select::new("native-settings-theme", &mut theme_id, &options)
+            crate::modules::setting_row(ui, theme, t!("配色方案"), "", |ui| {
+                let mut scheme = self.theme_scheme;
+                let options = [
+                    (crate::prefs::ColorScheme::System, t!("跟随系统")),
+                    (crate::prefs::ColorScheme::Light, t!("浅色")),
+                    (crate::prefs::ColorScheme::Dark, t!("深色")),
+                ];
+                if Select::new("native-settings-scheme", &mut scheme, &options)
                     .width(160.0)
                     .show(ui)
                     .changed()
                 {
-                    self.set_theme(theme_id, self.theme_dark);
+                    self.set_scheme(scheme);
                 }
             });
             ui.add_space(12.0);
-            let mut dark = self.theme_dark;
-            if crate::modules::setting_toggle(ui, theme, t!("深色模式"), "", &mut dark) {
-                self.set_theme(self.theme_id, dark);
-            }
-        });
-        ui.add_space(12.0);
-        crate::modules::section(ui, theme, t!("连接"), "", |ui| {
-            crate::modules::info_row(ui, theme, t!("后端"), self.api.base());
-            ui.add_space(10.0);
-            crate::modules::info_row(
+            crate::modules::setting_row(ui, theme, t!("主题"), "", |ui| {
+                self.theme_picker(ui);
+            });
+            ui.add_space(12.0);
+            crate::modules::setting_row(
                 ui,
                 theme,
-                t!("连接"),
-                if !self.network {
-                    "演示数据"
-                } else if self.stream_alive {
-                    "SSE 已连接"
-                } else {
-                    "未连接"
+                t!("缩放"),
+                t!("放大整个应用中的文字和控件。"),
+                |ui| {
+                    let mut percent = self.zoom_percent;
+                    if Select::new("native-settings-zoom", &mut percent, &ZOOM_OPTIONS)
+                        .width(120.0)
+                        .show(ui)
+                        .changed()
+                    {
+                        self.set_zoom(percent);
+                    }
                 },
             );
-            ui.add_space(10.0);
-            crate::modules::info_row(ui, theme, t!("版本"), crate::updater::APP_VERSION);
-            ui.add_space(10.0);
-            crate::modules::info_row(ui, theme, t!("会话"), &self.sessions.len().to_string());
-            ui.add_space(10.0);
-            crate::modules::info_row(ui, theme, t!("项目"), &self.projects.len().to_string());
-            ui.add_space(10.0);
-            crate::modules::info_row(ui, theme, t!("模型"), &self.models.len().to_string());
+            ui.add_space(12.0);
+            crate::modules::setting_row(
+                ui,
+                theme,
+                t!("减弱动态效果"),
+                t!("减弱动画效果，或跟随系统设置。"),
+                |ui| {
+                    let mut mode = self.reduce_motion;
+                    let options = [
+                        (crate::prefs::ReduceMotion::System, t!("系统")),
+                        (crate::prefs::ReduceMotion::On, t!("开")),
+                        (crate::prefs::ReduceMotion::Off, t!("关")),
+                    ];
+                    if Select::new("native-settings-reduce-motion", &mut mode, &options)
+                        .width(120.0)
+                        .show(ui)
+                        .changed()
+                    {
+                        self.set_reduce_motion(mode);
+                    }
+                },
+            );
         });
-        ui.add_space(12.0);
-        inspector_callout(
-            ui,
-            Tone::Accent,
-            "只读切片",
-            "设置页目前只展示现有配置；写入与 OAuth 仍走 Web 设置，引擎未改动。",
-        );
     }
+    /// Settings `主题` control: a five-band swatch + name trigger that opens a
+    /// searchable picker. Hovering a row previews that theme after a short
+    /// warmup; clicking commits it.
+    fn theme_picker(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let theme = danmo_ui::theme(&ctx);
+        let p = &theme.palette;
+        let popup_id = egui::Id::unique(THEME_PICKER_ID);
+        let mut open = egui::Popup::is_id_open(&ctx, popup_id);
+        self.theme_picker_open = open;
+
+        let current = Theme::named(self.theme_id, self.mode());
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(180.0, 28.0), egui::Sense::click());
+        if response.hovered() || open {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(6), p.surface_inset);
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(1.5, p.focus_ring),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let swatch_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            egui::vec2(60.0, 12.0),
+        );
+        paint_theme_swatch(ui, swatch_rect, current.swatch(), p.border);
+        ui.painter().text(
+            egui::pos2(swatch_rect.right() + 8.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            current.name,
+            theme.medium_font(13.0),
+            p.label_primary,
+        );
+        Icon::ChevronDown.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.right() - 14.0, rect.center().y),
+                egui::Vec2::splat(14.0),
+            ),
+            p.label_tertiary,
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("主题")));
+        if response.clicked() {
+            if open {
+                egui::Popup::close_id(&ctx, popup_id);
+            } else {
+                self.theme_query.clear();
+                egui::Popup::open_id(&ctx, popup_id);
+            }
+            open = !open;
+        }
+        self.theme_picker_open = open;
+        if !open {
+            self.theme_hover = None;
+            self.theme_preview = None;
+            return;
+        }
+
+        let frame = egui::Frame::new()
+            .fill(p.bg_base)
+            .stroke(egui::Stroke::new(1.0, p.elevation_ring))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(8))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 16],
+                blur: 32,
+                spread: 0,
+                color: p.shadow_far,
+            });
+        egui::Popup::new(popup_id, ctx.clone(), &response, response.layer_id)
+            .open_memory(None)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_END)
+            .width(304.0)
+            .frame(frame)
+            .show(|ui| {
+                ui.set_width(288.0);
+                TextInput::new(&mut self.theme_query)
+                    .icon(Icon::Search)
+                    .placeholder(t!("搜索主题"))
+                    .accessible_name(t!("搜索主题"))
+                    .id_salt("native-theme-search")
+                    .width(288.0)
+                    .show(ui);
+                ui.add_space(6.0);
+                let query = self.theme_query.trim().to_lowercase();
+                let matches: Vec<(&'static str, &'static str)> = all_themes()
+                    .iter()
+                    .filter(|info| {
+                        query.is_empty()
+                            || info.name.to_lowercase().contains(&query)
+                            || info.id.to_lowercase().contains(&query)
+                    })
+                    .map(|info| (info.id, info.name))
+                    .collect();
+                if matches.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(t!("未找到主题"))
+                            .font(theme.font_id(TextRole::Body))
+                            .color(p.label_tertiary),
+                    );
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("native-theme-list")
+                    .max_height(312.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (id, name) in &matches {
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 28.0),
+                                egui::Sense::click(),
+                            );
+                            let swatch = Theme::named(id, self.mode()).swatch();
+                            if response.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(4),
+                                    p.surface_inset,
+                                );
+                            }
+                            let band_rect = egui::Rect::from_min_size(
+                                egui::pos2(rect.left() + 8.0, rect.center().y - 6.0),
+                                egui::vec2(60.0, 12.0),
+                            );
+                            paint_theme_swatch(ui, band_rect, swatch, p.border);
+                            ui.painter().text(
+                                egui::pos2(band_rect.right() + 10.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                *name,
+                                theme.medium_font(13.0),
+                                p.label_primary,
+                            );
+                            let selected = *id == self.theme_id;
+                            if selected {
+                                Icon::Check.paint(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(rect.right() - 16.0, rect.center().y),
+                                        egui::Vec2::splat(14.0),
+                                    ),
+                                    p.label_secondary,
+                                );
+                            }
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::RadioButton,
+                                    true,
+                                    selected,
+                                    *name,
+                                )
+                            });
+                            if response.hovered() {
+                                if self.theme_hover.map(|(hovered, _)| hovered) != Some(*id) {
+                                    self.theme_hover = Some((id, ui.input(|input| input.time)));
+                                }
+                            } else if self.theme_hover.map(|(hovered, _)| hovered) == Some(*id) {
+                                self.theme_hover = None;
+                            }
+                            if response.clicked() {
+                                self.set_theme(id, self.theme_dark);
+                                egui::Popup::close_id(ui.ctx(), popup_id);
+                                self.theme_picker_open = false;
+                            }
+                        }
+                    });
+            });
+        self.theme_picker_open = egui::Popup::is_id_open(&ctx, popup_id);
+        if !self.theme_picker_open {
+            self.theme_hover = None;
+            self.theme_preview = None;
+        }
+    }
+
     fn load_session_extras(&mut self) {
         let Some(id) = self.selected.clone() else {
             return;
         };
         if !self.network {
+            if self.model_configs.value().is_none() {
+                self.model_configs.set(demo_model_configs());
+            }
             if self.session_usage.value().is_none() {
                 self.session_usage.set(demo_session_usage());
             }
@@ -9620,33 +12102,108 @@ impl NativeApp {
                                 inspector_empty(ui, t!("暂无用量统计。"));
                                 return;
                             };
-                            let cache: i64 =
-                                usage.turns.iter().map(|row| row.cache_read_tokens).sum();
+                            let summary = usage.summary.clone();
+                            if summary.total_tokens <= 0
+                                && summary.prompt_tokens <= 0
+                                && summary.call_count <= 0
+                            {
+                                inspector_empty(ui, t!("暂无用量统计。"));
+                                return;
+                            }
+                            let cache_read = if summary.cache_read_tokens > 0 {
+                                summary.cache_read_tokens
+                            } else {
+                                usage.turns.iter().map(|row| row.cache_read_tokens).sum()
+                            };
+                            let cache_creation = if summary.cache_creation_tokens > 0 {
+                                summary.cache_creation_tokens
+                            } else {
+                                usage
+                                    .turns
+                                    .iter()
+                                    .map(|row| row.cache_creation_tokens)
+                                    .sum()
+                            };
+                            let hit = cache_hit_percent_for_counts(
+                                summary.prompt_tokens,
+                                cache_read,
+                                cache_creation,
+                            );
+                            let turns = if summary.turn_count > 0 {
+                                summary.turn_count
+                            } else {
+                                usage.turns.len() as i64
+                            };
+                            let model = session.as_ref().and_then(|item| item.model_id.clone());
+                            let window = self.model_context_window(model.as_deref().unwrap_or(""));
+                            let latest = self.latest_prompt_tokens(&summary);
+                            let percent = if window > 0 {
+                                ((latest as f64 / window as f64) * 100.0).round() as i64
+                            } else {
+                                0
+                            };
                             inspector_kv(
                                 ui,
                                 t!("总 Tokens"),
-                                &crate::modules::format_compact(usage.summary.total_tokens),
+                                &crate::modules::format_compact(summary.total_tokens),
                             );
                             inspector_kv(
                                 ui,
                                 t!("输入 / 输出"),
                                 &format!(
                                     "{} / {}",
-                                    crate::modules::format_compact(usage.summary.prompt_tokens),
-                                    crate::modules::format_compact(usage.summary.completion_tokens)
+                                    crate::modules::format_compact(summary.prompt_tokens),
+                                    crate::modules::format_compact(summary.completion_tokens)
                                 ),
                             );
-                            if cache > 0 {
+                            inspector_kv(
+                                ui,
+                                t!("缓存命中率"),
+                                &hit.map(|value| format!("{value}%"))
+                                    .unwrap_or_else(|| "—".to_owned()),
+                            );
+                            if cache_read > 0 {
                                 inspector_kv(
                                     ui,
                                     t!("缓存读取"),
-                                    &crate::modules::format_compact(cache),
+                                    &crate::modules::format_compact(cache_read),
+                                );
+                            }
+                            if cache_creation > 0 {
+                                inspector_kv(
+                                    ui,
+                                    t!("缓存写入"),
+                                    &crate::modules::format_compact(cache_creation),
                                 );
                             }
                             inspector_kv(
                                 ui,
                                 t!("调用 / 回合"),
-                                &format!("{} / {}", usage.summary.call_count, usage.turns.len()),
+                                &format!("{} / {}", summary.call_count, turns),
+                            );
+                            if summary.avg_turn_tokens > 0 {
+                                inspector_kv(
+                                    ui,
+                                    t!("平均每回合"),
+                                    &crate::modules::format_compact(summary.avg_turn_tokens),
+                                );
+                            }
+                            if summary.max_prompt_tokens > 0 {
+                                inspector_kv(
+                                    ui,
+                                    t!("峰值输入"),
+                                    &crate::modules::format_compact(summary.max_prompt_tokens),
+                                );
+                            }
+                            inspector_kv(
+                                ui,
+                                t!("上下文"),
+                                &format!(
+                                    "{} / {} · {}%",
+                                    crate::modules::format_compact(latest),
+                                    crate::modules::format_compact(window),
+                                    percent
+                                ),
                             );
                             let series: Vec<f64> = usage
                                 .turns
@@ -9667,6 +12224,173 @@ impl NativeApp {
                                 Sparkline::new(&series)
                                     .size(ui.available_width(), 28.0)
                                     .show(ui);
+                            }
+                            if !usage.turns.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(t!("每回合用量"))
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.label_tertiary),
+                                );
+                                ui.add_space(2.0);
+                                ScrollArea::vertical()
+                                    .id_salt("native-usage-turns")
+                                    .max_height(168.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        let events = &self.events;
+                                        for (index, row) in usage.turns.iter().enumerate() {
+                                            let elapsed = duration_for_turn(events, &row.ref_id);
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                egui::Vec2::new(ui.available_width(), 24.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            if response.hovered() {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    egui::CornerRadius::same(theme.radius.button),
+                                                    theme.palette.surface_inset,
+                                                );
+                                            }
+                                            let mut label = format!("{} {}", t!("回合"), index + 1);
+                                            if let Some(seconds) = elapsed {
+                                                label
+                                                    .push_str(&format!(" · {}", duration(seconds)));
+                                            }
+                                            let row_hit = cache_hit_percent_for_counts(
+                                                row.prompt_tokens,
+                                                row.cache_read_tokens,
+                                                row.cache_creation_tokens,
+                                            );
+                                            let value = match row_hit {
+                                                Some(percent) => format!(
+                                                    "{} · {} {}%",
+                                                    crate::modules::format_compact(
+                                                        row.total_tokens
+                                                    ),
+                                                    t!("缓存"),
+                                                    percent
+                                                ),
+                                                None => {
+                                                    crate::modules::format_compact(row.total_tokens)
+                                                }
+                                            };
+                                            let painter = ui.painter();
+                                            painter.text(
+                                                egui::Pos2::new(rect.left() + 6.0, rect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                label,
+                                                theme.font_id(TextRole::Caption),
+                                                theme.palette.label_secondary,
+                                            );
+                                            painter.text(
+                                                egui::Pos2::new(
+                                                    rect.right() - 6.0,
+                                                    rect.center().y,
+                                                ),
+                                                egui::Align2::RIGHT_CENTER,
+                                                value,
+                                                theme.font_id(TextRole::Caption),
+                                                theme.palette.label_tertiary,
+                                            );
+                                            let mut detail =
+                                                format!("{}: {}", t!("回合"), row.ref_id);
+                                            if !row.model.is_empty() {
+                                                detail.push_str(&format!(
+                                                    "\n{}: {}",
+                                                    t!("模型"),
+                                                    row.model
+                                                ));
+                                            }
+                                            if !row.agent_id.is_empty() {
+                                                detail.push_str(&format!(
+                                                    "\nAgent: {}",
+                                                    row.agent_id
+                                                ));
+                                            }
+                                            if row.cache_creation_tokens > 0 {
+                                                detail.push_str(&format!(
+                                                    "\n{}: {}",
+                                                    t!("缓存写入"),
+                                                    crate::modules::format_compact(
+                                                        row.cache_creation_tokens
+                                                    )
+                                                ));
+                                            }
+                                            if let Some(seconds) = elapsed {
+                                                detail.push_str(&format!(
+                                                    "\n{}: {}",
+                                                    t!("耗时"),
+                                                    duration(seconds)
+                                                ));
+                                            }
+                                            if !row.updated_at.is_empty() {
+                                                detail.push_str(&format!(
+                                                    "\n{}: {}",
+                                                    t!("时间"),
+                                                    row.updated_at
+                                                ));
+                                            }
+                                            response.on_hover_text(detail);
+                                        }
+                                    });
+                                let mut by_model: Vec<(String, i64)> = Vec::new();
+                                let mut by_agent: Vec<(String, i64)> = Vec::new();
+                                for row in &usage.turns {
+                                    if !row.model.is_empty() {
+                                        push_usage_total(
+                                            &mut by_model,
+                                            &row.model,
+                                            row.total_tokens,
+                                        );
+                                    }
+                                    if !row.agent_id.is_empty() {
+                                        push_usage_total(
+                                            &mut by_agent,
+                                            &row.agent_id,
+                                            row.total_tokens,
+                                        );
+                                    }
+                                }
+                                by_model.sort_by_key(|a| std::cmp::Reverse(a.1));
+                                by_agent.sort_by_key(|a| std::cmp::Reverse(a.1));
+                                if !by_model.is_empty() || !by_agent.is_empty() {
+                                    ui.add_space(6.0);
+                                    if !by_model.is_empty() {
+                                        inspector_kv(
+                                            ui,
+                                            t!("按模型"),
+                                            &by_model
+                                                .iter()
+                                                .map(|(name, total)| {
+                                                    format!(
+                                                        "{} {}",
+                                                        name,
+                                                        crate::modules::format_compact(*total)
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" · "),
+                                        );
+                                    }
+                                    if !by_agent.is_empty() {
+                                        inspector_kv(
+                                            ui,
+                                            t!("按 Agent"),
+                                            &by_agent
+                                                .iter()
+                                                .map(|(name, total)| {
+                                                    format!(
+                                                        "{} {}",
+                                                        name,
+                                                        crate::modules::format_compact(*total)
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" · "),
+                                        );
+                                    }
+                                }
                             }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -11288,10 +14012,23 @@ impl NativeApp {
     }
 
     fn web_panel(&mut self, ui: &mut egui::Ui) {
-        let panel = self
-            .web
-            .get_or_insert_with(|| danmo_webview::WebViewPanel::new("about:blank"));
-        panel.show(ui);
+        let send = {
+            let panel = self
+                .web
+                .get_or_insert_with(|| danmo_webview::WebViewPanel::new("about:blank"));
+            panel.show(ui);
+            panel.take_send_request()
+        };
+        if let Some(prompt) = send {
+            let draft = self.draft.trim_end().to_owned();
+            self.draft = if draft.is_empty() {
+                prompt
+            } else {
+                format!("{draft}\n\n{prompt}")
+            };
+            self.refocus_composer = true;
+            self.toasts.success(&self.ctx, "元素批注已填入输入框");
+        }
     }
 
     fn open_file_in_browser(&mut self, path: &str) {
@@ -11504,25 +14241,63 @@ impl NativeApp {
             return;
         };
 
+        let editing = self
+            .file_preview
+            .as_ref()
+            .is_some_and(FilePreview::is_editing);
+        let is_office = self
+            .file_preview
+            .as_ref()
+            .is_some_and(FilePreview::is_office);
+        let office_read_only = self
+            .file_preview
+            .as_ref()
+            .is_some_and(FilePreview::office_read_only);
+        let office_dirty = self
+            .file_preview
+            .as_ref()
+            .is_some_and(FilePreview::office_dirty);
+        let can_copy = self
+            .file_preview
+            .as_ref()
+            .is_some_and(FilePreview::can_copy_content);
+        let office_save_shortcut = is_office
+            && !office_read_only
+            && office_dirty
+            && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S));
         let mut close = false;
         let mut open_browser = false;
+        let mut begin_edit = false;
+        let mut toggle_office_read_only = false;
+        let mut save_office = false;
+        let mut copy_content = false;
         let html = selected.to_ascii_lowercase().ends_with(".html")
             || selected.to_ascii_lowercase().ends_with(".htm");
         ui.horizontal(|ui| {
             if let Some(preview) = &self.file_preview {
                 Badge::new(preview.kind().label()).bordered(false).show(ui);
             }
-            if self
-                .file_edit
-                .as_ref()
-                .is_some_and(|(path, _)| path == &selected)
-            {
+            if editing {
                 Badge::new(t!("编辑中"))
                     .tone(Tone::Warning)
                     .bordered(false)
                     .show(ui);
             }
-            let path_max = (ui.available_width() - 220.0).max(80.0);
+            if office_dirty {
+                Badge::new(t!("未保存"))
+                    .tone(Tone::Warning)
+                    .bordered(false)
+                    .show(ui);
+            }
+            let reserved = 200.0
+                + if is_office {
+                    280.0
+                } else if can_copy {
+                    34.0
+                } else {
+                    0.0
+                };
+            let path_max = (ui.available_width() - reserved).max(80.0);
             let shown_path = clamp_text_width(
                 ui,
                 selected.as_str(),
@@ -11554,7 +14329,42 @@ impl NativeApp {
                     self.ctx.copy_text(selected.clone());
                     self.toasts.success(&self.ctx, t!("已复制路径"));
                 }
-                if html
+                if !editing
+                    && can_copy
+                    && IconButton::new(Icon::Copy, t!("复制内容"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    copy_content = true;
+                }
+                if !editing && is_office {
+                    if !office_read_only
+                        && office_dirty
+                        && Button::primary(t!("保存文档"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                    {
+                        save_office = true;
+                    }
+                    let label = if office_read_only {
+                        t!("只读模式")
+                    } else {
+                        t!("可编辑")
+                    };
+                    if Button::new(label)
+                        .icon(Icon::Lock)
+                        .size(ControlSize::Small)
+                        .selected(office_read_only)
+                        .show(ui)
+                        .clicked()
+                    {
+                        toggle_office_read_only = true;
+                    }
+                }
+                if !editing
+                    && html
                     && IconButton::new(Icon::ExternalLink, t!("在浏览器中打开"))
                         .size(ControlSize::Small)
                         .show(ui)
@@ -11562,40 +14372,39 @@ impl NativeApp {
                 {
                     open_browser = true;
                 }
-                if let Some(FilePreview::Markdown { show_source, .. }) = &mut self.file_preview {
-                    let (icon, label) = if *show_source {
-                        (Icon::FileText, t!("查看预览"))
-                    } else {
-                        (Icon::Code, t!("查看源码"))
-                    };
-                    if IconButton::new(icon, label)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
+                if !editing {
+                    if let Some(FilePreview::Markdown { show_source, .. }) = &mut self.file_preview
                     {
-                        *show_source = !*show_source;
+                        let (icon, label) = if *show_source {
+                            (Icon::FileText, t!("查看预览"))
+                        } else {
+                            (Icon::Code, t!("查看源码"))
+                        };
+                        if IconButton::new(icon, label)
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            *show_source = !*show_source;
+                        }
                     }
                 }
-                if self
-                    .file_preview
-                    .as_ref()
-                    .is_some_and(|preview| preview.editable_text())
+                if !editing
                     && self
-                        .file_edit
+                        .file_preview
                         .as_ref()
-                        .is_none_or(|(path, _)| path != &selected)
+                        .is_some_and(|preview| preview.editable_text())
                     && IconButton::new(Icon::Edit, t!("编辑文件"))
                         .size(ControlSize::Small)
                         .show(ui)
                         .clicked()
                 {
-                    self.file_edit = Some((selected.clone(), self.file_raw.clone()));
+                    begin_edit = true;
                 }
             });
         });
         ui.add_space(9.0);
         if close {
-            self.file_edit = None;
             self.file_selected = None;
             self.file_preview = None;
             return;
@@ -11604,71 +14413,36 @@ impl NativeApp {
             self.open_file_in_browser(&selected);
             return;
         }
-        ui.add_space(8.0);
-        if let Some((path, content)) = self.file_edit.as_mut() {
-            if path == &selected {
-                let rows = ((ui.available_height() - 56.0) / 21.0)
-                    .floor()
-                    .clamp(8.0, 40.0) as usize;
-                TextInput::new(content)
-                    .label(t!("内容"))
-                    .multiline(rows)
-                    .show(ui);
-                ui.add_space(8.0);
-                let mut save = false;
-                let mut cancel = false;
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Button::primary(t!("保存")).show(ui).clicked() {
-                            save = true;
-                        }
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                if cancel {
-                    self.file_edit = None;
-                } else if save {
-                    let (path, content) = self.file_edit.take().unwrap();
-                    if let Some(project) = self.current_project() {
-                        if self.network {
-                            let api = self.api.clone();
-                            let tx = self.tx.clone();
-                            let ctx = self.ctx.clone();
-                            let reload_path = path.clone();
-                            std::thread::spawn(move || {
-                                let message = match api.write_file(&project, &path, &content) {
-                                    Ok(()) => Loaded::Toast {
-                                        success: true,
-                                        message: format!("已保存 {path}"),
-                                    },
-                                    Err(error) => Loaded::Toast {
-                                        success: false,
-                                        message: error,
-                                    },
-                                };
-                                let _ = tx.send(message);
-                                let _ = tx.send(Loaded::FileReload { path: reload_path });
-                                ctx.request_repaint();
-                            });
-                        } else {
-                            self.file_raw = content.clone();
-                            self.file_preview = Some(file_preview(
-                                &self.ctx,
-                                &FileContentDto {
-                                    content,
-                                    path: path.clone(),
-                                    ..Default::default()
-                                },
-                            ));
-                            self.toasts.success(&self.ctx, "已保存（演示数据）");
-                        }
-                    }
+        if copy_content {
+            if let Some(text) = self
+                .file_preview
+                .as_ref()
+                .and_then(FilePreview::copy_content)
+            {
+                if text.is_empty() {
+                    self.toasts.warning(&self.ctx, t!("该文档没有可复制的内容"));
+                } else {
+                    self.ctx.copy_text(text);
+                    self.toasts.success(&self.ctx, t!("已复制内容"));
                 }
-                return;
             }
         }
+        if toggle_office_read_only {
+            if !office_read_only && office_dirty {
+                self.toasts.warning(&self.ctx, t!("请先保存修改再切换只读"));
+            } else if let Some(preview) = &mut self.file_preview {
+                preview.set_office_read_only(!office_read_only);
+            }
+        }
+        if save_office || office_save_shortcut {
+            self.save_office_preview(&selected);
+        }
+        if begin_edit {
+            if let Some(preview) = &mut self.file_preview {
+                preview.begin_edit();
+            }
+        }
+        ui.add_space(8.0);
         if self.files_loading {
             Skeleton::new(ui.available_width(), 14.0).show(ui);
             return;
@@ -11679,6 +14453,41 @@ impl NativeApp {
                 .show(ui);
             return;
         }
+        if editing {
+            let mut save =
+                ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S));
+            let mut cancel = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let bar_height = 46.0;
+            let editor_height = (ui.available_height() - bar_height).max(120.0);
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(ui.available_width(), editor_height),
+                Layout::top_down(Align::Min),
+                |ui| self.show_file_preview_body(ui),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Button::primary(t!("保存")).show(ui).clicked() {
+                        save = true;
+                    }
+                    if Button::new(t!("取消")).show(ui).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if cancel {
+                if let Some(preview) = &mut self.file_preview {
+                    preview.cancel_edit();
+                }
+            } else if save {
+                self.save_file_edit(&selected);
+            }
+            return;
+        }
+        self.show_file_preview_body(ui);
+    }
+
+    fn show_file_preview_body(&mut self, ui: &mut egui::Ui) {
         match &mut self.file_preview {
             Some(FilePreview::Image(view)) => view.show(ui),
             Some(FilePreview::Pdf(view)) => view.show(ui),
@@ -11702,18 +14511,7 @@ impl NativeApp {
                         .show(ui, |ui| preview.show(ui));
                 }
             }
-            Some(FilePreview::Text(text)) => {
-                ScrollArea::vertical()
-                    .id_salt("native-file-preview")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(text.as_str())
-                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                .color(theme.palette.label_secondary),
-                        );
-                    });
-            }
+            Some(FilePreview::Text(view)) => view.show(ui),
             Some(FilePreview::Error(error)) => {
                 Notice::warning(t!("无法预览文件"))
                     .body(error.as_str())
@@ -11728,6 +14526,102 @@ impl NativeApp {
             }
             None => {
                 Skeleton::new(ui.available_width(), 14.0).show(ui);
+            }
+        }
+    }
+
+    fn save_office_preview(&mut self, selected: &str) {
+        let Some(result) = self
+            .file_preview
+            .as_ref()
+            .and_then(FilePreview::office_save_data_url)
+        else {
+            return;
+        };
+        let data = match result {
+            Ok(data) => data,
+            Err(error) => {
+                self.toasts.danger(&self.ctx, error);
+                return;
+            }
+        };
+        let path = selected.to_owned();
+        if let Some(project) = self.current_project() {
+            if self.network {
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                let ok_message = format!("{} {}", t!("已保存文档"), path);
+                let save_path = path.clone();
+                std::thread::spawn(move || {
+                    let message = match api.write_file_binary(&project, &save_path, &data) {
+                        Ok(()) => Loaded::OfficeSaved {
+                            path: save_path.clone(),
+                            ok: true,
+                            message: ok_message,
+                        },
+                        Err(error) => Loaded::OfficeSaved {
+                            path: save_path,
+                            ok: false,
+                            message: error,
+                        },
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            } else {
+                if let Some(preview) = &mut self.file_preview {
+                    preview.mark_office_clean();
+                }
+                self.toasts.success(
+                    &self.ctx,
+                    format!("{} {}（演示数据）", t!("已保存文档"), path),
+                );
+            }
+        }
+    }
+
+    fn save_file_edit(&mut self, selected: &str) {
+        let Some(content) = self
+            .file_preview
+            .as_mut()
+            .and_then(FilePreview::commit_edit)
+        else {
+            return;
+        };
+        let path = selected.to_owned();
+        if let Some(project) = self.current_project() {
+            if self.network {
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                let reload_path = path.clone();
+                std::thread::spawn(move || {
+                    let message = match api.write_file(&project, &path, &content) {
+                        Ok(()) => Loaded::Toast {
+                            success: true,
+                            message: format!("已保存 {path}"),
+                        },
+                        Err(error) => Loaded::Toast {
+                            success: false,
+                            message: error,
+                        },
+                    };
+                    let _ = tx.send(message);
+                    let _ = tx.send(Loaded::FileReload { path: reload_path });
+                    ctx.request_repaint();
+                });
+            } else {
+                self.file_raw = content.clone();
+                self.file_preview = Some(file_preview(
+                    &self.ctx,
+                    &FileContentDto {
+                        content,
+                        path: path.clone(),
+                        ..Default::default()
+                    },
+                ));
+                self.toasts.success(&self.ctx, "已保存（演示数据）");
             }
         }
     }
@@ -12025,27 +14919,6 @@ fn toggle_skill_token(skills: &mut Vec<String>, id: &str) {
     }
 }
 
-fn session_state(
-    session: &SessionDto,
-    activity: &HashMap<String, ActivityDto>,
-) -> (Tone, &'static str) {
-    if let Some(state) = activity.get(&session.id) {
-        match state.state.as_str() {
-            "running" => return (Tone::Accent, "运行中"),
-            "awaiting_approval" => return (Tone::Warning, "等待审批"),
-            "awaiting_ask" => return (Tone::Warning, "等待回答"),
-            _ => {}
-        }
-    }
-    match session.status.as_str() {
-        "running" => (Tone::Accent, "运行中"),
-        "failed" | "error" => (Tone::Danger, "失败"),
-        "cancelled" | "canceled" => (Tone::Warning, "已取消"),
-        "completed" => (Tone::Success, ""),
-        _ => (Tone::Neutral, ""),
-    }
-}
-
 /// Scale a desired window size to fit 85% of the screen, never upscaling.
 fn fit_window_size(width: f32, height: f32, screen: egui::Rect) -> [f32; 2] {
     let scale = (screen.width() * 0.85 / width)
@@ -12156,6 +15029,84 @@ fn is_file_tool(name: &str) -> bool {
         name,
         "edit" | "edit_file" | "multiedit" | "write" | "write_file" | "patch" | "apply_patch"
     )
+}
+
+fn usage_summary_from_events(events: &[EventDto]) -> UsageSummary {
+    let mut summary = UsageSummary::default();
+    let mut turn_ids: HashSet<String> = HashSet::new();
+    for event in events.iter().filter(|event| event.kind == "llm.usage") {
+        let prompt = event.payload["promptTokens"].as_i64().unwrap_or(0);
+        let completion = event.payload["completionTokens"].as_i64().unwrap_or(0);
+        summary.prompt_tokens += prompt;
+        summary.completion_tokens += completion;
+        summary.total_tokens += event.payload["totalTokens"]
+            .as_i64()
+            .unwrap_or(prompt + completion);
+        summary.cache_read_tokens += event.payload["cacheReadTokens"].as_i64().unwrap_or(0);
+        summary.cache_creation_tokens += event.payload["cacheCreationTokens"].as_i64().unwrap_or(0);
+        summary.call_count += 1;
+        summary.max_prompt_tokens = summary.max_prompt_tokens.max(prompt);
+        if let Some(turn_id) = event.turn_id.as_deref().filter(|id| !id.is_empty()) {
+            turn_ids.insert(turn_id.to_owned());
+        }
+    }
+    summary.turn_count = turn_ids.len() as i64;
+    if summary.turn_count > 0 {
+        summary.avg_turn_tokens = summary.total_tokens / summary.turn_count;
+    }
+    summary
+}
+
+fn cache_hit_percent_for_counts(
+    prompt_tokens: i64,
+    cache_read_tokens: i64,
+    cache_creation_tokens: i64,
+) -> Option<i64> {
+    if prompt_tokens <= 0 {
+        return None;
+    }
+    if cache_read_tokens <= 0 && cache_creation_tokens <= 0 {
+        return None;
+    }
+    Some(
+        ((cache_read_tokens as f64 / prompt_tokens as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as i64,
+    )
+}
+
+fn cache_hit_percent(summary: &UsageSummary) -> Option<i64> {
+    cache_hit_percent_for_counts(
+        summary.prompt_tokens,
+        summary.cache_read_tokens,
+        summary.cache_creation_tokens,
+    )
+}
+
+fn push_usage_total(list: &mut Vec<(String, i64)>, name: &str, total: i64) {
+    if let Some(entry) = list.iter_mut().find(|(key, _)| key == name) {
+        entry.1 += total;
+    } else {
+        list.push((name.to_owned(), total));
+    }
+}
+
+fn demo_model_configs() -> ModelConfigsDto {
+    ModelConfigsDto {
+        models: vec![
+            crate::api::ModelConfigEntryDto {
+                model: "claude-sonnet-4.6".to_owned(),
+                context_window: 1_000_000,
+                max_output: 64_000,
+            },
+            crate::api::ModelConfigEntryDto {
+                model: "deepseek/deepseek-flash".to_owned(),
+                context_window: 1_000_000,
+                max_output: 64_000,
+            },
+        ],
+        catalog_diverged: false,
+    }
 }
 
 fn usage_for_turn(usage: Option<&SessionUsageDto>, events: &[EventDto], turn_id: &str) -> UsageRow {
@@ -12847,6 +15798,25 @@ fn payload_form_labels(event: &EventDto) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn pick_preview_image() -> Option<(Vec<u8>, String)> {
+    let path = rfd::FileDialog::new()
+        .add_filter("images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+        .pick_file()?;
+    let bytes = std::fs::read(&path).ok()?;
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    };
+    Some((bytes, mime.to_owned()))
+}
+
 fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
     let lower = content.path.to_ascii_lowercase();
     if lower.ends_with(".doc") || lower.ends_with(".xls") || lower.ends_with(".ppt") {
@@ -12855,7 +15825,10 @@ fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
         );
     }
     if lower.ends_with(".csv") || lower.ends_with(".tsv") {
-        return FilePreview::Text(content.content.clone());
+        return FilePreview::Text(Box::new(CodeView::new(
+            content.content.clone(),
+            Language::Plain,
+        )));
     }
     let bytes = if content.binary {
         match decode_file_data_url(&content.content) {
@@ -12881,13 +15854,21 @@ fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
             })
             .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
         DocumentKind::Word => WordView::from_bytes(bytes)
-            .map(|view| FilePreview::Word(Box::new(view.read_only())))
+            .map(|view| {
+                FilePreview::Word(Box::new(
+                    view.with_image_picker(pick_preview_image).read_only(),
+                ))
+            })
             .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
         DocumentKind::Sheet => SheetView::from_bytes(bytes)
             .map(|view| FilePreview::Sheet(Box::new(view.read_only())))
             .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
         DocumentKind::Slides => SlidesView::from_bytes(bytes)
-            .map(|view| FilePreview::Slides(Box::new(view.read_only())))
+            .map(|view| {
+                FilePreview::Slides(Box::new(
+                    view.with_image_picker(pick_preview_image).read_only(),
+                ))
+            })
             .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
         DocumentKind::Image { .. } => ImageView::from_bytes(ctx, bytes)
             .map(|view| FilePreview::Image(Box::new(view)))
@@ -12903,7 +15884,10 @@ fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
             if content.binary {
                 FilePreview::Binary
             } else if lower.ends_with(".txt") {
-                FilePreview::Text(content.content.clone())
+                FilePreview::Text(Box::new(CodeView::new(
+                    content.content.clone(),
+                    Language::Plain,
+                )))
             } else {
                 FilePreview::Code {
                     view: Box::new(CodeView::new(
@@ -13412,12 +16396,42 @@ fn demo_session_usage() -> SessionUsageDto {
             completion_tokens: 922,
             total_tokens: 91_448,
             cache_read_tokens: 87_424,
+            cache_creation_tokens: 3_200,
             call_count: 6,
             max_prompt_tokens: 15_974,
             turn_count: 2,
             avg_turn_tokens: 45_724,
         },
-        turns: Vec::new(),
+        turns: vec![
+            UsageRow {
+                ref_id: "turn-1".to_owned(),
+                session_id: "demo-1".to_owned(),
+                model: "claude-sonnet-4.6".to_owned(),
+                agent_id: "lead".to_owned(),
+                prompt_tokens: 50_000,
+                completion_tokens: 500,
+                total_tokens: 50_500,
+                cache_read_tokens: 48_000,
+                cache_creation_tokens: 1_600,
+                call_count: 3,
+                max_prompt_tokens: 15_974,
+                updated_at: "2026-12-08T12:04:30Z".to_owned(),
+            },
+            UsageRow {
+                ref_id: "turn-2".to_owned(),
+                session_id: "demo-1".to_owned(),
+                model: "claude-sonnet-4.6".to_owned(),
+                agent_id: "reviewer".to_owned(),
+                prompt_tokens: 40_526,
+                completion_tokens: 422,
+                total_tokens: 40_948,
+                cache_read_tokens: 39_424,
+                cache_creation_tokens: 1_600,
+                call_count: 3,
+                max_prompt_tokens: 12_880,
+                updated_at: "2026-12-08T12:05:00Z".to_owned(),
+            },
+        ],
     }
 }
 
@@ -13576,6 +16590,17 @@ fn dirs_download() -> std::path::PathBuf {
 enum TabMark {
     Dot(egui::Color32),
     Icon(Icon),
+    ProjectAvatar {
+        initial: String,
+        color_index: usize,
+        status: Option<egui::Color32>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabStyle {
+    Session,
+    Panel,
 }
 
 struct TabChipResponse {
@@ -13583,9 +16608,32 @@ struct TabChipResponse {
     closed: bool,
 }
 
-/// One tab, shared by the session strip and the right-panel strip. Visuals
-/// follow OpenCode's titlebar tabs: a 28pt, 6pt-radius pill with the close
-/// button inside, faint inactive labels, and the close revealed on hover/active.
+/// 60×12 five-band swatch, proportional to the reference theme picker.
+fn paint_theme_swatch(ui: &egui::Ui, rect: egui::Rect, swatch: ThemeSwatch, border: egui::Color32) {
+    let stage = (rect.width() - 24.0).max(0.0);
+    let bands = [
+        (swatch.sidebar, 13.0),
+        (swatch.stage, stage),
+        (swatch.surface, 6.0),
+        (swatch.primary, 3.0),
+        (swatch.accent, 2.0),
+    ];
+    let mut x = rect.left();
+    for (color, width) in bands {
+        let band =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
+        ui.painter()
+            .rect_filled(band, egui::CornerRadius::ZERO, color);
+        x += width;
+    }
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// A caption button styled per platform: 46×40 flush segments on Windows,
 /// compact ghost buttons elsewhere (macOS uses the native traffic lights instead).
 fn caption_button(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str, close: bool) -> bool {
@@ -13677,6 +16725,9 @@ fn window_resize_handles(ctx: &egui::Context) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// One tab, shared by the session strip and the right-panel strip. Visuals
+/// follow OpenCode's titlebar tabs: a 28pt, 6pt-radius pill with the close
+/// button inside, faint inactive labels, and the close revealed on hover/active.
 fn tab_chip(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -13686,6 +16737,7 @@ fn tab_chip(
     trailing: Option<String>,
     close_label: &str,
     closable: bool,
+    style: TabStyle,
 ) -> TabChipResponse {
     let text = if let Some(trailing) = trailing.filter(|value| !value.is_empty()) {
         format!("{} {}", crate::modules::truncate(label, 24), trailing)
@@ -13704,6 +16756,7 @@ fn tab_chip(
     let mark_w = match mark {
         TabMark::Dot(_) => 6.0,
         TabMark::Icon(_) => 16.0,
+        TabMark::ProjectAvatar { .. } => 18.0,
     };
     let close_w = if closable { 20.0 } else { 0.0 };
     let width =
@@ -13714,13 +16767,18 @@ fn tab_chip(
     let hovered = response.hovered() || response.has_focus();
     let fill = if active {
         theme.palette.bg_elevated
-    } else if hovered {
-        theme.palette.surface_inset_hover
     } else {
-        theme.palette.surface_inset
+        match (style, hovered) {
+            (TabStyle::Session, false) => egui::Color32::TRANSPARENT,
+            (TabStyle::Session, true) => theme.palette.surface_inset,
+            (TabStyle::Panel, true) => theme.palette.surface_inset_hover,
+            (TabStyle::Panel, false) => theme.palette.surface_inset,
+        }
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    if fill != egui::Color32::TRANSPARENT {
+        painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    }
     if active {
         painter.rect_stroke(
             rect,
@@ -13758,6 +16816,56 @@ fn tab_chip(
                 },
             );
         }
+        TabMark::ProjectAvatar {
+            initial,
+            color_index,
+            status,
+        } => {
+            let avatar_rect =
+                egui::Rect::from_center_size(mark_rect.center(), egui::Vec2::splat(18.0));
+            let radius = egui::CornerRadius::same(4);
+            let palette = &theme.palette;
+            let (background, border) = palette
+                .avatars
+                .get(color_index % palette.avatars.len().max(1))
+                .copied()
+                .unwrap_or((palette.bg_elevated, palette.border));
+            painter.rect_filled(avatar_rect, radius, background);
+            let lit = egui::Rect::from_min_max(
+                avatar_rect.min,
+                egui::pos2(
+                    avatar_rect.right(),
+                    avatar_rect.top() + avatar_rect.height() * 0.5,
+                ),
+            );
+            painter.rect_filled(lit, radius, palette.elevation_lit);
+            let initial_galley =
+                painter.layout_no_wrap(initial.clone(), theme.medium_font(10.0), palette.avatar_fg);
+            painter.galley(
+                egui::Pos2::new(
+                    avatar_rect.center().x - initial_galley.size().x / 2.0,
+                    avatar_rect.center().y - initial_galley.size().y / 2.0,
+                ),
+                initial_galley,
+                palette.avatar_fg,
+            );
+            painter.rect_stroke(
+                avatar_rect,
+                radius,
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+            if let Some(status_color) = status {
+                let center = egui::pos2(avatar_rect.right() - 0.5, avatar_rect.bottom() - 0.5);
+                let ring = if active && fill != egui::Color32::TRANSPARENT {
+                    fill
+                } else {
+                    palette.bg_page
+                };
+                painter.circle_filled(center, 3.8, ring);
+                painter.circle_filled(center, 2.5, status_color);
+            }
+        }
     }
     painter.galley(
         egui::Pos2::new(
@@ -13776,7 +16884,7 @@ fn tab_chip(
         );
         let close = ui.interact(
             close_rect,
-            ui.scope_id().with(("tab-close", label)),
+            response.id.with("tab-close"),
             egui::Sense::click(),
         );
         close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close_label));
@@ -13846,12 +16954,473 @@ fn protocol_label(dialect: &str) -> &'static str {
     }
 }
 
+struct SearchProviderMeta {
+    value: &'static str,
+    label: &'static str,
+    needs_key: bool,
+    needs_base: bool,
+    optional_base: bool,
+    hint: &'static str,
+    docs: Option<&'static str>,
+}
+
+const SEARCH_PROVIDERS: [SearchProviderMeta; 10] = [
+    SearchProviderMeta {
+        value: "duckduckgo",
+        label: "DuckDuckGo (HTML)",
+        needs_key: false,
+        needs_base: false,
+        optional_base: true,
+        hint: "无需 API Key，开箱即用。",
+        docs: None,
+    },
+    SearchProviderMeta {
+        value: "bing",
+        label: "Bing (HTML)",
+        needs_key: false,
+        needs_base: false,
+        optional_base: false,
+        hint: "无需 API Key，开箱即用。",
+        docs: None,
+    },
+    SearchProviderMeta {
+        value: "brave",
+        label: "Brave Search",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://brave.com/search/api/"),
+    },
+    SearchProviderMeta {
+        value: "tavily",
+        label: "Tavily",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://tavily.com/"),
+    },
+    SearchProviderMeta {
+        value: "bocha",
+        label: "Bocha",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://open.bochaai.com/"),
+    },
+    SearchProviderMeta {
+        value: "metaso",
+        label: "Metaso",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://metaso.cn/"),
+    },
+    SearchProviderMeta {
+        value: "searxng",
+        label: "SearXNG",
+        needs_key: false,
+        needs_base: true,
+        optional_base: false,
+        hint: "自托管搜索 — 填写你的 SearXNG 实例地址。",
+        docs: Some("https://docs.searxng.org/"),
+    },
+    SearchProviderMeta {
+        value: "baidu",
+        label: "Baidu AI Search",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://cloud.baidu.com/product/qianfan"),
+    },
+    SearchProviderMeta {
+        value: "volcengine",
+        label: "Volcengine Ark",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://console.volcengine.com/ark"),
+    },
+    SearchProviderMeta {
+        value: "sofya",
+        label: "Sofya",
+        needs_key: true,
+        needs_base: false,
+        optional_base: false,
+        hint: "需要在提供商处申请 API Key。",
+        docs: Some("https://sofya.co/"),
+    },
+];
+
+fn search_provider_meta(provider: &str) -> &'static SearchProviderMeta {
+    SEARCH_PROVIDERS
+        .iter()
+        .find(|meta| meta.value == provider)
+        .unwrap_or(&SEARCH_PROVIDERS[0])
+}
+
+const ALLOWLIST_DEV_DEPS: &[&str] = &[
+    "dl-cdn.alpinelinux.org",
+    "*.alpinelinux.org",
+    "deb.debian.org",
+    "security.debian.org",
+    "*.debian.org",
+    "registry.npmjs.org",
+    "*.npmjs.org",
+    "registry.yarnpkg.com",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "pypi.org",
+    "*.pythonhosted.org",
+    "files.pythonhosted.org",
+    "github.com",
+    "api.github.com",
+    "*.githubusercontent.com",
+    "codeload.github.com",
+];
+
+const ALLOWLIST_WEB_SEARCH: &[&str] = &[
+    "duckduckgo.com",
+    "html.duckduckgo.com",
+    "*.duckduckgo.com",
+    "www.bing.com",
+    "bing.com",
+    "api.search.brave.com",
+    "search.brave.com",
+    "www.google.com",
+    "google.com",
+    "*.google.com",
+    "www.baidu.com",
+    "baidu.com",
+    "api.tavily.com",
+];
+
+fn rt_value<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    path.split('.').try_fold(root, |value, key| value.get(key))
+}
+
+fn rt_bool(root: &serde_json::Value, path: &str, default: bool) -> bool {
+    rt_value(root, path)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(default)
+}
+
+fn rt_i64(root: &serde_json::Value, path: &str, default: i64) -> i64 {
+    rt_value(root, path)
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(default)
+}
+
+fn rt_f64(root: &serde_json::Value, path: &str, default: f64) -> f64 {
+    rt_value(root, path)
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(default)
+}
+
+fn rt_string(root: &serde_json::Value, path: &str, default: &str) -> String {
+    rt_value(root, path)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(default)
+        .to_owned()
+}
+
+fn rt_string_list(root: &serde_json::Value, path: &str) -> Vec<String> {
+    rt_value(root, path)
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn rt_set(root: &mut serde_json::Value, path: &str, value: serde_json::Value) {
+    let parts: Vec<&str> = path.split('.').collect();
+    set_json_path(root, &parts, value);
+}
+
+fn set_json_path(root: &mut serde_json::Value, parts: &[&str], value: serde_json::Value) {
+    let Some((head, rest)) = parts.split_first() else {
+        *root = value;
+        return;
+    };
+    if !root.is_object() {
+        *root = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let object = root.as_object_mut().expect("object");
+    if rest.is_empty() {
+        object.insert((*head).to_owned(), value);
+        return;
+    }
+    let child = object
+        .entry((*head).to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    set_json_path(child, rest, value);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn runtime_slider_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    path: &str,
+    runtime: &mut serde_json::Value,
+    min: f32,
+    max: f32,
+    step: f32,
+    suffix: &str,
+) {
+    let mut value = rt_i64(runtime, path, min as i64) as f32;
+    let mut changed = false;
+    crate::modules::setting_row(ui, theme, label, "", |ui| {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 70.0).max(80.0);
+            if Slider::new(&mut value)
+                .range(min, max)
+                .step(step)
+                .show_value(false)
+                .width(width)
+                .show(ui)
+                .changed()
+            {
+                changed = true;
+            }
+            ui.label(
+                RichText::new(format!("{}{suffix}", value.round() as i64))
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::MonoSmall))
+                    .color(theme.palette.label_secondary),
+            );
+        });
+    });
+    if changed {
+        rt_set(runtime, path, serde_json::json!(value.round() as i64));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn runtime_number_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    path: &str,
+    runtime: &mut serde_json::Value,
+    min: f32,
+    max: f32,
+    step: f32,
+) {
+    runtime_slider_row(ui, theme, label, path, runtime, min, max, step, "");
+}
+
+fn runtime_ratio_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    path: &str,
+    runtime: &mut serde_json::Value,
+    min: f64,
+    max: f64,
+) {
+    let mut value = rt_f64(runtime, path, min) as f32;
+    let mut changed = false;
+    crate::modules::setting_row(ui, theme, label, "", |ui| {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 60.0).max(80.0);
+            if Slider::new(&mut value)
+                .range(min as f32, max as f32)
+                .step(0.05)
+                .show_value(false)
+                .width(width)
+                .show(ui)
+                .changed()
+            {
+                changed = true;
+            }
+            ui.label(
+                RichText::new(format!("{value:.2}"))
+                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::MonoSmall))
+                    .color(theme.palette.label_secondary),
+            );
+        });
+    });
+    if changed {
+        rt_set(runtime, path, serde_json::json!(value as f64));
+    }
+}
+
+fn runtime_status_block(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    value: Option<&serde_json::Value>,
+) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(object) = value.as_object() else {
+        return;
+    };
+    if object.is_empty() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(title)
+            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+            .color(theme.palette.label_tertiary),
+    );
+    ui.add_space(4.0);
+    for (key, label) in [
+        ("available", "可用"),
+        ("enabled", "已启用"),
+        ("backend", "后端"),
+        ("mode", "模式"),
+        ("network", "网络"),
+        ("platform", "平台"),
+        ("engine", "引擎"),
+        ("profile", "镜像配置"),
+        ("tarPath", "镜像包"),
+        ("path", "路径"),
+        ("novncUrl", "noVNC"),
+        ("degraded", "降级"),
+        ("degradedReason", "降级原因"),
+    ] {
+        let Some(item) = object.get(key) else {
+            continue;
+        };
+        if item.is_null() || item.as_str() == Some("") {
+            continue;
+        }
+        if item.as_bool() == Some(false) && matches!(key, "degraded") {
+            continue;
+        }
+        let text = match item {
+            serde_json::Value::Bool(value) => {
+                if *value {
+                    "是".to_owned()
+                } else {
+                    "否".to_owned()
+                }
+            }
+            serde_json::Value::String(value) => value.clone(),
+            _ => item.to_string(),
+        };
+        crate::modules::info_row(ui, theme, crate::i18n::tr(label), text.as_str());
+        ui.add_space(4.0);
+    }
+}
+
+fn format_size_bytes(bytes: i64) -> String {
+    if bytes <= 0 {
+        return "0 B".to_owned();
+    }
+    let units = ["B", "KB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut index = 0;
+    while size >= 1024.0 && index < units.len() - 1 {
+        size /= 1024.0;
+        index += 1;
+    }
+    if index == 0 {
+        format!("{:.0} {}", size, units[index])
+    } else {
+        format!("{:.1} {}", size, units[index])
+    }
+}
+
+fn demo_runtime() -> serde_json::Value {
+    serde_json::json!({
+        "autoApprove": false,
+        "permissionMode": "interactive",
+        "sandbox": {
+            "enabled": true,
+            "mode": "workspace-write",
+            "network": "allow",
+            "backend": "seatbelt",
+            "allowlistDomains": [],
+            "profile": "cli",
+            "image": "",
+            "tarPath": "",
+            "workspaceMount": "",
+            "resources": {"cpus": "", "memory": ""},
+            "desktopWidth": 1024,
+            "desktopHeight": 768,
+            "desktopMaxShotEdge": 1024
+        },
+        "browser": {"enabled": true, "executablePath": "", "cdpUrl": ""},
+        "computer": {"enabled": false, "target": "auto", "display": ""},
+        "turn": {
+            "doomLoopThreshold": 8,
+            "maxStepsDefault": 200,
+            "maxLLMFailures": 3,
+            "llmHttpTimeoutSec": 600
+        },
+        "team": {"maxDelegationDepth": 3},
+        "tools": {"maxOutputChars": 50000},
+        "memory": {"readTopK": 6},
+        "knowledge": {"searchTopK": 6, "chapterMaxTokens": 512, "vectorHybrid": false},
+        "compaction": {
+            "enabled": true,
+            "model": "",
+            "triggerRatio": 0.85,
+            "lowWaterRatio": 0.5,
+            "cutTokens": 16000,
+            "turnInterval": 6,
+            "subInterval": 4,
+            "toolTruncate": 8192,
+            "keepRecentToolSteps": 3
+        }
+    })
+}
+
+fn demo_runtime_status() -> serde_json::Value {
+    serde_json::json!({
+        "sandbox": {
+            "enabled": true,
+            "mode": "workspace-write",
+            "network": "allow",
+            "backend": "seatbelt",
+            "platform": "darwin",
+            "degraded": false
+        },
+        "environment": {"backend": "local", "tarPresent": true},
+        "browser": {"available": true, "enabled": true, "engine": "chrome"},
+        "computer": {"available": true, "enabled": true, "platform": "darwin"}
+    })
+}
+
+fn merge_provider_models(
+    remote: Vec<crate::api::LLMConfigModelDto>,
+    existing: &[crate::api::LLMConfigModelDto],
+) -> Vec<crate::api::LLMConfigModelDto> {
+    let mut out: Vec<crate::api::LLMConfigModelDto> = Vec::new();
+    for mut model in remote {
+        if let Some(previous) = existing.iter().find(|item| item.name == model.name) {
+            model.enabled = previous.enabled;
+        }
+        out.push(model);
+    }
+    for model in existing {
+        if !out.iter().any(|item| item.name == model.name) {
+            out.push(model.clone());
+        }
+    }
+    out
+}
+
 fn demo_llm_configs() -> Vec<LLMConfigDto> {
     vec![
         LLMConfigDto {
             id: "llm-demo-anthropic".to_owned(),
             provider: "anthropic".to_owned(),
             name: "Anthropic".to_owned(),
+            api_key: None,
             base_url: "https://api.anthropic.com".to_owned(),
             default_protocol_dialect: "anthropic".to_owned(),
             models: vec![
@@ -13873,6 +17442,7 @@ fn demo_llm_configs() -> Vec<LLMConfigDto> {
             id: "llm-demo-deepseek".to_owned(),
             provider: "openai".to_owned(),
             name: "DeepSeek".to_owned(),
+            api_key: None,
             base_url: "https://api.deepseek.com/v1".to_owned(),
             default_protocol_dialect: "openai".to_owned(),
             models: vec![crate::api::LLMConfigModelDto {
@@ -14325,5 +17895,112 @@ mod app_tests {
         app.ensure_timeline_cache();
         assert_eq!(app.timeline_cache.seq, seq);
         assert_eq!(app.timeline_cache.event_len, event_count + 1);
+    }
+}
+
+#[test]
+fn composer_footer_stays_within_composer_card() {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+    let handle = app.clone();
+    let mut harness = Harness::builder()
+        .with_size([1600.0, 1000.0])
+        .build_ui(move |ui| {
+            let mut guard = handle.borrow_mut();
+            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+
+    let card = app.borrow().as_ref().expect("app").composer_card_rect;
+    // At 1600 wide the composer is clamped to 720 logical points, with
+    // the card inset 18 on each side. The status strip must not widen it.
+    assert!(
+        card.width() <= 686.0,
+        "composer card widened by overflowing child: {card:?}"
+    );
+    assert!(
+        (card.left() + card.right()) / 2.0 > 700.0,
+        "composer card shifted off-centre: {card:?}"
+    );
+    let context = harness
+        .query_all_by_label_contains("16.0K / 1.0M")
+        .last()
+        .expect("context usage label")
+        .rect();
+    assert!(
+        (context.right() - (card.right() - 19.0)).abs() <= 2.0,
+        "context label not right-aligned inside card: label={context:?} card={card:?}"
+    );
+}
+
+#[cfg(test)]
+mod usage_ui_tests {
+    use super::*;
+
+    #[test]
+    fn usage_summary_and_cache_hit_helpers_match_contract() {
+        assert_eq!(cache_hit_percent_for_counts(0, 0, 0), None);
+        assert_eq!(cache_hit_percent_for_counts(1000, 0, 0), None);
+        assert_eq!(cache_hit_percent_for_counts(1000, 900, 0), Some(90));
+        assert_eq!(cache_hit_percent_for_counts(1000, 0, 200), Some(0));
+        assert_eq!(cache_hit_percent_for_counts(1000, 1200, 0), Some(100));
+
+        let events = vec![
+            EventDto {
+                seq: 1,
+                kind: "llm.usage".to_owned(),
+                turn_id: Some("turn-1".to_owned()),
+                payload: serde_json::json!({
+                    "promptTokens": 100,
+                    "completionTokens": 20,
+                    "totalTokens": 120,
+                    "cacheReadTokens": 80,
+                    "cacheCreationTokens": 10
+                }),
+                ..Default::default()
+            },
+            EventDto {
+                seq: 2,
+                kind: "llm.usage".to_owned(),
+                turn_id: Some("turn-1".to_owned()),
+                payload: serde_json::json!({
+                    "promptTokens": 200,
+                    "completionTokens": 30,
+                    "totalTokens": 230,
+                    "cacheReadTokens": 150
+                }),
+                ..Default::default()
+            },
+        ];
+        let summary = usage_summary_from_events(&events);
+        assert_eq!(summary.prompt_tokens, 300);
+        assert_eq!(summary.completion_tokens, 50);
+        assert_eq!(summary.total_tokens, 350);
+        assert_eq!(summary.cache_read_tokens, 230);
+        assert_eq!(summary.cache_creation_tokens, 10);
+        assert_eq!(summary.call_count, 2);
+        assert_eq!(summary.turn_count, 1);
+        assert_eq!(summary.max_prompt_tokens, 200);
+        assert_eq!(summary.avg_turn_tokens, 350);
+        assert_eq!(cache_hit_percent(&summary), Some(77));
+    }
+
+    #[test]
+    fn model_context_window_reads_config_and_falls_back() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.model_configs.set(demo_model_configs());
+        assert_eq!(app.model_context_window("claude-sonnet-4.6"), 1_000_000);
+        assert_eq!(
+            app.model_context_window("deepseek/deepseek-flash/high"),
+            1_000_000
+        );
+        assert_eq!(app.model_context_window("missing/model"), 128_000);
     }
 }

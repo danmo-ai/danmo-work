@@ -236,7 +236,15 @@ func New(cfg Config) *Core {
 		}
 	}
 
-	client := llm.NewDefaultLLMProvider(llmConfig, modelCfg, configManager)
+	var client port.LLMProvider
+	if address := strings.TrimSpace(os.Getenv("WORK_AGENTD_ADDR")); address != "" {
+		client, err = llm.NewAgentdLLMProvider(llmConfig, modelCfg, configManager, address)
+		if err != nil {
+			panic("failed to initialize agentd LLM provider: " + err.Error())
+		}
+	} else {
+		client = llm.NewDefaultLLMProvider(llmConfig, modelCfg, configManager)
+	}
 
 	// Always use the config-backed client so providers added after startup
 	// (Settings → LLM) are picked up on the next Chat call. Mock is only used

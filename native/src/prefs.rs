@@ -4,6 +4,93 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// The colour-scheme preference: follow the OS, or pin light/dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorScheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ColorScheme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
+/// Reduce-motion preference: follow the OS, or force it on/off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReduceMotion {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl ReduceMotion {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "on" => Self::On,
+            "off" => Self::Off,
+            _ => Self::System,
+        }
+    }
+}
+
+/// The OS reduce-motion setting. egui does not expose it, so read the macOS
+/// accessibility default once; elsewhere an explicit env flag counts.
+pub fn system_reduce_motion() -> bool {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(detect_system_reduce_motion)
+}
+
+fn detect_system_reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("defaults")
+            .args(["read", "com.apple.universalaccess", "reduceMotion"])
+            .output();
+        if let Ok(output) = output {
+            if output.status.success() {
+                let value = String::from_utf8_lossy(&output.stdout);
+                let value = value.trim();
+                return value == "1" || value.eq_ignore_ascii_case("true");
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        matches!(
+            std::env::var("DANMO_REDUCE_MOTION").ok().as_deref(),
+            Some("1") | Some("true") | Some("yes")
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Prefs {
     #[serde(default)]
@@ -23,8 +110,19 @@ pub struct Prefs {
     /// Shared danmo-ui JSON theme id and appearance.
     #[serde(default = "default_theme_id")]
     pub theme_id: String,
+    /// How the appearance follows the OS: `system`, `light` or `dark`.
+    /// Older builds wrote only `theme_dark`; `load` migrates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_scheme: Option<String>,
+    /// Effective dark appearance at save time. Kept for older builds that
+    /// still read this field; `theme_scheme` is authoritative.
     #[serde(default = "default_true")]
     pub theme_dark: bool,
+    /// Whole-app zoom, in percent.
+    #[serde(default = "default_zoom")]
+    pub zoom_percent: u32,
+    #[serde(default)]
+    pub reduce_motion: ReduceMotion,
 }
 
 fn default_theme_id() -> String {
@@ -33,6 +131,10 @@ fn default_theme_id() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_zoom() -> u32 {
+    100
 }
 
 impl Default for Prefs {
@@ -46,7 +148,10 @@ impl Default for Prefs {
             session_view: 0,
             fold_tools: false,
             theme_id: default_theme_id(),
+            theme_scheme: Some("system".to_owned()),
             theme_dark: true,
+            zoom_percent: 100,
+            reduce_motion: ReduceMotion::System,
         }
     }
 }
@@ -61,10 +166,19 @@ pub fn load() -> Prefs {
     if std::env::var("DQ_NATIVE_NO_PREFS").is_ok() {
         return Prefs::default();
     }
-    std::fs::read_to_string(path())
+    let prefs: Prefs = std::fs::read_to_string(path())
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    migrate_scheme(prefs)
+}
+
+/// Pre-scheme files: preserve the pinned appearance they had.
+fn migrate_scheme(mut prefs: Prefs) -> Prefs {
+    if prefs.theme_scheme.is_none() {
+        prefs.theme_scheme = Some(if prefs.theme_dark { "dark" } else { "light" }.to_owned());
+    }
+    prefs
 }
 
 pub fn save(prefs: &Prefs) {
@@ -77,5 +191,24 @@ pub fn save(prefs: &Prefs) {
     }
     if let Ok(text) = serde_json::to_string_pretty(prefs) {
         let _ = std::fs::write(path, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_theme_dark_becomes_a_pinned_scheme() {
+        let old: Prefs = serde_json::from_str(r#"{"theme_dark":false}"#).unwrap();
+        assert_eq!(migrate_scheme(old).theme_scheme.as_deref(), Some("light"));
+
+        let old: Prefs = serde_json::from_str(r#"{"theme_dark":true}"#).unwrap();
+        assert_eq!(migrate_scheme(old).theme_scheme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn fresh_prefs_follow_the_system() {
+        assert_eq!(Prefs::default().theme_scheme.as_deref(), Some("system"));
     }
 }

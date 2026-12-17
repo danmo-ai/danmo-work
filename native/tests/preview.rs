@@ -452,6 +452,54 @@ fn preview_settings() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     image.save(&path).expect("save preview");
     println!("wrote {}", path.display());
+
+    harness.get_all_by_label("编辑").next().unwrap().click();
+    harness.run_steps(3);
+    let image = harness.render().expect("render provider dialog");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-settings-provider.png");
+    image.save(&path).expect("save provider preview");
+    println!("wrote {}", path.display());
+
+    harness.get_by_label("关闭").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("搜索").click();
+    harness.run_steps(3);
+    harness.get_by_label("高级选项").click();
+    harness.run_steps(2);
+    let image = harness.render().expect("render search settings");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-settings-search.png");
+    image.save(&path).expect("save search preview");
+    println!("wrote {}", path.display());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "运行时")
+        .click_accesskit();
+    harness.run_steps(3);
+    let image = harness.render().expect("render runtime settings");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-settings-runtime.png");
+    image.save(&path).expect("save runtime preview");
+    println!("wrote {}", path.display());
+
+    harness.get_by_label("外观").click();
+    harness.run_steps(3);
+    let image = harness.render().expect("render appearance settings");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-settings-appearance.png");
+    image.save(&path).expect("save appearance preview");
+    println!("wrote {}", path.display());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "主题")
+        .click_accesskit();
+    harness.run_steps(3);
+    let image = harness.render().expect("render theme picker");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-theme-picker.png");
+    image.save(&path).expect("save theme picker preview");
+    println!("wrote {}", path.display());
 }
 
 #[test]
@@ -561,6 +609,36 @@ fn preview_modules() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         image.save(&path).expect("save preview");
         println!("wrote {}", path.display());
+
+        if name == "workers" {
+            harness
+                .get_by_role_and_label(egui::Role::Button, "Analyst")
+                .click_accesskit();
+            harness.run_steps(3);
+            let image = harness.render().expect("render custom worker");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../out/run/preview-native-workers-custom.png");
+            image.save(&path).expect("save custom worker preview");
+            println!("wrote {}", path.display());
+
+            harness.get_by_label("提示词").click_accesskit();
+            harness.run_steps(3);
+            let image = harness.render().expect("render workers prompt");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../out/run/preview-native-workers-prompt.png");
+            image.save(&path).expect("save workers prompt preview");
+            println!("wrote {}", path.display());
+        }
+
+        if matches!(name, "skills" | "plugins" | "mcp") {
+            harness.get_by_label("市场").click_accesskit();
+            harness.run_steps(4);
+            let image = harness.render().expect("render market");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../out/run/preview-native-{name}-market.png"));
+            image.save(&path).expect("save market preview");
+            println!("wrote {}", path.display());
+        }
     }
 }
 
@@ -868,7 +946,7 @@ fn preview_live_weather_root_turns() {
         footer.scroll_to_me();
     }
     harness.run_steps(30);
-    for label in ["累计", "耗时", "复制报告", "日志", "轨迹"] {
+    for label in ["本轮", "耗时", "复制报告", "日志", "轨迹"] {
         assert!(
             harness.query_all_by_label_contains(label).next().is_some(),
             "missing real turn footer data: {label}"

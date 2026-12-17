@@ -6,9 +6,10 @@ use danmo_ui::prelude::*;
 
 use super::dto::{UsageAgents, UsageModels, UsageRow, UsageSeries, UsageSummary};
 use super::{
-    avatar_tile, empty_block, error_block, format_compact, format_count, loading_block, page_shell,
-    section, stat_tile, Module, ModuleCtx, Remote,
+    avatar_tile, empty_block, error_block, field, format_compact, format_count, loading_block,
+    page_shell, section, stat_tile, Module, ModuleCtx, Remote,
 };
+use crate::api::UsageBreakdown;
 
 #[derive(Default)]
 pub struct UsageModule {
@@ -19,6 +20,12 @@ pub struct UsageModule {
     tab: usize,
     drill: Option<(String, String)>,
     drill_series: Remote<UsageSeries>,
+    projects: Remote<Vec<crate::api::ProjectDto>>,
+    breakdown: Remote<UsageBreakdown>,
+    period: usize,
+    project: String,
+    model: String,
+    filters: (usize, String, String),
     pub session_request: Option<String>,
 }
 
@@ -44,6 +51,7 @@ impl UsageModule {
                 }
                 if Button::new(crate::i18n::tr("返回会话"))
                     .icon(Icon::ChevronLeft)
+                    .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -52,19 +60,72 @@ impl UsageModule {
                 }
             },
             |ui| {
-                if refresh.get() {
-                    self.summary.reset();
-                    self.series.reset();
-                    self.models.reset();
-                    self.agents.reset();
-                }
                 if !ctx.network {
                     self.seed_demo();
                 }
-                ctx.load(&mut self.summary, |api| api.get_json("/usage/summary"));
-                ctx.load(&mut self.series, |api| api.get_json("/usage/series"));
-                ctx.load(&mut self.models, |api| api.get_json("/usage/models"));
-                ctx.load(&mut self.agents, |api| api.get_json("/usage/agents"));
+                if refresh.get() {
+                    self.reset_all();
+                }
+                ctx.load(&mut self.projects, |api| api.projects());
+                let filters = (self.period, self.project.clone(), self.model.clone());
+                if self.filters != filters {
+                    self.filters = filters;
+                    self.reset_all();
+                    self.drill = None;
+                }
+                let filter_project = self.project.clone();
+                let filter_model = self.model.clone();
+                ctx.load(&mut self.summary, move |api| {
+                    api.get_json(&format!(
+                        "/usage/summary{}",
+                        query_string(&filter_project, &filter_model, None)
+                    ))
+                });
+                let series_query = format!(
+                    "/usage/series?period={}&grain={}{}{}",
+                    ["day", "week", "month"][self.period.min(2)],
+                    if self.model.is_empty() {
+                        "session"
+                    } else {
+                        "model"
+                    },
+                    if self.project.is_empty() {
+                        String::new()
+                    } else {
+                        format!("&project_id={}", crate::api::encode_query(&self.project))
+                    },
+                    if self.model.is_empty() {
+                        String::new()
+                    } else {
+                        format!("&model={}", crate::api::encode_query(&self.model))
+                    },
+                );
+                ctx.load(&mut self.series, move |api| api.get_json(&series_query));
+                let project_for_models = self.project.clone();
+                ctx.load(&mut self.models, move |api| {
+                    api.get_json(&format!(
+                        "/usage/models{}",
+                        query_string(&project_for_models, "", None)
+                    ))
+                });
+                let project_for_agents = self.project.clone();
+                ctx.load(&mut self.agents, move |api| {
+                    api.get_json(&format!(
+                        "/usage/agents{}",
+                        query_string(&project_for_agents, "", None)
+                    ))
+                });
+                if !self.project.is_empty() {
+                    let project_id = self.project.clone();
+                    ctx.load(&mut self.breakdown, move |api| {
+                        api.get_json(&format!(
+                            "/projects/{}/usage",
+                            crate::api::encode_query(&project_id)
+                        ))
+                    });
+                }
+                self.filters_bar(ui, ctx);
+                ui.add_space(12.0);
 
                 let tabs = [
                     TabItem::new(crate::i18n::tr("概览")),
@@ -73,17 +134,113 @@ impl UsageModule {
                 ];
                 PillTabs::new("native-usage-tabs", &mut self.tab, &tabs).show(ui);
                 ui.add_space(12.0);
+                // A vertical scrollbar overlays the right edge; keep content
+                // inside it so cards do not get clipped.
+                let content_width = (ui.available_width() - 16.0).max(240.0);
                 ScrollArea::vertical()
                     .id_salt("native-usage-scroll")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.tab {
-                        0 => self.overview(ui, ctx),
-                        1 => self.breakdown_models(ui, ctx),
-                        _ => self.breakdown_agents(ui, ctx),
+                    .show(ui, |ui| {
+                        ui.set_max_width(content_width);
+                        match self.tab {
+                            0 => self.overview(ui, ctx),
+                            1 => self.breakdown_models(ui, ctx),
+                            _ => self.breakdown_agents(ui, ctx),
+                        }
                     });
             },
         );
         back.get()
+    }
+
+    fn reset_all(&mut self) {
+        self.summary.reset();
+        self.series.reset();
+        self.models.reset();
+        self.agents.reset();
+        self.breakdown.reset();
+    }
+
+    fn filters_bar(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
+        let theme = ctx.theme;
+        let projects = self.projects.value().cloned().unwrap_or_default();
+        let models = self
+            .models
+            .value()
+            .map(|models| models.models.clone())
+            .unwrap_or_default();
+        let mut period = self.period;
+        let mut project = self.project.clone();
+        let mut model = self.model.clone();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(220.0, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    field(ui, theme, crate::i18n::tr("周期"), "", |ui| {
+                        let options = [
+                            (0usize, crate::i18n::tr("按天")),
+                            (1, crate::i18n::tr("按周")),
+                            (2, crate::i18n::tr("按月")),
+                        ];
+                        Segmented::new("native-usage-period", &mut period, &options)
+                            .full_width(true)
+                            .show(ui);
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(240.0, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    field(ui, theme, crate::i18n::tr("项目"), "", |ui| {
+                        let mut options: Vec<(String, String)> =
+                            vec![(String::new(), crate::i18n::tr("全部项目").to_owned())];
+                        options.extend(
+                            projects
+                                .iter()
+                                .map(|project| (project.id.clone(), project.name.clone())),
+                        );
+                        let refs: Vec<(String, &str)> = options
+                            .iter()
+                            .map(|(id, name)| (id.clone(), name.as_str()))
+                            .collect();
+                        Select::new("native-usage-project", &mut project, &refs)
+                            .width(ui.available_width())
+                            .show(ui);
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(240.0, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    field(ui, theme, crate::i18n::tr("模型筛选"), "", |ui| {
+                        let mut options: Vec<(String, String)> =
+                            vec![(String::new(), crate::i18n::tr("全部模型").to_owned())];
+                        options.extend(models.iter().map(|row| {
+                            let label = if row.model.is_empty() {
+                                row.ref_id.clone()
+                            } else {
+                                row.model.clone()
+                            };
+                            (label.clone(), label)
+                        }));
+                        let refs: Vec<(String, &str)> = options
+                            .iter()
+                            .map(|(id, name)| (id.clone(), name.as_str()))
+                            .collect();
+                        Select::new("native-usage-model", &mut model, &refs)
+                            .width(ui.available_width())
+                            .show(ui);
+                    });
+                },
+            );
+        });
+        self.period = period;
+        self.project = project;
+        self.model = model;
     }
 
     pub fn preset_drill(&mut self, kind: &str, id: &str) {
@@ -146,33 +303,27 @@ impl UsageModule {
                 String::new(),
             ),
             (
-                crate::i18n::tr("单次最大输入"),
-                format_compact(summary.max_prompt_tokens),
+                crate::i18n::tr("缓存写入"),
+                format_compact(summary.cache_creation_tokens),
                 String::new(),
             ),
         ];
-        let per_row = if width > 940.0 {
-            4
-        } else if width > 640.0 {
-            3
-        } else {
-            2
-        };
-        let gap = 10.0;
+        let per_row = if width >= 720.0 { 4 } else { 2 };
+        let gap = 12.0;
         let tile_width = ((width - gap * (per_row as f32 - 1.0)) / per_row as f32).max(140.0);
         for chunk in tiles.chunks(per_row) {
             ui.horizontal(|ui| {
-                for (label, value, hint) in chunk {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (label, value, hint) in chunk.iter() {
                     ui.allocate_ui_with_layout(
-                        egui::Vec2::new(tile_width, 84.0),
+                        egui::Vec2::new(tile_width, 86.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(tile_width);
-                            ui.set_min_height(84.0);
+                            ui.set_min_height(86.0);
                             stat_tile(ui, theme, label, value.as_str(), hint.as_str());
                         },
                     );
-                    ui.add_space(gap);
                 }
             });
             ui.add_space(gap);
@@ -187,8 +338,8 @@ impl UsageModule {
         section(
             ui,
             theme,
-            crate::i18n::tr("按天用量"),
-            crate::i18n::tr("按天总量，悬停查看明细。"),
+            crate::i18n::tr("Token 用量"),
+            crate::i18n::tr("按周期总量，悬停查看明细。"),
             |ui| {
                 if points.is_empty() {
                     if self.series.loading() {
@@ -203,22 +354,122 @@ impl UsageModule {
                     }
                     return;
                 }
-                let chart_points: Vec<ChartPoint> = points
+                let chart_points: Vec<StackedPoint> = points
                     .iter()
                     .map(|point| {
-                        ChartPoint::new(
-                            short_date(point.period_start.as_str()),
-                            point.total_tokens as f64,
-                        )
+                        StackedPoint::new(period_label(point.period_start.as_str(), self.period))
+                            .push(point.prompt_tokens as f64)
+                            .push(point.completion_tokens as f64)
                     })
                     .collect();
-                BarChart::new("native-usage-series", &chart_points)
-                    .name("Tokens")
-                    .height(160.0)
-                    .tone(Tone::Accent)
-                    .show(ui);
+                ui.horizontal(|ui| {
+                    legend_item(ui, theme, crate::i18n::tr("输入"), theme.palette.accent);
+                    ui.add_space(12.0);
+                    legend_item(
+                        ui,
+                        theme,
+                        crate::i18n::tr("输出"),
+                        theme.palette.label_secondary,
+                    );
+                });
+                ui.add_space(6.0);
+                StackedBarChart::new(
+                    "native-usage-series",
+                    &chart_points,
+                    &[
+                        (crate::i18n::tr("输入"), Tone::Accent),
+                        (crate::i18n::tr("输出"), Tone::Neutral),
+                    ],
+                )
+                .name("Tokens")
+                .height(160.0)
+                .show(ui);
             },
         );
+        if !self.project.is_empty() {
+            ui.add_space(12.0);
+            let sessions = self
+                .breakdown
+                .value()
+                .map(|breakdown| breakdown.sessions.clone())
+                .unwrap_or_default();
+            let mut open_session = None;
+            section(
+                ui,
+                theme,
+                crate::i18n::tr("按会话"),
+                crate::i18n::tr("当前项目的会话用量。"),
+                |ui| {
+                    if sessions.is_empty() {
+                        if self.breakdown.loading() {
+                            loading_block(ui);
+                        } else {
+                            ui.label(
+                                RichText::new(crate::i18n::tr("还没有会话用量"))
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                    .color(theme.palette.label_tertiary),
+                            );
+                        }
+                        return;
+                    }
+                    for row in sessions.iter().take(30) {
+                        let response = egui::Frame::new()
+                            .fill(theme.palette.surface_inset)
+                            .corner_radius(egui::CornerRadius::same(theme.radius.button))
+                            .inner_margin(egui::Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(row.session_id.as_str())
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Caption),
+                                                )
+                                                .color(theme.palette.label_secondary),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            Badge::new(format_compact(row.total_tokens))
+                                                .bordered(false)
+                                                .show(ui);
+                                            if !row.updated_at.is_empty() {
+                                                ui.label(
+                                                    RichText::new(
+                                                        row.updated_at
+                                                            .replace('T', " ")
+                                                            .chars()
+                                                            .take(16)
+                                                            .collect::<String>(),
+                                                    )
+                                                    .font(
+                                                        danmo_ui::theme(ui.ctx())
+                                                            .font_id(TextRole::Caption),
+                                                    )
+                                                    .color(theme.palette.label_tertiary),
+                                                );
+                                            }
+                                        },
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if response.clicked() && !row.session_id.is_empty() {
+                            open_session = Some(row.session_id.clone());
+                        }
+                        ui.add_space(4.0);
+                    }
+                },
+            );
+            if let Some(session) = open_session {
+                self.session_request = Some(session);
+            }
+        }
     }
 
     fn breakdown_models(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
@@ -258,6 +509,7 @@ impl UsageModule {
         let total: i64 = rows.iter().map(|row| row.total_tokens).sum();
         let kind = if self.tab == 1 { "model" } else { "agent" };
         let mut drill_request = None;
+        let mut filter_request: Option<String> = None;
         for row in rows.iter().take(40) {
             let share = if total > 0 {
                 row.total_tokens as f32 / total as f32
@@ -282,9 +534,20 @@ impl UsageModule {
                             egui::Sense::hover(),
                         );
                         let painter = ui.painter();
+                        let display = if kind == "model" {
+                            if row.model.is_empty() {
+                                row.ref_id.as_str()
+                            } else {
+                                row.model.as_str()
+                            }
+                        } else if row.agent_id.is_empty() {
+                            row.ref_id.as_str()
+                        } else {
+                            row.agent_id.as_str()
+                        };
                         let title = super::ellipsized(
                             ui,
-                            row.ref_id.as_str(),
+                            display,
                             theme.font_id(TextRole::Nav),
                             theme.palette.label_primary,
                             text_width,
@@ -303,13 +566,13 @@ impl UsageModule {
                             )
                             .as_str(),
                             theme.font_id(TextRole::Caption),
-                            theme.palette.label_quaternary,
+                            theme.palette.label_tertiary,
                             text_width,
                         );
                         painter.galley(
                             egui::Pos2::new(text_rect.left(), text_rect.top() + 19.0),
                             meta,
-                            theme.palette.label_quaternary,
+                            theme.palette.label_tertiary,
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             Badge::new(format!("{:.0}%", share * 100.0))
@@ -348,9 +611,25 @@ impl UsageModule {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, row.ref_id.clone())
             });
             if response.clicked() {
-                drill_request = Some((kind.to_owned(), row.ref_id.clone()));
+                if kind == "model" {
+                    let value = if row.model.is_empty() {
+                        row.ref_id.clone()
+                    } else {
+                        row.model.clone()
+                    };
+                    filter_request = Some(value);
+                } else {
+                    drill_request = Some((kind.to_owned(), row.ref_id.clone()));
+                }
             }
             ui.add_space(8.0);
+        }
+        if let Some(value) = filter_request {
+            self.model = if self.model == value {
+                String::new()
+            } else {
+                value
+            };
         }
         if let Some((kind, id)) = drill_request {
             self.drill = Some((kind, id));
@@ -456,7 +735,7 @@ impl UsageModule {
                     ui.label(
                         RichText::new("—")
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_quaternary),
+                            .color(theme.palette.label_tertiary),
                     );
                     return;
                 }
@@ -513,6 +792,7 @@ impl UsageModule {
             completion_tokens: 640_000,
             total_tokens: 18_880_000,
             cache_read_tokens: 12_100_000,
+            cache_creation_tokens: 1_200_000,
             call_count: 412,
             max_prompt_tokens: 96_000,
             turn_count: 88,
@@ -529,6 +809,8 @@ impl UsageModule {
                         prompt_tokens: total,
                         completion_tokens: total / 12,
                         total_tokens: total + total / 12,
+                        cache_read_tokens: total / 2,
+                        cache_creation_tokens: total / 20,
                         call_count: 12 + index as i64,
                     }
                 })
@@ -561,6 +843,7 @@ fn usage_row(id: &str, total: i64, calls: i64) -> UsageRow {
         completion_tokens: total / 10,
         total_tokens: total + total / 10,
         cache_read_tokens: total / 2,
+        cache_creation_tokens: total / 20,
         call_count: calls,
         max_prompt_tokens: total / 40,
         updated_at: "2026-12-08T12:00:00Z".to_owned(),
@@ -575,9 +858,42 @@ fn percent(part: i64, whole: i64) -> String {
     }
 }
 
-fn short_date(value: &str) -> String {
-    value
-        .get(5..10)
-        .map(|slice| slice.replace('-', "/"))
-        .unwrap_or_default()
+fn legend_item(ui: &mut egui::Ui, theme: &danmo_ui::Theme, label: &str, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect.shrink(1.0), egui::CornerRadius::same(2), color);
+    ui.label(
+        RichText::new(label)
+            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+            .color(theme.palette.label_secondary),
+    );
+}
+
+fn period_label(value: &str, period: usize) -> String {
+    if period == 2 {
+        value.get(0..7).unwrap_or(value).to_owned()
+    } else {
+        value
+            .get(5..10)
+            .map(|slice| slice.replace('-', "/"))
+            .unwrap_or_default()
+    }
+}
+
+fn query_string(project: &str, model: &str, agent: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !project.is_empty() {
+        parts.push(format!("project_id={}", crate::api::encode_query(project)));
+    }
+    if !model.is_empty() {
+        parts.push(format!("model={}", crate::api::encode_query(model)));
+    }
+    if let Some(agent) = agent {
+        parts.push(format!("agent_id={}", crate::api::encode_query(agent)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
 }

@@ -207,8 +207,8 @@ type TurnRunner struct {
 	GrantSessionDomains func(sessionID string, domains []string)
 	GrantTurnDomains    func(turnID string, domains []string)
 	ClearTurnDomains    func(turnID string)
-	mu        sync.Mutex
-	doomState map[string]*doomTurnState
+	mu                  sync.Mutex
+	doomState           map[string]*doomTurnState
 }
 
 // doomTurnState tracks consecutive identical tool signatures (mainstream-style).
@@ -236,7 +236,7 @@ func NewTurnRunner(llm port.LLMProvider, stream port.EventStream, perm *permissi
 	return &TurnRunner{
 		LLM: llm, Stream: stream, Perm: perm, Registry: reg,
 		ConfigStore: configStore,
-		doomState: make(map[string]*doomTurnState),
+		doomState:   make(map[string]*doomTurnState),
 	}
 }
 
@@ -846,16 +846,16 @@ func (p *TurnRunner) gateToolCall(
 		risk = permission.EffectiveFileOpRisk(risk, action)
 	}
 	permResult := p.Perm.CheckRequest(permission.Request{
-		ToolName:            call.Name,
-		Risk:                risk,
-		Command:             cmdStr,
-		URL:                 urlStr,
-		SearchProvider:      searchProvider,
-		SearchBaseURL:       searchBaseURL,
-		Sandbox:             sbStatus,
-		Isolation:           isolation,
-		SessionGrants:       grants,
-		Mode:                cfg.permissionMode,
+		ToolName:       call.Name,
+		Risk:           risk,
+		Command:        cmdStr,
+		URL:            urlStr,
+		SearchProvider: searchProvider,
+		SearchBaseURL:  searchBaseURL,
+		Sandbox:        sbStatus,
+		Isolation:      isolation,
+		SessionGrants:  grants,
+		Mode:           cfg.permissionMode,
 	})
 	decision := permResult.Decision
 	if decision == permission.DecisionDeny {

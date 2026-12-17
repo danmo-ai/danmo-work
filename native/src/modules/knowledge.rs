@@ -24,6 +24,8 @@ pub struct KnowledgeModule {
     doc_query: String,
     heading_request: Option<usize>,
     doc_cache: Option<(String, String, MarkdownView)>,
+    confirm_delete_doc: bool,
+    confirm_delete_base: bool,
 }
 
 impl KnowledgeModule {
@@ -60,6 +62,12 @@ impl KnowledgeModule {
                 });
             }
         }
+        if self.doc_id.is_none() && !self.editing && self.doc.value().is_none() {
+            if let Some(first) = docs.first() {
+                self.doc_id = Some(first.id.clone());
+                self.doc.reset();
+            }
+        }
         let kb = self.kb.clone();
         let doc_id = self.doc_id.clone();
         let mut select_doc: Option<String> = None;
@@ -88,6 +96,7 @@ impl KnowledgeModule {
                 }
                 if Button::new(crate::i18n::tr("返回会话"))
                     .icon(Icon::ChevronLeft)
+                    .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Small)
                     .show(ui)
                     .clicked()
@@ -139,7 +148,7 @@ impl KnowledgeModule {
                                                 crate::i18n::tr("删除"),
                                                 Some(Icon::Trash),
                                                 None,
-                                                true,
+                                                bases.len() > 1,
                                             )
                                             .clicked()
                                             {
@@ -184,11 +193,18 @@ impl KnowledgeModule {
                                 }
                                 for doc in &docs {
                                     let active = doc_id.as_deref() == Some(doc.id.as_str());
+                                    let doc_initial = doc
+                                        .title
+                                        .trim()
+                                        .chars()
+                                        .next()
+                                        .map(|ch| ch.to_uppercase().to_string())
+                                        .unwrap_or_else(|| "?".to_owned());
                                     if list_row(
                                         ui,
                                         theme,
                                         active,
-                                        doc.title.as_str(),
+                                        doc_initial.as_str(),
                                         doc.title.as_str(),
                                         "",
                                         None,
@@ -207,6 +223,7 @@ impl KnowledgeModule {
         if refresh {
             self.bases.reset();
             self.docs.reset();
+            self.doc.reset();
         }
         if kb_select != kb.clone().unwrap_or_default() {
             self.kb = Some(kb_select);
@@ -228,19 +245,49 @@ impl KnowledgeModule {
             }
         }
         if delete_base {
-            if let Some(kb) = self.kb.clone() {
-                if ctx.network {
-                    let _ = ctx.api.delete_base(&kb);
-                    self.bases.reset();
-                } else if let Some(items) = self.bases.value().cloned() {
-                    let kept: Vec<KnowledgeBase> =
-                        items.into_iter().filter(|b| b.id != kb).collect();
-                    self.bases.set(kept);
+            if bases.len() <= 1 {
+                ctx.toasts
+                    .warning(ctx.ctx, crate::i18n::tr("至少保留一个知识库"));
+            } else {
+                self.confirm_delete_base = true;
+            }
+        }
+        if self.confirm_delete_base {
+            let mut open = true;
+            let kb_id = self.kb.clone();
+            let name = bases
+                .iter()
+                .find(|base| Some(&base.id) == kb_id.as_ref())
+                .map(|base| base.name.clone())
+                .unwrap_or_default();
+            let message = format!("{} {}", crate::i18n::tr("删除该知识库后无法恢复："), name);
+            if danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-knowledge-base-delete",
+                &mut open,
+                crate::i18n::tr("删除知识库"),
+                message.as_str(),
+                crate::i18n::tr("确认删除"),
+                true,
+            ) {
+                if let Some(kb) = kb_id {
+                    if ctx.network {
+                        let _ = ctx.api.delete_base(&kb);
+                        self.bases.reset();
+                    } else if let Some(items) = self.bases.value().cloned() {
+                        let kept: Vec<KnowledgeBase> =
+                            items.into_iter().filter(|b| b.id != kb).collect();
+                        self.bases.set(kept);
+                    }
+                    self.kb = None;
+                    self.docs.reset();
+                    self.doc.reset();
+                    self.doc_id = None;
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
                 }
-                self.kb = None;
-                self.docs.reset();
-                self.doc.reset();
-                self.doc_id = None;
+                self.confirm_delete_base = false;
+            } else if !open {
+                self.confirm_delete_base = false;
             }
         }
         if new_doc {
@@ -263,12 +310,28 @@ impl KnowledgeModule {
         if self.editing {
             let mut save = false;
             let mut cancel = false;
+            let editing_title = if self.edit_title.trim().is_empty() {
+                crate::i18n::tr("新建文档").to_owned()
+            } else {
+                self.edit_title.trim().to_owned()
+            };
+            let avatar = editing_title
+                .chars()
+                .next()
+                .map(|ch| ch.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_owned());
             detail_header(
                 ui,
                 theme,
-                crate::i18n::tr("新建文档"),
-                crate::i18n::tr("新建文档"),
-                |_| {},
+                avatar.as_str(),
+                editing_title.as_str(),
+                |ui| {
+                    if self.doc_id.is_some() {
+                        Badge::new(crate::i18n::tr("编辑中"))
+                            .bordered(false)
+                            .show(ui);
+                    }
+                },
                 |_| {},
             );
             ScrollArea::vertical()
@@ -285,6 +348,7 @@ impl KnowledgeModule {
                         ui.add_space(12.0);
                         field(ui, theme, "Markdown", "", |ui| {
                             TextInput::new(&mut self.edit_content)
+                                .accessible_name("Markdown")
                                 .multiline(18)
                                 .show(ui);
                         });
@@ -312,24 +376,22 @@ impl KnowledgeModule {
         };
         let mut edit = false;
         let mut delete = false;
+        let doc_avatar = doc
+            .title
+            .trim()
+            .chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_owned());
         detail_header(
             ui,
             theme,
-            doc.title.as_str(),
+            doc_avatar.as_str(),
             doc.title.as_str(),
             |ui| {
                 Badge::new(doc.id.as_str()).bordered(false).show(ui);
             },
-            |ui| {
-                if Button::new(crate::i18n::tr("编辑"))
-                    .icon(Icon::TextBox)
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    edit = true;
-                }
-            },
+            |_| {},
         );
 
         let needs_rebuild = self
@@ -345,43 +407,45 @@ impl KnowledgeModule {
         }
         let (_, _, markdown) = self.doc_cache.as_mut().unwrap();
         ui.horizontal(|ui| {
-            let field_width = (ui.available_width() - 190.0).max(120.0);
-            ui.allocate_ui_with_layout(
-                egui::Vec2::new(field_width, ui.spacing().interact_size.y + 14.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    TextInput::new(&mut self.doc_query)
-                        .accessible_name("文内搜索")
-                        .hint("文内搜索")
-                        .icon(Icon::Search)
-                        .show(ui);
-                },
-            );
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let controls_width = 252.0;
+            let field_width = (ui.available_width() - controls_width).max(120.0);
+            TextInput::new(&mut self.doc_query)
+                .accessible_name("文内搜索")
+                .placeholder("文内搜索")
+                .icon(Icon::Search)
+                .clearable(false)
+                .width(field_width)
+                .show(ui);
             // Counted after the field, so the badge reflects what was just typed.
             markdown.set_search(self.doc_query.clone());
             let hits = markdown.search_hits();
             if let Some(index) = self.heading_request.take() {
                 markdown.scroll_to_heading(index);
             }
-            Badge::new(format!("{hits} {}", crate::i18n::tr("处匹配")))
-                .bordered(false)
-                .show(ui);
-            if Button::new(crate::i18n::tr("上一处"))
-                .size(ControlSize::Small)
-                .enabled(hits > 0)
-                .show(ui)
-                .clicked()
-            {
-                markdown.search_prev();
-            }
-            if Button::new(crate::i18n::tr("下一处"))
-                .size(ControlSize::Small)
-                .enabled(hits > 0)
-                .show(ui)
-                .clicked()
-            {
-                markdown.search_next();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if Button::new(crate::i18n::tr("下一处"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .enabled(hits > 0)
+                    .show(ui)
+                    .clicked()
+                {
+                    markdown.search_next();
+                }
+                if Button::new(crate::i18n::tr("上一处"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .enabled(hits > 0)
+                    .show(ui)
+                    .clicked()
+                {
+                    markdown.search_prev();
+                }
+                Badge::new(format!("{hits} {}", crate::i18n::tr("处匹配")))
+                    .bordered(false)
+                    .show(ui);
+            });
         });
         ui.add_space(10.0);
 
@@ -396,7 +460,7 @@ impl KnowledgeModule {
                 ui.label(
                     RichText::new(crate::i18n::tr("章节"))
                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_quaternary),
+                        .color(theme.palette.label_tertiary),
                 );
                 for (index, title, level) in &toc {
                     let label = format!("{}{}", "· ".repeat(level.saturating_sub(1)), title);
@@ -416,43 +480,68 @@ impl KnowledgeModule {
             ScrollArea::vertical()
                 .id_salt("native-knowledge-doc")
                 .auto_shrink([false, false])
-                // Reserve room for the danger zone below the reader.
-                .max_height((ui.available_height() - 112.0).max(120.0))
+                // Reserve room for the fixed footer below the reader.
+                .max_height((ui.available_height() - 64.0).max(120.0))
                 .show(ui, |ui| {
                     markdown.show(ui);
                 });
         });
-        crate::modules::danger_zone(
-            ui,
-            theme,
-            crate::i18n::tr("危险操作"),
-            crate::i18n::tr("删除该文档后无法恢复。"),
-            |ui| {
-                if Button::danger(crate::i18n::tr("删除"))
-                    .icon(Icon::Trash)
-                    .show(ui)
-                    .clicked()
-                {
-                    delete = true;
-                }
-            },
-        );
+        bottom_bar(ui, theme, "", |ui| {
+            if Button::primary(crate::i18n::tr("编辑"))
+                .icon(Icon::TextBox)
+                .show(ui)
+                .clicked()
+            {
+                edit = true;
+            }
+            if Button::danger(crate::i18n::tr("删除文档"))
+                .icon(Icon::Trash)
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                delete = true;
+            }
+        });
         if edit {
             self.edit_title = doc.title.clone();
             self.edit_content = doc.content.clone();
             self.editing = true;
         }
         if delete {
-            if ctx.network {
-                let _ = ctx.api.delete_doc(&doc.id);
-                self.docs.reset();
-            } else if let Some(items) = self.docs.value().cloned() {
-                let kept: Vec<KnowledgeDoc> =
-                    items.into_iter().filter(|d| d.id != doc.id).collect();
-                self.docs.set(kept);
+            self.confirm_delete_doc = true;
+        }
+        if self.confirm_delete_doc {
+            let mut open = true;
+            let message = format!(
+                "{} {}",
+                crate::i18n::tr("删除该文档后无法恢复："),
+                doc.title
+            );
+            if danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-knowledge-doc-delete",
+                &mut open,
+                crate::i18n::tr("删除文档"),
+                message.as_str(),
+                crate::i18n::tr("确认删除"),
+                true,
+            ) {
+                if ctx.network {
+                    let _ = ctx.api.delete_doc(&doc.id);
+                    self.docs.reset();
+                } else if let Some(items) = self.docs.value().cloned() {
+                    let kept: Vec<KnowledgeDoc> =
+                        items.into_iter().filter(|d| d.id != doc.id).collect();
+                    self.docs.set(kept);
+                }
+                self.doc_id = None;
+                self.doc.reset();
+                self.confirm_delete_doc = false;
+                ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+            } else if !open {
+                self.confirm_delete_doc = false;
             }
-            self.doc_id = None;
-            self.doc.reset();
         }
     }
 
@@ -461,21 +550,51 @@ impl KnowledgeModule {
         if !self.editing {
             return false;
         }
+        let title = self.edit_title.trim().to_owned();
+        if title.is_empty() {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("请填写文档标题"));
+            return false;
+        }
+        if self.edit_content.trim().is_empty() {
+            ctx.toasts
+                .warning(ctx.ctx, crate::i18n::tr("请填写文档内容"));
+            return false;
+        }
+        self.edit_title = title.clone();
         let kb = self.kb.clone().unwrap_or_default();
+        let editing_id = self.doc_id.clone();
         if ctx.network {
-            let _ = ctx
-                .api
-                .create_doc(&kb, &self.edit_title, &self.edit_content);
+            let result = match &editing_id {
+                Some(id) => ctx.api.update_doc(id, &title, &self.edit_content),
+                None => ctx.api.create_doc(&kb, &title, &self.edit_content),
+            };
+            if let Err(error) = result {
+                ctx.toasts.danger(ctx.ctx, error.as_str());
+                return false;
+            }
             self.docs.reset();
+            self.bases.reset();
+            self.doc.reset();
         } else if let Some(items) = self.docs.value().cloned() {
             let mut kept = items;
-            kept.push(KnowledgeDoc {
-                id: format!("doc-demo-{}", kept.len() + 1),
-                kb_id: kb,
-                title: self.edit_title.clone(),
-                content: self.edit_content.clone(),
-                ..Default::default()
-            });
+            if let Some(doc) = kept
+                .iter_mut()
+                .find(|doc| Some(&doc.id) == editing_id.as_ref())
+            {
+                doc.title = title.clone();
+                doc.content = self.edit_content.clone();
+            } else {
+                let id = format!("doc-demo-{}", kept.len() + 1);
+                self.doc_id = Some(id.clone());
+                kept.push(KnowledgeDoc {
+                    id,
+                    kb_id: kb,
+                    title: title.clone(),
+                    content: self.edit_content.clone(),
+                    ..Default::default()
+                });
+            }
             self.docs.set(kept);
         }
         self.editing = false;
@@ -562,13 +681,22 @@ impl KnowledgeModule {
         if self.bases.value().is_some() {
             return;
         }
-        self.bases.set(vec![KnowledgeBase {
-            id: "kb-ui-test".to_owned(),
-            name: "Web UI 测试".to_owned(),
-            description: "开源 UI 自动化路线对比".to_owned(),
-            document_count: 1,
-            ..Default::default()
-        }]);
+        self.bases.set(vec![
+            KnowledgeBase {
+                id: "kb-ui-test".to_owned(),
+                name: "Web UI 测试".to_owned(),
+                description: "开源 UI 自动化路线对比".to_owned(),
+                document_count: 1,
+                ..Default::default()
+            },
+            KnowledgeBase {
+                id: "kb-runtime".to_owned(),
+                name: "运行时手册".to_owned(),
+                description: "Turn、沙箱与权限的运行规则".to_owned(),
+                document_count: 0,
+                ..Default::default()
+            },
+        ]);
         self.docs.set(vec![KnowledgeDoc {
             id: "doc-ui-landscape".to_owned(),
             kb_id: "kb-ui-test".to_owned(),

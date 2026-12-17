@@ -22,6 +22,7 @@ type callStep struct {
 	Text      string
 	Reasoning string
 	Delay     time.Duration
+	Err       error
 }
 
 // ParallelCall is one tool_call inside a parallel batch step.
@@ -80,6 +81,14 @@ func (p *MockClient) AddText(content string) *MockClient {
 	return p
 }
 
+// AddError queues a failed model call so retry/failure-budget behavior can be traced.
+func (p *MockClient) AddError(err error) *MockClient {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.steps = append(p.steps, callStep{Err: err})
+	return p
+}
+
 func (p *MockClient) AddTextWithReasoning(content, reasoning string) *MockClient {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -130,6 +139,9 @@ func (p *MockClient) Chat(ctx context.Context, req port.LLMChatRequest) (port.LL
 		}
 	}
 
+	if step.Err != nil {
+		return port.LLMChatResponse{}, step.Err
+	}
 	if step.Text != "" {
 		return port.LLMChatResponse{Content: step.Text, ReasoningContent: step.Reasoning, Done: true}, nil
 	}

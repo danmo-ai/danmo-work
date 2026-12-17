@@ -851,6 +851,54 @@ fn sidebar_search_filters_sessions() {
 }
 
 #[test]
+fn sidebar_search_expands_projects_and_handles_empty_results() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    let search = |harness: &mut egui_kittest::Harness<'static, ()>| {
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, "搜索会话或项目")
+            .focus();
+        harness.run_steps(2);
+    };
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "danmo-work")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("浏览器回归").next().is_none());
+
+    search(&mut harness);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索会话或项目")
+        .type_text("浏览器");
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("浏览器回归").next().is_some());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "清除")
+        .click();
+    harness.run_steps(3);
+    // Clearing the query restores the collapsed project state.
+    assert!(harness.query_all_by_label("浏览器回归").next().is_none());
+
+    search(&mut harness);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索会话或项目")
+        .type_text("zzz-no-such-session");
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("没有匹配的会话")
+        .next()
+        .is_some());
+    harness.get_by_label("清除搜索").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("没有匹配的会话")
+        .next()
+        .is_none());
+}
+
+#[test]
 fn changes_tab_lists_and_shows_diff() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
@@ -1148,6 +1196,14 @@ fn settings_page_lists_models_and_agents() {
     assert!(harness.query_all_by_label("提供商").next().is_some());
     assert!(harness.query_all_by_label("Anthropic").next().is_some());
     assert!(harness.query_all_by_label("DeepSeek").next().is_some());
+    assert!(harness.query_all_by_label("2 个可用模型").next().is_some());
+
+    // Models can be enabled/disabled directly on the provider card.
+    harness
+        .get_by_role_and_label(egui::Role::Switch, "claude-opus-4.5")
+        .click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("3 个可用模型").next().is_some());
 
     harness.get_by_label("外观").click();
     harness.run_steps(3);
@@ -1157,6 +1213,95 @@ fn settings_page_lists_models_and_agents() {
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("搜索会话或项目")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn settings_refresh_models_and_edit_preserve_the_list() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+
+    // Refresh from the provider card adds the fetched model to the list.
+    harness.get_all_by_label("刷新模型").next().unwrap().click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("anthropic-new").next().is_some());
+
+    // Editing a provider keeps its models (the form sends the model list).
+    harness.get_all_by_label("编辑").next().unwrap().click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("编辑模型服务").next().is_some());
+    assert!(harness
+        .query_all_by_label("claude-haiku-4.5")
+        .next()
+        .is_some());
+    harness.get_by_label("保存").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("claude-haiku-4.5")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("anthropic-new").next().is_some());
+}
+
+#[test]
+fn settings_search_advanced_fields_and_save() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    harness.get_by_label("搜索").click();
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("搜索提供商").next().is_some());
+    assert!(harness.query_all_by_label("高级选项").next().is_some());
+    harness.get_by_label("高级选项").click();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("HTTP 代理").next().is_some());
+    assert!(harness.query_all_by_label("User-Agent").next().is_some());
+    assert!(harness.query_all_by_label("HTML 回退").next().is_some());
+
+    harness.get_by_label("保存").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("已保存搜索配置")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn settings_runtime_groups_and_save() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "运行时")
+        .click_accesskit();
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("Turn 循环").next().is_some());
+    assert!(harness.query_all_by_label("团队协作").next().is_some());
+    assert!(harness.query_all_by_label("记忆与知识库").next().is_some());
+    assert!(harness.query_all_by_label("沙箱").next().is_some());
+    assert!(harness.query_all_by_label("上下文压缩").next().is_some());
+
+    harness
+        .get_by_role_and_label(egui::Role::Switch, "自动批准")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("保存").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("运行时配置已保存")
         .next()
         .is_some());
 }
@@ -1540,27 +1685,6 @@ fn expert_card_drills_into_child_turn() {
 }
 
 #[test]
-fn settings_model_switch_toggles() {
-    let (mut harness, _app) = harness();
-    harness.run_steps(4);
-    harness.get_by_label("模块与设置").click();
-    harness.run_steps(2);
-    harness.get_by_label("设置").click();
-    harness.run_steps(4);
-    harness.get_by_label("模型参数").click();
-    harness.run_steps(3);
-
-    harness
-        .get_by_role_and_label(egui::Role::Switch, "claude-sonnet-4.6")
-        .click();
-    harness.run_steps(3);
-    assert!(harness
-        .query_all_by_label_contains("1 个可用模型")
-        .next()
-        .is_some());
-}
-
-#[test]
 fn settings_provider_create_dialog() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
@@ -1673,15 +1797,20 @@ fn file_edit_saves_in_demo() {
     harness.run_steps(3);
 
     harness.get_by_label("编辑文件").click();
-    harness.run_steps(2);
-    harness
-        .get_by_role_and_label(egui::Role::TextInput, "内容")
-        .focus();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("编辑中").next().is_some());
+    let editor = harness
+        .get_all_by_role(egui::Role::TextInput)
+        .find(|node| node.value().as_deref() == Some("notes from demo"))
+        .expect("source editor must open with raw file text");
+    editor.focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "内容")
+        .get_all_by_role(egui::Role::TextInput)
+        .find(|node| node.is_focused())
+        .expect("focused source editor")
         .type_text(" + edited");
-    harness.run_steps(2);
+    harness.run_steps(3);
     harness.get_by_label("保存").click();
     harness.run_steps(3);
     assert!(harness
@@ -2362,4 +2491,49 @@ fn compose_suggestion_fills_draft() {
         app.borrow().as_ref().unwrap().draft(),
         "梳理当前项目结构并给出改进建议"
     );
+}
+
+#[test]
+fn office_file_preview_toggles_editing_and_copies_content() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("sample.docx").click_accesskit();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("只读模式").next().is_some());
+    assert!(harness.query_all_by_label("复制内容").next().is_some());
+    assert!(harness.query_all_by_label("加粗").next().is_none());
+    harness.get_by_label("复制内容").click();
+    let mut copied = None;
+    for _ in 0..4 {
+        harness.step();
+        if let Some(text) = harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+        {
+            copied = Some(text);
+        }
+    }
+    assert!(harness
+        .query_all_by_label_contains("已复制内容")
+        .next()
+        .is_some());
+    let copied = copied.expect("document content copied");
+    assert!(copied.contains("Danmo UI"), "copied: {copied:?}");
+    harness.get_by_label("只读模式").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("可编辑").next().is_some());
+    assert!(harness.query_all_by_label("加粗").next().is_some());
+    harness.get_by_label("可编辑").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("只读模式").next().is_some());
+    assert!(harness.query_all_by_label("加粗").next().is_none());
 }
