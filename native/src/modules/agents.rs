@@ -120,8 +120,12 @@ impl AgentsModule {
                             .id_salt("native-workers-list")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                let primaries: Vec<&AgentDto> =
+                                let sort_group = |group: &mut Vec<&AgentDto>| {
+                                    group.sort_by_key(|agent| display_name(agent).to_lowercase());
+                                };
+                                let mut primaries: Vec<&AgentDto> =
                                     agents.iter().filter(|a| a.mode != "subagent").collect();
+                                sort_group(&mut primaries);
                                 if !primaries.is_empty() {
                                     group_label(ui, theme, crate::i18n::tr("主专家"));
                                     for agent in primaries {
@@ -135,21 +139,23 @@ impl AgentsModule {
                                     }
                                 }
                                 for (key, label) in CATEGORY_ORDER {
-                                    let group: Vec<&AgentDto> = agents
+                                    let mut group: Vec<&AgentDto> = agents
                                         .iter()
                                         .filter(|a| {
+                                            let category = a.category.trim().to_lowercase();
                                             a.mode == "subagent"
                                                 && a.builtin
                                                 && a.market_source.is_empty()
                                                 && if key == "other" {
                                                     !CATEGORY_ORDER[..4]
                                                         .iter()
-                                                        .any(|(k, _)| *k == a.category)
+                                                        .any(|(k, _)| *k == category)
                                                 } else {
-                                                    a.category == key
+                                                    category == key
                                                 }
                                         })
                                         .collect();
+                                    sort_group(&mut group);
                                     if group.is_empty() {
                                         continue;
                                     }
@@ -164,7 +170,7 @@ impl AgentsModule {
                                         );
                                     }
                                 }
-                                let custom: Vec<&AgentDto> = agents
+                                let mut custom: Vec<&AgentDto> = agents
                                     .iter()
                                     .filter(|a| {
                                         a.mode == "subagent"
@@ -172,6 +178,7 @@ impl AgentsModule {
                                             && a.market_source.is_empty()
                                     })
                                     .collect();
+                                sort_group(&mut custom);
                                 if !custom.is_empty() {
                                     group_label(ui, theme, crate::i18n::tr("自定义专家"));
                                     for agent in custom {
@@ -184,10 +191,11 @@ impl AgentsModule {
                                         );
                                     }
                                 }
-                                let market_agents: Vec<&AgentDto> = agents
+                                let mut market_agents: Vec<&AgentDto> = agents
                                     .iter()
                                     .filter(|a| !a.market_source.is_empty())
                                     .collect();
+                                sort_group(&mut market_agents);
                                 if !market_agents.is_empty() {
                                     group_label(ui, theme, crate::i18n::tr("市场专家"));
                                     for agent in market_agents {
@@ -245,6 +253,7 @@ impl AgentsModule {
         };
         let mut save = false;
         let mut delete = false;
+        let mut cancel = false;
         let can_delete = self.selected.as_deref() == Some(form.id.as_str()) && !form.id.is_empty();
         let title = if form.name.is_empty() {
             if form.id.is_empty() {
@@ -255,11 +264,7 @@ impl AgentsModule {
         } else {
             form.name.clone()
         };
-        let avatar = if form.id.is_empty() {
-            title.clone()
-        } else {
-            form.id.clone()
-        };
+        let avatar = initial(title.as_str());
         detail_header(
             ui,
             theme,
@@ -400,11 +405,24 @@ impl AgentsModule {
                 {
                     delete = true;
                 }
+                if self.selected.is_none()
+                    && Button::new(crate::i18n::tr("取消"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    cancel = true;
+                }
                 if self.busy {
                     Spinner::new().show(ui);
                 }
             }
         });
+        if cancel {
+            self.selected = None;
+            self.form = None;
+            return;
+        }
         let id = form.id.clone();
         self.form = Some(form.clone());
         if save {
@@ -614,7 +632,7 @@ impl AgentsModule {
                 );
                 if form.can_delegate && form.mode != "subagent" {
                     ui.add_space(10.0);
-                    let experts: Vec<AgentDto> = self
+                    let mut experts: Vec<AgentDto> = self
                         .agents
                         .value()
                         .cloned()
@@ -622,6 +640,7 @@ impl AgentsModule {
                         .into_iter()
                         .filter(|a| a.mode == "subagent" && a.id != form.id)
                         .collect();
+                    experts.sort_by_key(|agent| display_name(agent).to_lowercase());
                     if experts.is_empty() {
                         ui.label(
                             RichText::new(crate::i18n::tr("暂无可协作专家"))
@@ -646,15 +665,16 @@ impl AgentsModule {
                                             .font(theme.medium_font(13.0))
                                             .color(theme.palette.label_primary),
                                         );
-                                        let one_liner = if !expert.persona.trim().is_empty() {
+                                        let raw_one_liner = if !expert.persona.trim().is_empty() {
                                             expert.persona.as_str()
                                         } else {
                                             expert.description.as_str()
                                         };
-                                        if !one_liner.trim().is_empty() {
+                                        let one_liner = collapse_whitespace(raw_one_liner);
+                                        if !one_liner.is_empty() {
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(truncate(one_liner.trim(), 72))
+                                                    RichText::new(truncate(&one_liner, 72))
                                                         .font(theme.font_id(TextRole::Caption))
                                                         .color(theme.palette.label_secondary),
                                                 )
@@ -756,6 +776,7 @@ impl AgentsModule {
                 if add_tool && !self.pending_tool_id.trim().is_empty() {
                     form.tools.push(ToolBinding {
                         tool_id: self.pending_tool_id.trim().to_owned(),
+                        mcp_server: String::new(),
                         risk_level: self.pending_risk.clone(),
                     });
                     self.pending_tool_id.clear();
@@ -827,7 +848,7 @@ impl AgentsModule {
                 }
                 if add_mcp && !self.pending_mcp.trim().is_empty() {
                     let id = self.pending_mcp.trim().to_owned();
-                    if !form.mcp_servers.contains(&id) {
+                    if id != "*" && !form.mcp_servers.contains(&id) {
                         form.mcp_servers.push(id);
                     }
                     self.pending_mcp.clear();
@@ -838,7 +859,7 @@ impl AgentsModule {
 
     /// Save the form being created/edited (⌘S or the footer's 保存).
     pub fn save_current(&mut self, ctx: &mut ModuleCtx) -> bool {
-        let Some(form) = self.form.clone() else {
+        let Some(mut form) = self.form.clone() else {
             return false;
         };
         if form.builtin {
@@ -869,9 +890,16 @@ impl AgentsModule {
             } else {
                 ctx.api.save_agent(Some(&form.id), body)
             };
-            if let Err(error) = result {
-                ctx.toasts.danger(ctx.ctx, error.as_str());
-                return false;
+            match result {
+                Ok(saved_id) => {
+                    if !saved_id.is_empty() {
+                        form.id = saved_id;
+                    }
+                }
+                Err(error) => {
+                    ctx.toasts.danger(ctx.ctx, error.as_str());
+                    return false;
+                }
             }
             self.agents.reset();
         } else if let Some(agents) = self.agents.value().cloned() {
@@ -885,21 +913,32 @@ impl AgentsModule {
         }
         self.selected = Some(form.id.clone());
         self.form = Some(form);
-        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+        ctx.toasts.success(
+            ctx.ctx,
+            crate::i18n::tr(if creating { "已创建" } else { "已保存" }),
+        );
         true
     }
 
     fn delete(&mut self, ctx: &mut ModuleCtx, id: String) {
+        let mut deleted = true;
         if ctx.network {
-            let _ = ctx.api.delete_agent(&id);
-            self.agents.reset();
+            match ctx.api.delete_agent(&id) {
+                Ok(()) => self.agents.reset(),
+                Err(error) => {
+                    ctx.toasts.danger(ctx.ctx, error.as_str());
+                    deleted = false;
+                }
+            }
         } else if let Some(agents) = self.agents.value().cloned() {
             let kept: Vec<AgentDto> = agents.into_iter().filter(|a| a.id != id).collect();
             self.agents.set(kept);
         }
-        self.form = None;
-        self.selected = None;
-        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+        if deleted {
+            self.form = None;
+            self.selected = None;
+            ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+        }
     }
 
     fn seed_demo(&mut self) {
@@ -974,6 +1013,26 @@ impl AgentsModule {
     }
 }
 
+fn display_name(agent: &AgentDto) -> &str {
+    if agent.name.is_empty() {
+        agent.id.as_str()
+    } else {
+        agent.name.as_str()
+    }
+}
+
+fn initial(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn agent_row(
     ui: &mut egui::Ui,
     theme: &danmo_ui::Theme,
@@ -982,23 +1041,25 @@ fn agent_row(
     select: &mut Option<String>,
 ) {
     let active = selected == Some(agent.id.as_str());
-    let title = if agent.name.is_empty() {
-        agent.id.as_str()
-    } else {
-        agent.name.as_str()
-    };
-    let subtitle = if !agent.persona.trim().is_empty() {
-        truncate(agent.persona.trim(), 56)
+    let title = display_name(agent);
+    let raw = if !agent.persona.trim().is_empty() {
+        agent.persona.as_str()
     } else if !agent.description.trim().is_empty() {
-        truncate(agent.description.trim(), 56)
+        agent.description.as_str()
     } else {
+        agent.id.as_str()
+    };
+    let compact = collapse_whitespace(raw);
+    let subtitle = if compact.is_empty() {
         truncate(agent.id.as_str(), 20)
+    } else {
+        truncate(&compact, 56)
     };
     if list_row(
         ui,
         theme,
         active,
-        agent.id.as_str(),
+        initial(title).as_str(),
         title,
         subtitle.as_str(),
         None,
@@ -1027,7 +1088,8 @@ fn binding_list(
     }
     for (id, name, desc) in items {
         let mut checked = ids.iter().any(|i| i == id);
-        egui::Frame::new()
+        let mut checkbox_changed = false;
+        let frame = egui::Frame::new()
             .fill(if checked {
                 theme.palette.accent_tint
             } else {
@@ -1038,7 +1100,12 @@ fn binding_list(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    Checkbox::new(&mut checked, name.as_str()).show(ui);
+                    if Checkbox::new(&mut checked, name.as_str())
+                        .show(ui)
+                        .changed()
+                    {
+                        checkbox_changed = true;
+                    }
                     ui.add(
                         egui::Label::new(
                             RichText::new(truncate(desc, 48))
@@ -1048,7 +1115,12 @@ fn binding_list(
                         .truncate(),
                     );
                 });
-            });
+            })
+            .response
+            .interact(egui::Sense::click());
+        if frame.clicked() && !checkbox_changed {
+            checked = !checked;
+        }
         let present = ids.iter().any(|i| i == id);
         if checked && !present {
             ids.push(id.clone());

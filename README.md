@@ -158,22 +158,23 @@ Open the app, add an LLM API key in the UI (or `~/.danmo-work/config.yaml`), and
 
 ### From source
 
-Needs sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI; the optional native preview also needs sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui). Then:
+Needs sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui) for the native Rust UI (and [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI). All frontends now default to the Rust backend (`server-rust` + embedded `danmo-agent`). Then:
 
 ```bash
-make dev-web      # backend :7801 + Vite :5801 → http://localhost:5801/app/
-make dev-native   # backend :7801 + native Rust UI (SSE + composer)
+make dev-web      # Rust backend :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-native   # Rust backend :7801 + native Rust UI (SSE + composer)
+make backend      # Rust backend only (:7801)
 ```
 
 ---
 
 ## Development
 
-**Prerequisites:** Go 1.26+, Node.js 20+, sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui).
+**Prerequisites:** Rust 1.100.1 (pinned in `server-rust/rust-toolchain.toml`), Node.js 20+, sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui) for native, and sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI. Go 1.26+ is only needed for the frozen reference backend and differential tests.
 
 ```bash
 make dev-web          # backend :7801 + Vite :5801 → http://localhost:5801/app/
-make dev-native       # backend :7801 + native Rust UI (SSE + composer)
+make dev-native       # Rust backend :7801 + native Rust UI (SSE + composer)
 make stop             # stop all DQ_DEV processes
 mkdir -p ~/.danmo-work && cp config.example.yaml ~/.danmo-work/config.yaml
 ```

@@ -1452,9 +1452,7 @@ async fn try_resolve_pending_interaction(
             }
         }
     }
-    let events = products
-        .store()
-        .events(session_id, 0)
+    let events = crate::product::session_presentation_events(products.agent(), session_id)
         .map_err(|error| error.to_string())?;
     if let Some(event) = events
         .iter()
@@ -1708,9 +1706,7 @@ async fn process_inbound(
                 },
             );
         }
-        let since = products
-            .store()
-            .events(&session.id, 0)
+        let since = crate::product::session_presentation_events(products.agent(), &session.id)
             .map_err(|error| error.to_string())?
             .last()
             .map(|event| event.seq)
@@ -1936,10 +1932,9 @@ async fn collect_reply(
     let mut waiting_prompt_key: Option<String> = None;
     let mut last_progress: Option<tokio::time::Instant> = None;
     loop {
-        let events = products
-            .store()
-            .events(session_id, since)
-            .map_err(|error| error.to_string())?;
+        let events =
+            crate::product::session_presentation_events_since(products.agent(), session_id, since)
+                .map_err(|error| error.to_string())?;
         for event in events {
             if event.seq <= since {
                 continue;
@@ -4275,7 +4270,8 @@ async fn feishu_connection(
 fn find_ask_form_fields(products: &ProductManager, ask_id: &str) -> Vec<Value> {
     let sessions = products.store().list_sessions().unwrap_or_default();
     for session in sessions {
-        let Ok(events) = products.store().events(&session.id, 0) else {
+        let Ok(events) = crate::product::session_presentation_events(products.agent(), &session.id)
+        else {
             continue;
         };
         for event in events.iter().rev() {
@@ -5516,9 +5512,13 @@ impl ChannelRuntime {
             )
         })?;
         if let Err(error) = products.store().project(project_id) {
+            let detail = match error {
+                crate::product::ProductError::NotFound(_) => "record not found".to_string(),
+                other => other.to_string(),
+            };
             return Err(crate::ApiError::new(
                 axum::http::StatusCode::BAD_REQUEST,
-                format!("项目不存在或无法读取（{project_id}）: {error}"),
+                format!("项目不存在或无法读取（{project_id}）: {detail}"),
             ));
         }
         let accounts = products
@@ -5834,7 +5834,7 @@ impl ChannelRuntime {
                 .ok_or_else(|| {
                     crate::ApiError::new(
                         axum::http::StatusCode::BAD_REQUEST,
-                        format!("weixin account not found: {account_id}"),
+                        "record not found".to_string(),
                     )
                 })?;
             vec![account]
@@ -5890,7 +5890,7 @@ impl ChannelRuntime {
             .ok_or_else(|| {
                 crate::ApiError::new(
                     axum::http::StatusCode::BAD_REQUEST,
-                    format!("weixin account not found: {account_id}"),
+                    "record not found".to_string(),
                 )
             })?;
         let project_id = project_id.trim();
@@ -6480,9 +6480,7 @@ answered"
                     eprintln!(
                         "SESSION {} EVENTS {:#?}",
                         session.id,
-                        env.products
-                            .store()
-                            .events(&session.id, 0)
+                        crate::product::session_presentation_events(&env.agent, &session.id)
                             .unwrap()
                             .iter()
                             .map(|event| (event.seq, event.kind.clone(), event.payload.clone()))
@@ -6495,10 +6493,10 @@ answered"
                         eprintln!(
                             "AGENT EVENTS {:#?}",
                             env.agent
-                                .events(&turn.agent_run_id, 0)
+                                .journal(&turn.agent_run_id, 0)
                                 .unwrap()
                                 .iter()
-                                .map(|e| (e.seq, e.kind.clone(), e.payload.clone()))
+                                .map(|e| (e.run_seq, e.kind.clone(), e.payload.clone()))
                                 .collect::<Vec<_>>()
                         );
                         eprintln!(

@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Query, State};
+use crate::json::Json;
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::Json;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -115,11 +115,16 @@ pub struct MarketCatalogResponse {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct InstallMarketRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub source_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub kind: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub id: String,
     #[serde(rename = "ref")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub ref_: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub overwrite: bool,
 }
 
@@ -159,11 +164,16 @@ pub struct InstallMarketResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UninstallMarketRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub kind: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub run_cleanup: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub source_id: String,
     #[serde(rename = "ref")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub ref_: String,
 }
 
@@ -2365,7 +2375,7 @@ pub(crate) async fn list_sources(
 
 pub(crate) async fn list_catalog(
     State(state): State<crate::AppState>,
-    Query(query): Query<MarketCatalogQuery>,
+    crate::json::GoQuery(query): crate::json::GoQuery<MarketCatalogQuery>,
 ) -> Result<Json<MarketCatalogResponse>, crate::ApiError> {
     let manager = crate::market_manager(&state)?;
     let refresh = query.refresh.eq_ignore_ascii_case("true") || query.refresh == "1";

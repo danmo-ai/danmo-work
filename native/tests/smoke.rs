@@ -1207,6 +1207,9 @@ fn settings_page_lists_models_and_agents() {
 
     harness.get_by_label("外观").click();
     harness.run_steps(3);
+    assert!(harness.query_all_by_label("配色方案").next().is_some());
+    harness.get_by_label("关于").click();
+    harness.run_steps(3);
     assert!(harness.query_all_by_label("版本").next().is_some());
 
     harness.get_by_label("返回会话").click();
@@ -1702,6 +1705,12 @@ fn settings_provider_create_dialog() {
     harness
         .get_by_role_and_label(egui::Role::TextInput, "名称")
         .type_text("Demo Provider");
+    harness.run_steps(2);
+    harness
+        .query_all_by_label("刷新模型")
+        .last()
+        .unwrap()
+        .click();
     harness.run_steps(2);
     harness.get_by_label("创建").click();
     harness.run_steps(3);

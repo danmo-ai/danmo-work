@@ -45,7 +45,7 @@ pub fn run() -> eframe::Result {
         }
     }
 
-    // A packaged build ships its own Go backend; dev builds usually already have
+    // A packaged build ships its own Rust backend; dev builds usually already have
     // one on :7801 (BACKEND_URL / WORK_EXTERNAL_BACKEND skip the spawn).
     backend::start();
     let viewport = egui::ViewportBuilder::default()

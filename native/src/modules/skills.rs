@@ -25,7 +25,11 @@ pub struct SkillsModule {
     tab: usize,
     market_tab: bool,
     market: Remote<crate::api::MarketCatalogDto>,
+    market_sources: Remote<Vec<crate::api::MarketSourceDto>>,
     market_selected: Option<String>,
+    request_market: bool,
+    market_refresh: bool,
+    market_ui: super::MarketUiState,
     filter: String,
     files: Remote<Vec<SkillFile>>,
     files_for: Option<String>,
@@ -47,6 +51,9 @@ impl SkillsModule {
             if self.market.value().is_none() {
                 self.market.set(super::demo_market("skill"));
             }
+            if self.market_sources.value().is_none() {
+                self.market_sources.set(super::demo_market_sources());
+            }
         }
         ctx.load(&mut self.skills, |api| {
             let mut items: Vec<Skill> = api.get_json("/skills")?;
@@ -66,10 +73,26 @@ impl SkillsModule {
         });
         ctx.load(&mut self.projects, |api| api.projects());
         if self.market_tab {
-            ctx.load(&mut self.market, |api| api.market_catalog());
+            let force_refresh = std::mem::take(&mut self.market_refresh);
+            ctx.load(&mut self.market, move |api| {
+                if force_refresh {
+                    api.market_catalog_refresh()
+                } else {
+                    api.market_catalog()
+                }
+            });
+            ctx.load(&mut self.market_sources, |api| api.market_sources());
         }
         let projects = self.projects.value().cloned().unwrap_or_default();
-        let all = self.skills.value().cloned().unwrap_or_default();
+        let mut all = self.skills.value().cloned().unwrap_or_default();
+        all.sort_by_key(|skill| {
+            let name = if skill.name.is_empty() {
+                skill.id.as_str()
+            } else {
+                skill.name.as_str()
+            };
+            name.to_lowercase()
+        });
         let filter = self.filter.trim().to_lowercase();
         let items: Vec<Skill> = all
             .iter()
@@ -100,14 +123,21 @@ impl SkillsModule {
                 ctx.load(&mut self.files, move |api| api.skill_files(&id));
             }
         }
+        let market_loading = self.market.loading();
+        let market_error = self.market.error().cloned();
+        let market_catalog = self.market.value().cloned().unwrap_or_default();
+        let market_sources = self.market_sources.value().cloned().unwrap_or_default();
+        let market_warnings = market_catalog.warnings.clone();
+        let market_log = self.market_ui.log.clone();
         let market_items = if self.market_tab {
-            super::market_items(self.market.value(), "skill")
+            super::market_items(Some(&market_catalog), "skill")
         } else {
             Vec::new()
         };
         let mut market_selected = self.market_selected.clone();
         let right_market_selected = market_selected.clone();
         let mut market_action = None;
+        let mut market_refresh = false;
         let mut select: Option<String> = None;
         let mut new_request = false;
         let mut import_request = false;
@@ -155,7 +185,22 @@ impl SkillsModule {
                             .show(ui);
                         ui.add_space(10.0);
                         if market {
-                            super::market_rail(ui, theme, &market_items, &mut market_selected);
+                            let empty = market_error
+                                .clone()
+                                .filter(|error| !error.is_empty())
+                                .or_else(|| market_warnings.first().cloned())
+                                .unwrap_or_else(|| {
+                                    crate::i18n::tr("暂无市场条目（请检查 market.sources 或网络）")
+                                        .to_owned()
+                                });
+                            market_refresh |= super::market_rail(
+                                ui,
+                                theme,
+                                &market_items,
+                                &mut market_selected,
+                                market_loading,
+                                empty.as_str(),
+                            );
                         } else {
                             ui.horizontal(|ui| {
                                 ui.add_space(6.0);
@@ -275,7 +320,15 @@ impl SkillsModule {
                                     .iter()
                                     .find(|item| format!("{}:{}", item.source_id, item.id) == *key)
                             });
-                            market_action = super::market_detail(ui, theme, selected);
+                            market_action = super::market_detail(
+                                ui,
+                                theme,
+                                selected,
+                                "skill",
+                                &market_sources,
+                                &market_warnings,
+                                market_log.as_ref(),
+                            );
                         } else {
                             self.detail(ui, ctx);
                         }
@@ -283,42 +336,56 @@ impl SkillsModule {
                 );
             },
         );
-        self.market_tab = market;
-        self.market_selected = market_selected;
+        self.market_tab = if self.request_market { true } else { market };
+        self.request_market = false;
+        if self.market_selected != market_selected {
+            self.market_selected = market_selected;
+            self.market_ui.log = None;
+        }
+        if market_refresh {
+            self.market.reset();
+            self.market_refresh = true;
+        }
         self.filter = filter_input;
         if let Some(action) = market_action {
             match action {
                 super::MarketAction::Install {
                     source_id,
                     id,
+                    name,
                     overwrite,
                 } => {
-                    match ctx
-                        .api
-                        .install_market_overwrite(&source_id, "skill", &id, overwrite)
+                    if self
+                        .market_ui
+                        .install(ctx, "skill", &source_id, &id, &name, overwrite)
                     {
-                        Ok(()) => ctx.toasts.success(
-                            ctx.ctx,
-                            crate::i18n::tr(if overwrite {
-                                "已重新安装"
-                            } else {
-                                "已安装"
-                            }),
-                        ),
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+                        self.skills.reset();
+                        self.market.reset();
+                        self.market_refresh = true;
                     }
-                    self.skills.reset();
-                    self.market.reset();
                 }
-                super::MarketAction::Uninstall { id } => {
-                    match ctx.api.uninstall_market_item("skill", &id) {
-                        Ok(()) => ctx.toasts.success(ctx.ctx, crate::i18n::tr("已卸载")),
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
-                    }
-                    self.skills.reset();
-                    self.market.reset();
+                super::MarketAction::Uninstall {
+                    id,
+                    name,
+                    source_id,
+                    has_uninstall_deps,
+                } => {
+                    self.market_ui.request_uninstall(
+                        "skill",
+                        &id,
+                        &name,
+                        &source_id,
+                        has_uninstall_deps,
+                    );
                 }
+                super::MarketAction::ViewInstalled { .. } => {}
+                super::MarketAction::CloseLog => self.market_ui.log = None,
             }
+        }
+        if self.market_ui.confirm_uninstall(ui, ctx) {
+            self.skills.reset();
+            self.market.reset();
+            self.market_refresh = true;
         }
         if refresh {
             self.form = None;
@@ -330,17 +397,7 @@ impl SkillsModule {
             self.import_open = true;
         }
         if new_request {
-            self.selected = None;
-            self.form = Some(Skill {
-                source: "user".to_owned(),
-                ..Default::default()
-            });
-            self.meta_rows.clear();
-            self.pending_keyword.clear();
-            self.pending_tool.clear();
-            self.files.reset();
-            self.files_for = None;
-            self.tab = 0;
+            self.start_create();
         }
         if let Some(id) = select {
             if let Some(skill) = all.iter().find(|s| s.id == id) {
@@ -349,6 +406,20 @@ impl SkillsModule {
         }
         self.dialogs(ui, ctx);
         back.get()
+    }
+
+    fn start_create(&mut self) {
+        self.selected = None;
+        self.form = Some(Skill {
+            source: "user".to_owned(),
+            ..Default::default()
+        });
+        self.meta_rows.clear();
+        self.pending_keyword.clear();
+        self.pending_tool.clear();
+        self.files.reset();
+        self.files_for = None;
+        self.tab = 0;
     }
 
     fn select(&mut self, skill: &Skill) {
@@ -370,11 +441,30 @@ impl SkillsModule {
         let theme = ctx.theme;
         let Some(mut form) = self.form.clone() else {
             detail_empty(ui, theme, Icon::Star, crate::i18n::tr("选择技能"));
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    let total = 250.0;
+                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if Button::new(crate::i18n::tr("新建技能")).show(ui).clicked() {
+                        self.start_create();
+                    }
+                    if Button::new(crate::i18n::tr("导入技能")).show(ui).clicked() {
+                        self.import_path.clear();
+                        self.import_open = true;
+                    }
+                    if Button::new(crate::i18n::tr("市场")).show(ui).clicked() {
+                        self.request_market = true;
+                    }
+                });
+            });
             return;
         };
         let mut save = false;
         let mut delete = false;
         let mut export = false;
+        let mut cancel = false;
         let creating = self.selected.is_none();
         let can_delete = !creating && !form.builtin;
         let title = if form.name.is_empty() {
@@ -845,7 +935,22 @@ impl SkillsModule {
             {
                 delete = true;
             }
+            if creating
+                && Button::new(crate::i18n::tr("取消"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+            {
+                cancel = true;
+            }
         });
+        if cancel {
+            self.form = None;
+            self.selected = None;
+            self.files.reset();
+            self.files_for = None;
+            return;
+        }
         self.form = Some(form.clone());
         if save {
             self.save_current(ctx);
@@ -853,9 +958,18 @@ impl SkillsModule {
         if export && !form.id.is_empty() && ctx.network {
             match ctx.api.skill_export_md(&form.id) {
                 Ok(md) => {
-                    ctx.ctx.copy_text(md);
-                    ctx.toasts
-                        .success(ctx.ctx, crate::i18n::tr("已复制 SKILL.md"));
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("SKILL.md").save_file()
+                    {
+                        match std::fs::write(&path, md) {
+                            Ok(()) => ctx
+                                .toasts
+                                .success(ctx.ctx, crate::i18n::tr("已导出 SKILL.md")),
+                            Err(error) => {
+                                let message = format!("{}: {error}", crate::i18n::tr("导出失败"));
+                                ctx.toasts.danger(ctx.ctx, message.as_str());
+                            }
+                        }
+                    }
                 }
                 Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
             }
@@ -879,19 +993,29 @@ impl SkillsModule {
                 crate::i18n::tr("确认删除"),
                 true,
             ) {
+                let mut deleted = true;
                 if ctx.network {
-                    let _ = ctx.api.delete_skill(&form.id);
-                    self.skills.reset();
-                    self.files.reset();
+                    match ctx.api.delete_skill(&form.id) {
+                        Ok(()) => {
+                            self.skills.reset();
+                            self.files.reset();
+                        }
+                        Err(error) => {
+                            ctx.toasts.danger(ctx.ctx, error.as_str());
+                            deleted = false;
+                        }
+                    }
                 } else if let Some(items) = self.skills.value().cloned() {
                     let kept: Vec<Skill> = items.into_iter().filter(|s| s.id != form.id).collect();
                     self.skills.set(kept);
                 }
-                self.form = None;
-                self.selected = None;
-                self.files_for = None;
+                if deleted {
+                    self.form = None;
+                    self.selected = None;
+                    self.files_for = None;
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+                }
                 self.confirm_delete = false;
-                ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
             } else if !open {
                 self.confirm_delete = false;
             }
@@ -923,9 +1047,13 @@ impl SkillsModule {
 
     fn open_viewer(&mut self, ctx: &mut ModuleCtx, file: SkillFile) {
         if let Some(id) = self.selected.clone() {
-            match ctx.api.skill_file_text(&id, &file.path) {
-                Ok(content) => self.viewer = Some((file.path, content)),
-                Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+            if ctx.network {
+                match ctx.api.skill_file_text(&id, &file.path) {
+                    Ok(content) => self.viewer = Some((file.path, content)),
+                    Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+                }
+            } else {
+                self.viewer = Some((file.path, String::new()));
             }
         }
     }
@@ -965,23 +1093,33 @@ impl SkillsModule {
             } else {
                 ctx.api.save_skill(Some(&id), body)
             };
-            if let Err(error) = result {
-                ctx.toasts.danger(ctx.ctx, error.as_str());
-                return false;
+            match result {
+                Ok(saved_id) => {
+                    if !saved_id.is_empty() {
+                        form.id = saved_id;
+                    }
+                }
+                Err(error) => {
+                    ctx.toasts.danger(ctx.ctx, error.as_str());
+                    return false;
+                }
             }
             self.skills.reset();
         } else if let Some(items) = self.skills.value().cloned() {
             let mut kept = items;
-            if let Some(item) = kept.iter_mut().find(|s| s.id == id) {
+            if let Some(item) = kept.iter_mut().find(|s| s.id == form.id) {
                 *item = form.clone();
             } else {
                 kept.push(form.clone());
             }
             self.skills.set(kept);
         }
-        self.selected = Some(id.clone());
+        self.selected = Some(form.id.clone());
         self.form = Some(form);
-        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+        ctx.toasts.success(
+            ctx.ctx,
+            crate::i18n::tr(if creating { "已创建" } else { "已保存" }),
+        );
         true
     }
 
@@ -1044,6 +1182,7 @@ impl SkillsModule {
             if save {
                 let id = self.selected.clone().unwrap_or_default();
                 let path = editor.path.trim().to_owned();
+                let mut failed = false;
                 if ctx.network {
                     match ctx.api.save_skill_file(&id, &path, &editor.content) {
                         Ok(()) => {
@@ -1057,10 +1196,30 @@ impl SkillsModule {
                                 },
                             );
                         }
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+                        Err(error) => {
+                            ctx.toasts.danger(ctx.ctx, error.as_str());
+                            failed = true;
+                        }
                     }
                 } else {
+                    if let Some(mut files) = self.files.value().cloned() {
+                        let size = editor.content.len() as i64;
+                        if let Some(existing) = files.iter_mut().find(|file| file.path == path) {
+                            existing.size = size;
+                        } else {
+                            files.push(SkillFile {
+                                id: format!("{id}:{path}"),
+                                skill_id: id.clone(),
+                                path: path.clone(),
+                                size,
+                            });
+                        }
+                        self.files.set(files);
+                    }
                     ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+                }
+                if failed {
+                    self.file_editor = Some(editor);
                 }
             } else if !cancel && open {
                 self.file_editor = Some(editor);
@@ -1228,14 +1387,17 @@ fn skill_row(
     };
     let subtitle = if !skill.project_id.is_empty() {
         skill.dir.as_str()
-    } else if skill.builtin {
-        skill.description.as_str()
+    } else if skill.builtin || !skill.market_source.is_empty() {
+        ""
     } else if !skill.source_path.is_empty() {
-        crate::i18n::tr("导入")
-    } else if !skill.market_source.is_empty() {
-        skill.market_source.as_str()
+        crate::i18n::tr("已导入")
     } else {
         ""
+    };
+    let trailing = if skill.template_diverged {
+        Some((crate::i18n::tr("模板已修改"), Tone::Warning))
+    } else {
+        None
     };
     if list_row(
         ui,
@@ -1244,7 +1406,7 @@ fn skill_row(
         initial(title).as_str(),
         title,
         subtitle,
-        None,
+        trailing,
     )
     .clicked()
     {

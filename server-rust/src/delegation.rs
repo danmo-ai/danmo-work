@@ -173,32 +173,12 @@ impl ToolHandler for DelegateAgentToolHandler {
             agent_id: worker_id.clone(),
         });
         self.agent
-            .publish_event(
+            .record_delegate_started(
                 &parent_run_id,
-                "delegate.started",
                 json!({"agentId":worker_id,"goal":goal,"childTurnId":child_turn_id,"callId":call_id}),
             )
             .map_err(agent_error)?;
-        // Ensure the parent delegate.started event is projected into the session
-        // stream before child events begin, matching Go's single-stream ordering.
-        let projection_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let projected = self
-                .store
-                .events(&parent.session_id, 0)
-                .map(|events| {
-                    events.iter().any(|event| {
-                        event.kind == "delegate.started"
-                            && event.payload["childTurnId"] == child_turn_id
-                            && event.payload["callId"] == call_id
-                    })
-                })
-                .unwrap_or(false);
-            if projected || tokio::time::Instant::now() >= projection_deadline {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        // Journal commit orders delegate.started before child submission.
         if context.provider_id.is_empty() || context.model_id.is_empty() {
             return Err(RunError::Tool("invalid parent model context".into()));
         }
@@ -216,6 +196,7 @@ impl ToolHandler for DelegateAgentToolHandler {
                 command_id: child_turn_id.clone(),
                 external_session_id: session_id,
                 external_turn_id: child_turn_id.clone(),
+                parent_run_id: parent_run_id.clone(),
                 agent_id: worker.id.clone(),
                 agent_mode: "subagent".into(),
                 provider_id: context.provider_id.clone(),
@@ -227,7 +208,7 @@ impl ToolHandler for DelegateAgentToolHandler {
                 goal: goal.clone(),
                 system_prompt: worker_system_prompt,
                 context: child_context,
-                max_steps: worker.steps,
+                max_steps: worker.steps.max(0) as usize,
                 tool_grants,
                 turn_path,
                 ..Default::default()
@@ -329,8 +310,13 @@ impl DelegateAgentToolHandler {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let event_done = self
-                .store
-                .events(session_id, 0)
+                .agent
+                .upgrade()
+                .map_err(|error| error.to_string())
+                .and_then(|agent| {
+                    crate::product::session_presentation_events(&agent, session_id)
+                        .map_err(|error| error.to_string())
+                })
                 .map(|events| {
                     events.iter().any(|event| {
                         event.turn_id == child_turn_id
@@ -370,9 +356,9 @@ impl DelegateAgentToolHandler {
         }
         payload.insert("childTurnId".into(), json!(child_turn_id));
         payload.insert("callId".into(), json!(call_id));
-        if let Err(error) =
-            self.agent
-                .publish_event(parent_run_id, "delegate.completed", Value::Object(payload))
+        if let Err(error) = self
+            .agent
+            .record_delegate_completed(parent_run_id, Value::Object(payload))
         {
             tracing::warn!(%error, %child_turn_id, "delegate completion publication failed");
         }
@@ -381,7 +367,7 @@ impl DelegateAgentToolHandler {
 
 fn spawn_nested_projection(agent: EmbeddedAgent, store: Arc<ProductStore>, run_id: String) {
     tokio::spawn(async move {
-        match agent.subscribe(&run_id, 0) {
+        match agent.subscribe_journal(&run_id, 0) {
             Ok(events) => {
                 tokio::pin!(events);
                 use futures_util::StreamExt;
@@ -637,7 +623,8 @@ mod tests {
         assert_eq!(child.agent_id, "worker");
         assert!(child.goal.contains("Context: details"));
         assert_eq!(child.status, "completed");
-        let parent_events = agent.events(&parent.agent_run_id, 0).unwrap();
+        let parent_events =
+            crate::product::run_presentation_events(&agent, &parent.agent_run_id).unwrap();
         assert!(parent_events.iter().any(|event| {
             event.kind == "delegate.started" && event.payload["childTurnId"] == child.id
         }));
@@ -654,14 +641,11 @@ mod tests {
                     .unwrap_or_default()
                     .contains("workerName")
         }));
-        assert!(
-            agent
-                .events(&child.agent_run_id, 0)
-                .unwrap()
-                .iter()
-                .any(|event| event.kind == "agent.message"
-                    && event.payload["text"] == "child summary")
-        );
+        assert!(agent
+            .journal(&child.agent_run_id, 0)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == "assistant" && event.payload["content"] == "child summary"));
         assert!(provider
             .exchanges()
             .iter()
@@ -765,7 +749,7 @@ mod tests {
             .unwrap();
         for _ in 0..100 {
             if agent
-                .events(&parent.agent_run_id, 0)
+                .journal(&parent.agent_run_id, 0)
                 .unwrap()
                 .iter()
                 .any(|event| event.kind == "delegate.started")
@@ -782,7 +766,7 @@ mod tests {
                 .find(|turn| turn.nested);
             if child.is_some_and(|child| {
                 agent
-                    .events(&child.agent_run_id, 0)
+                    .journal(&child.agent_run_id, 0)
                     .unwrap()
                     .iter()
                     .any(|event| event.kind == "tool.running" && event.payload["name"] == "wait")
@@ -798,7 +782,7 @@ mod tests {
             parent_result.status,
             "cancelled",
             "{:?}",
-            agent.events(&parent.agent_run_id, 0).unwrap()
+            crate::product::run_presentation_events(&agent, &parent.agent_run_id).unwrap()
         );
         let child = store
             .list_turns(&session.id)
@@ -811,7 +795,7 @@ mod tests {
             "cancelled"
         );
         assert!(agent
-            .events(&parent.agent_run_id, 0)
+            .journal(&parent.agent_run_id, 0)
             .unwrap()
             .iter()
             .any(|event| event.kind == "delegate.completed"
@@ -946,9 +930,13 @@ mod tests {
             .find(|turn| !turn.nested)
             .unwrap();
         for _ in 0..100 {
-            if store.events(&session.id, 0).unwrap().iter().any(|event| {
-                event.kind == "ask_user.pending" && event.payload["askId"] == "child-ask"
-            }) {
+            if crate::product::session_presentation_events(&agent, &session.id)
+                .unwrap()
+                .iter()
+                .any(|event| {
+                    event.kind == "ask_user.pending" && event.payload["askId"] == "child-ask"
+                })
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -959,11 +947,12 @@ mod tests {
             .into_iter()
             .find(|turn| turn.nested)
             .unwrap();
-        assert!(store
-            .events(&session.id, 0)
-            .unwrap()
-            .iter()
-            .any(|event| event.kind == "ask_user.pending" && event.turn_id == child.id));
+        assert!(
+            crate::product::session_presentation_events(&agent, &session.id)
+                .unwrap()
+                .iter()
+                .any(|event| event.kind == "ask_user.pending" && event.turn_id == child.id)
+        );
         assert!(agent.result(&parent.agent_run_id).unwrap().is_none());
         manager
             .resolve_ask_user("child-ask", "child answer")
@@ -977,10 +966,10 @@ mod tests {
             "parent answered"
         );
         assert!(agent
-            .events(&child.agent_run_id, 0)
+            .journal(&child.agent_run_id, 0)
             .unwrap()
             .iter()
-            .any(|event| event.kind == "tool.completed"
+            .any(|event| event.kind == "tool_result"
                 && event.payload["name"] == "ask_user"
                 && event.payload["output"] == "child answer"));
     }
@@ -1022,7 +1011,7 @@ mod tests {
             })
             .unwrap();
         run_store
-            .append_event(
+            .append_ui_event(
                 "parent-run",
                 "delegate.started",
                 &json!({"agentId":"worker","goal":"child","childTurnId":"child-turn","callId":"call-1"}),
@@ -1062,7 +1051,7 @@ mod tests {
             })
             .unwrap();
         run_store
-            .append_turn_log("child-run", "user", &json!({"content":"child"}))
+            .append_model("child-run", "user", &json!({"content":"child"}))
             .unwrap();
         let provider = Arc::new(TraceChatProvider::default());
         let agent = EmbeddedAgent::new(
@@ -1073,7 +1062,7 @@ mod tests {
         assert_eq!(agent.recover_running().await.unwrap(), 1);
         assert_eq!(agent.result("child-run").unwrap().unwrap().status, "failed");
         let completed: Vec<_> = run_store
-            .events("parent-run", 0)
+            .journal("parent-run", 0)
             .unwrap()
             .into_iter()
             .filter(|event| event.kind == "delegate.completed")
@@ -1082,6 +1071,6 @@ mod tests {
         assert_eq!(completed[0].payload["status"], "failed");
         assert_eq!(completed[0].payload["callId"], "call-1");
         assert_eq!(agent.recover_running().await.unwrap(), 0);
-        assert_eq!(run_store.events("parent-run", 0).unwrap().len(), 2);
+        assert_eq!(run_store.journal("parent-run", 0).unwrap().len(), 2);
     }
 }

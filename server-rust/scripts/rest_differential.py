@@ -5,6 +5,7 @@ Starts isolated Go and Rust servers (temp WORK_HOME / data dirs) and compares
 normalized responses for core product REST flows.
 """
 import argparse
+import http.client
 import http.server
 import io
 import json
@@ -65,12 +66,31 @@ class MockRestBackend:
             def do_GET(self):
                 path = self.path.split("?", 1)[0]
                 query = self.path.split("?", 1)[1] if "?" in self.path else ""
-                if path == "/hello":
+                extra_headers = []
+                if path == "/redirect-loop":
+                    status, ctype, body = 302, "text/plain", b"redirect"
+                    extra_headers.append(("Location", "/redirect-loop"))
+                elif path == "/echo-headers":
+                    status, ctype, body = 200, "application/json", json.dumps({
+                        "user-agent": self.headers.get("User-Agent", ""),
+                        "cookie": self.headers.get("Cookie", ""),
+                        "authorization": self.headers.get("Authorization", ""),
+                        "accept-language": self.headers.get("Accept-Language", ""),
+                        "accept": self.headers.get("Accept", ""),
+                        "query": query,
+                    }).encode()
+                elif path == "/hello":
                     status, ctype, body = 200, "application/json", json.dumps({
                         "ok": True, "query": query, "path": path,
                     }).encode()
                 elif path == "/html":
                     status, ctype, body = 200, "text/html", b"<html><head><title>Mock</title></head><body><h1>Hello</h1></body></html>"
+                elif path == "/html-csp":
+                    status, ctype, body = 200, "text/html; charset=utf-8", b"<HTML><HEAD><TITLE>Mock</TITLE></HEAD><BODY><H1>Hello</H1></BODY></HTML>"
+                    extra_headers.append(("X-Frame-Options", "DENY"))
+                    extra_headers.append(("Content-Security-Policy", "default-src 'self'; script-src 'self'; frame-ancestors 'none'"))
+                elif path == "/html-base":
+                    status, ctype, body = 200, "text/html", b"<html><head><base href='/app/'></head><body>x</body></html>"
                 elif path == "/v1/models":
                     status, ctype, body = 200, "application/json", json.dumps({
                         "object": "list",
@@ -113,6 +133,8 @@ class MockRestBackend:
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in extra_headers:
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -132,6 +154,7 @@ class MockRestBackend:
 class Server:
     def __init__(self, name, binary, env_extra, base_paths, log_path, prepare=None):
         self.name = name
+        self.timeline_state = {"next": 0, "map": {}, "cursors": {}}
         self.binary = binary
         self.home = tempfile.mkdtemp(prefix=f"diff-{name}-")
         # Pre-create config/db so Go MigrateLegacyOnce cannot copy the developer's
@@ -185,7 +208,28 @@ class Server:
         raise RuntimeError(f"{self.name} did not become ready")
 
     def request(self, method, path, body=None, headers=None, raw_body=None):
-        url = self.base + path
+        if self.name == "rust" and method == "GET" and "/events/poll" in path:
+            parsed = urllib.parse.urlparse(path)
+            session_id = parsed.path.split("/")[2]
+            query = urllib.parse.parse_qs(parsed.query)
+            try:
+                since = int((query.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            after = self.timeline_state["cursors"].get(since, 0)
+            status, payload, ctype = self.request(
+                method, f"/v2/sessions/{session_id}/timeline?after={after}&limit=500", headers=headers
+            )
+            if status == 200:
+                page = json.loads(payload.decode("utf-8"))
+                events = [event for event in timeline_page_events(page, self.timeline_state) if event["seq"] > since]
+                payload = json.dumps(events).encode()
+                ctype = "application/json"
+            return status, payload, ctype
+        if path.startswith("/v2/"):
+            url = self.base.removesuffix("/api/v1") + "/api" + path
+        else:
+            url = self.base + path
         data = None
         hdrs = dict(headers or {})
         if raw_body is not None:
@@ -203,6 +247,26 @@ class Server:
             payload = err.read()
             ctype = err.headers.get("Content-Type", "")
             return err.code, payload, ctype
+
+    def request_headers(self, method, path, headers=None):
+        url = self.base + path
+        req = urllib.request.Request(url, method=method, headers=dict(headers or {}))
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, {k.lower(): v for k, v in resp.headers.items()}
+        except urllib.error.HTTPError as err:
+            return err.code, {k.lower(): v for k, v in err.headers.items()}
+
+    def request_no_redirect(self, method, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request(method, path, headers=dict(headers or {}))
+            response = conn.getresponse()
+            body = response.read()
+            response_headers = {key.lower(): value for key, value in response.getheaders()}
+            return response.status, response_headers, body
+        finally:
+            conn.close()
 
     def stop(self):
         try:
@@ -224,6 +288,41 @@ RETIRED_GO_PLUGINS = {"artcraft", "document"}
 RETIRED_GO_AGENTS = {"artcraft", "document"}
 RETIRED_GO_SKILLS = {"document-writing", "playable-slides", "sheet-writing"}
 RETIRED_GO_KNOWLEDGE = {"kb-office-ir"}
+
+def timeline_item_events(item, state):
+    """Test-only Go oracle adapter for the v2 Timeline API."""
+    cursor = int(item.get("cursor", "0"))
+    occurred = int(item.get("occurredAt", 0)) // 1_000_000
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(occurred))
+    base = {
+        "sessionId": item.get("sessionId", ""),
+        "turnId": item.get("turnId", ""),
+        "createdAt": created,
+    }
+    raw = []
+    if item.get("type") == "assistant":
+        for block in item.get("blocks") or []:
+            if block.get("type") in ("thinking", "text"):
+                raw.append((
+                    block.get("type"),
+                    "agent.thinking" if block.get("type") == "thinking" else "agent.message",
+                    {"text": block.get("text", "")},
+                ))
+    else:
+        raw.append(("item", "user.message" if item.get("type") == "user" else item.get("type"), item.get("payload") or {}))
+    events = []
+    for suffix, kind, payload in raw:
+        key = f"{item.get('id', cursor)}:{suffix}"
+        if key not in state["map"]:
+            state["next"] += 1
+            state["map"][key] = state["next"]
+            state["cursors"][state["map"][key]] = cursor
+        events.append(dict(base, seq=state["map"][key], type=kind, payload=payload))
+    return events
+
+
+def timeline_page_events(page, state):
+    return [event for item in page.get("items") or [] for event in timeline_item_events(item, state)]
 
 def normalize(value, paths):
     if isinstance(value, dict):
@@ -571,6 +670,29 @@ def main():
         gs, gb, _ = upload_file(go, go_id, "report.txt", b"two")
         rs, rb, _ = upload_file(rust, rust_id, "report.txt", b"two")
         run.check_pair_ids("files.upload.duplicate", gs, gb, rs, rb)
+        gs, gb, _ = upload_file(go, go_id, "dir" + chr(92) + "sub.txt", b"bs")
+        rs, rb, _ = upload_file(rust, rust_id, "dir" + chr(92) + "sub.txt", b"bs")
+        run.check_pair_ids("files.upload.backslash", gs, gb, rs, rb)
+        def upload_disp(server, project_id, disposition, data):
+            boundary = "----danmo" + uuid.uuid4().hex
+            crlf = chr(13) + chr(10)
+            body = (
+                f"--{boundary}" + crlf
+                + f"Content-Disposition: {disposition}" + crlf
+                + "Content-Type: text/plain" + crlf + crlf
+            ).encode() + data + (crlf + "--" + boundary + "--" + crlf).encode()
+            return run.call_raw(
+                server, "POST", f"/projects/{project_id}/files/upload",
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                raw_body=body,
+            )
+        for label, disposition in [
+            ("files.upload.empty_filename", 'form-data; name="file"; filename=""'),
+            ("files.upload.no_filename", 'form-data; name="file"'),
+        ]:
+            gs, gb, _ = upload_disp(go, go_id, disposition, b"x")
+            rs, rb, _ = upload_disp(rust, rust_id, disposition, b"x")
+            run.check_pair_ids(label, gs, gb, rs, rb)
         bad_headers = {"Content-Type": "multipart/form-data; boundary=zz"}
         gs, gb, _ = run.call_raw(go, "POST", f"/projects/{go_id}/files/upload", headers=bad_headers, raw_body=b"")
         rs, rb, _ = run.call_raw(rust, "POST", f"/projects/{rust_id}/files/upload", headers=bad_headers, raw_body=b"")
@@ -578,6 +700,29 @@ def main():
         gs, gb, _ = run.call_raw(go, "POST", f"/projects/{go_id}/files/upload", headers=bad_headers, raw_body=b"not-multipart")
         rs, rb, _ = run.call_raw(rust, "POST", f"/projects/{rust_id}/files/upload", headers=bad_headers, raw_body=b"not-multipart")
         run.check_pair_ids("files.upload.bad_multipart", gs, gb, rs, rb)
+        flow_pair("files.read.md", "PUT", f"/projects/{go_id}/files/content", f"/projects/{rust_id}/files/content", {"path": "mime.md", "content": "text"})
+        flow_pair("files.read.md.get", "GET", f"/projects/{go_id}/files/content?path=mime.md", f"/projects/{rust_id}/files/content?path=mime.md")
+        for mime_name in ["mime.py", "mime.toml", "mime_noext", "mime.yml"]:
+            flow_pair(f"files.mime.{mime_name}.write", "PUT", f"/projects/{go_id}/files/content", f"/projects/{rust_id}/files/content", {"path": mime_name, "content": "text"})
+            flow_pair(f"files.mime.{mime_name}.read", "GET", f"/projects/{go_id}/files/content?path={mime_name}", f"/projects/{rust_id}/files/content?path={mime_name}")
+        _, gp_dir, _ = go.request("GET", f"/projects/{go_id}")
+        _, rp_dir, _ = rust.request("GET", f"/projects/{rust_id}")
+        g_files_dir = json.loads(gp_dir.decode()).get("directory", "")
+        r_files_dir = json.loads(rp_dir.decode()).get("directory", "")
+        encoding_files = {
+            "enc_gb.txt": "中文测试".encode("gb18030"),
+            "enc_u16le.txt": bytes([0xff, 0xfe]) + "中文".encode("utf-16-le"),
+            "enc_u16be.txt": bytes([0xfe, 0xff]) + "中文".encode("utf-16-be"),
+            "enc_u8bom.txt": bytes([0xef, 0xbb, 0xbf]) + "带BOM".encode("utf-8"),
+            "enc_invalid.txt": b"abc" + bytes([0xff, 0xfe]) + b"def",
+        }
+        for enc_name, enc_bytes in encoding_files.items():
+            with open(os.path.join(g_files_dir, enc_name), "wb") as handle:
+                handle.write(enc_bytes)
+            with open(os.path.join(r_files_dir, enc_name), "wb") as handle:
+                handle.write(enc_bytes)
+        for enc_name in encoding_files:
+            flow_pair(f"files.encoding.{enc_name}", "GET", f"/projects/{go_id}/files/content?path={enc_name}", f"/projects/{rust_id}/files/content?path={enc_name}")
         flow_pair("projects.delete", "DELETE", f"/projects/{go_id}", f"/projects/{rust_id}")
 
         # Tables
@@ -624,10 +769,29 @@ def main():
                 print("  go  :", json.dumps(gb, ensure_ascii=False, sort_keys=True)[:1500])
                 print("  rust:", json.dumps(rb, ensure_ascii=False, sort_keys=True)[:1500])
             if g_id and r_id:
+                timestamp_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+                g_created = json.loads(gp.decode()).get("createdAt", "") if gp else ""
+                r_created = json.loads(rp.decode()).get("createdAt", "") if rp else ""
+                run.check_pair_ids(
+                    "automations.timestamp_format",
+                    gs,
+                    {"ok": bool(timestamp_re.fullmatch(g_created))},
+                    rs,
+                    {"ok": bool(timestamp_re.fullmatch(r_created))},
+                )
+                gs2, gp2, _ = go.request("POST", "/automations", dict(automation_body, name="Second"))
+                rs2, rp2, _ = rust.request("POST", "/automations", dict(automation_body, name="Second"))
+                g_id2 = json.loads(gp2.decode()).get("id") if gp2 else None
+                r_id2 = json.loads(rp2.decode()).get("id") if rp2 else None
+                gb2 = normalize(json.loads(gp2.decode()), go.base_paths) if gp2 else None
+                rb2 = normalize(json.loads(rp2.decode()), rust.base_paths) if rp2 else None
+                run.check_pair_ids("automations.create.second", gs2, gb2, rs2, rb2)
                 flow_pair("automations.get", "GET", f"/automations/{g_id}", f"/automations/{r_id}")
                 flow_pair("automations.toggle", "POST", f"/automations/{g_id}/toggle", f"/automations/{r_id}/toggle")
                 flow_pair("automations.list", "GET", "/automations", "/automations")
                 flow_pair("automations.delete", "DELETE", f"/automations/{g_id}", f"/automations/{r_id}")
+                if g_id2 and r_id2:
+                    flow_pair("automations.delete.second", "DELETE", f"/automations/{g_id2}", f"/automations/{r_id2}")
         else:
             run.failures.append("automations.create")
             print(f"FAIL automations.create: status go={gs} rust={rs}")
@@ -905,6 +1069,14 @@ def main():
             ("pending.list.missing", "GET", "/sessions/missing/pending", None),
             ("pending.enqueue.missing", "POST", "/sessions/missing/pending", {"content": "hi"}),
             ("pending.enqueue.empty", "POST", "/sessions/missing/pending", {"content": "  "}),
+            ("attachments.type_bad", "POST", "/sessions", {"content": "x", "agentId": "team", "attachments": [{"type": "file", "name": "a", "data": "aGVsbG8="}]}),
+            ("attachments.empty_data", "POST", "/sessions", {"content": "x", "agentId": "team", "attachments": [{"type": "image", "name": "a.png", "mimeType": "image/png", "data": ""}]}),
+            ("attachments.bad_data", "POST", "/sessions", {"content": "x", "agentId": "team", "attachments": [{"type": "image", "name": "a.png", "mimeType": "image/png", "data": "notbase64!!"}]}),
+            ("attachments.bad_mime", "POST", "/sessions", {"content": "x", "agentId": "team", "attachments": [{"type": "image", "name": "a.txt", "mimeType": "text/plain", "data": "aGVsbG8="}]}),
+            ("attachments.pending_type_bad", "POST", "/sessions/missing/pending", {"content": "x", "attachments": [{"type": "file", "name": "a", "data": "x"}]}),
+            ("attachments.pending_invalid_data", "POST", "/sessions/missing/pending", {"content": "x", "attachments": [{"type": "image", "mimeType": "image/png", "data": "wrong!!"}]}),
+            ("attachments.pending_raw_unpadded", "POST", "/sessions/missing/pending", {"content": "x", "attachments": [{"type": "image", "mimeType": "image/png", "data": "ab"}]}),
+            ("attachments.pending_data_url", "POST", "/sessions/missing/pending", {"content": "x", "attachments": [{"type": "image", "name": "a.png", "data": "data:image/png;base64,aGk="}]}),
             ("pending.clear.missing", "POST", "/sessions/missing/pending/clear", None),
             ("pending.delete.missing", "DELETE", "/sessions/missing/pending/nope", None),
             ("approval.decide.missing", "POST", "/approvals/nope/decide", {"approved": False}),
@@ -978,6 +1150,36 @@ def main():
         flow_pair("proxy.missing", "GET",
                   f"/proxy/http/127.0.0.1-{mock_backend.port}/missing",
                   f"/proxy/http/127.0.0.1-{mock_backend.port}/missing")
+        flow_pair("proxy.redirect_loop", "GET",
+                  f"/proxy/http/127.0.0.1-{mock_backend.port}/redirect-loop",
+                  f"/proxy/http/127.0.0.1-{mock_backend.port}/redirect-loop")
+        proxy_headers = {
+            "User-Agent": "Proxy-Test-Agent",
+            "Cookie": "session=abc",
+            "Authorization": "Bearer proxy-token",
+            "Accept-Language": "zh-CN",
+            "Accept": "application/json",
+        }
+        gs, gb, _ = run.call_raw(go, "GET", f"/proxy/http/127.0.0.1-{mock_backend.port}/echo-headers?x=1", headers=proxy_headers)
+        rs, rb, _ = run.call_raw(rust, "GET", f"/proxy/http/127.0.0.1-{mock_backend.port}/echo-headers?x=1", headers=proxy_headers)
+        run.check_pair_ids("proxy.headers", gs, gb, rs, rb)
+        flow_pair("proxy.html_csp", "GET",
+                  f"/proxy/http/127.0.0.1-{mock_backend.port}/html-csp",
+                  f"/proxy/http/127.0.0.1-{mock_backend.port}/html-csp")
+        gs, gh = go.request_headers("GET", f"/proxy/http/127.0.0.1-{mock_backend.port}/html-csp")
+        rs, rh = rust.request_headers("GET", f"/proxy/http/127.0.0.1-{mock_backend.port}/html-csp")
+        run.check_pair_ids("proxy.html_csp.headers", gs, {
+            "content-security-policy": gh.get("content-security-policy"),
+            "x-frame-options": gh.get("x-frame-options"),
+            "content-type": gh.get("content-type"),
+        }, rs, {
+            "content-security-policy": rh.get("content-security-policy"),
+            "x-frame-options": rh.get("x-frame-options"),
+            "content-type": rh.get("content-type"),
+        })
+        flow_pair("proxy.html_base_present", "GET",
+                  f"/proxy/http/127.0.0.1-{mock_backend.port}/html-base",
+                  f"/proxy/http/127.0.0.1-{mock_backend.port}/html-base")
         run.check("proxy.invalid", "GET", "/proxy/http")
         run.check("remote.pair.code.disabled", "POST", "/remote/pair/code", None)
         run.check("remote.pair.revoke.disabled", "POST", "/remote/pair/revoke", None)
@@ -1001,8 +1203,10 @@ def main():
             gb.pop("deviceId", None); rb.pop("deviceId", None)
         run.check_pair_ids("remote.status.configured", gs, gb, rs, rb)
         run.check("hooks.missing", "POST", "/hooks/does-not-exist", {"event": "ping"})
+        run.check("hooks.root", "POST", "/hooks/", None)
         run.check("skills.import.empty", "POST", "/skills/import", {"path": ""})
         run.check("skills.import.missing", "POST", "/skills/import", {"path": "does-not-exist-skill"})
+        run.check("skills.import.file_path", "POST", "/skills/import", {"path": os.path.abspath(__file__)})
         run.check("weixin.account.put.missing", "PUT", "/channels/weixin/accounts/missing", {})
         run.check("weixin.logout", "POST", "/channels/weixin/logout", None)
         fetch_body = {
@@ -1292,6 +1496,305 @@ def main():
                 rs, rb = git_stream(rust, r_gid, op)
                 run.check_pair_ids(f"git.stream.{op}", gs, gb, rs, rb)
             flow_pair("git.project.delete", "DELETE", f"/projects/{g_gid}", f"/projects/{r_gid}")
+
+        # Project file path edge cases: Gin filepath.Join treats leading slash
+        # as project-relative and write errors return HTTP 500.
+        gs, gb, g_edge = run.call_raw(go, "POST", "/projects", {"name": "Files Edge", "directory": ""})
+        rs, rb, r_edge = run.call_raw(rust, "POST", "/projects", {"name": "Files Edge", "directory": ""})
+        run.check_pair_ids("files.edge.create", gs, gb, rs, rb)
+        g_edge_id = g_edge.get("id") if isinstance(g_edge, dict) else None
+        r_edge_id = r_edge.get("id") if isinstance(r_edge, dict) else None
+        if g_edge_id and r_edge_id:
+            def edge_pair(label, method, suffix, body=None):
+                gs, gb, _ = run.call_raw(go, method, f"/projects/{g_edge_id}{suffix}", body)
+                rs, rb, _ = run.call_raw(rust, method, f"/projects/{r_edge_id}{suffix}", body)
+                run.check_pair_ids(label, gs, gb, rs, rb)
+            edge_pair("files.edge.write_abs", "PUT", "/files/content",
+                      {"path": "/tmp/x.txt", "content": "abs"})
+            edge_pair("files.edge.read_abs", "GET", "/files/content?path=/tmp/x.txt")
+            edge_pair("files.edge.list", "GET", "/files")
+            edge_pair("files.edge.write_traversal", "PUT", "/files/content",
+                      {"path": "../x.txt", "content": "x"})
+            edge_pair("files.edge.write_inner_dotdot", "PUT", "/files/content",
+                      {"path": "a/../b.txt", "content": "x"})
+            edge_pair("files.edge.write_spaces", "PUT", "/files/content",
+                      {"path": "   ", "content": "x"})
+            edge_pair("files.edge.raw_empty", "GET", "/raw/")
+            edge_pair("files.edge.raw_content", "GET", "/raw/content")
+            html = "<HTML><HEAD><TITLE>T</TITLE></HEAD><BODY><H1>Hi</H1></BODY></HTML>"
+            edge_pair("files.edge.write_html", "PUT", "/files/content",
+                      {"path": "docs/index.html", "content": html})
+            raw_pair = {}
+            for side, server, pid in (("go", go, g_edge_id), ("rust", rust, r_edge_id)):
+                st, payload, ct = server.request("GET", f"/projects/{pid}/raw/docs/index.html")
+                text = payload.decode("utf-8", "replace").replace(pid, "PID")
+                raw_pair[side] = (st, ct, text)
+            if raw_pair["go"] == raw_pair["rust"]:
+                run.passed += 1
+                print("PASS files.edge.raw_html")
+            else:
+                run.failures.append("files.edge.raw_html")
+                print("FAIL files.edge.raw_html")
+                print("  go  :", str(raw_pair["go"])[:1500])
+                print("  rust:", str(raw_pair["rust"])[:1500])
+
+        # Malformed JSON / ShouldBindJSON compatibility: Gin returns JSON 400 errors
+        # and parses JSON bodies even when Content-Type is absent.
+        malformed_cases = [
+            ("json.empty_body", "POST", "/projects", b"", {"Content-Type": "application/json"}),
+            ("json.unexpected_eof", "POST", "/projects", b'{"name": ', {"Content-Type": "application/json"}),
+            ("json.syntax_value", "PUT", "/config", b'{"runtime": [}', {"Content-Type": "application/json"}),
+            ("json.type_string", "POST", "/projects", b'{"name":123,"directory":""}', {"Content-Type": "application/json"}),
+            ("json.type_session", "POST", "/sessions", b'{"content":123}', {"Content-Type": "application/json"}),
+            ("json.missing_content_type", "POST", "/projects", b'{"name":"No CT","directory":""}', {}),
+            ("json.project_empty", "POST", "/projects", b"{}", {"Content-Type": "application/json"}),
+            ("json.project_array", "POST", "/projects", b"[]", {"Content-Type": "application/json"}),
+            ("json.agent_array", "POST", "/agents", b"[]", {"Content-Type": "application/json"}),
+            ("json.agent_string", "POST", "/agents", b'"x"', {"Content-Type": "application/json"}),
+            ("json.approval_empty", "POST", "/approvals/missing/decide", b"{}", {"Content-Type": "application/json"}),
+            ("json.approval_badtype", "POST", "/approvals/missing/decide", b'{"approved":"yes"}', {"Content-Type": "application/json"}),
+            ("json.ask_empty", "POST", "/asks/missing/resolve", b"{}", {"Content-Type": "application/json"}),
+            ("json.modelcfg_object", "PUT", "/model-configs", b"{}", {"Content-Type": "application/json"}),
+            ("json.wecom_array", "PUT", "/channels/wecom", b"[]", {"Content-Type": "application/json"}),
+            ("json.write_file_array", "PUT", "/projects/missing/files/content", b"[]", {"Content-Type": "application/json"}),
+            ("json.git_checkout_array", "POST", "/projects/missing/git-checkout", b"[]", {"Content-Type": "application/json"}),
+            ("json.git_remote_array", "POST", "/projects/missing/git-remote/add", b"[]", {"Content-Type": "application/json"}),
+            ("json.git_stage_empty", "POST", "/projects/missing/git-stage", b"{}", {"Content-Type": "application/json"}),
+            ("json.git_stage_array", "POST", "/projects/missing/git-stage", b"[]", {"Content-Type": "application/json"}),
+            ("json.git_commit_array", "POST", "/projects/missing/git-commit", b"[]", {"Content-Type": "application/json"}),
+            ("json.git_credentials_array", "POST", "/projects/missing/git-credentials", b"[]", {"Content-Type": "application/json"}),
+            ("json.session_patch_empty", "PATCH", "/sessions/missing", b"{}", {"Content-Type": "application/json"}),
+            ("json.session_turn_empty", "POST", "/sessions/missing/turns", b"{}", {"Content-Type": "application/json"}),
+            ("json.pending_order_empty", "PUT", "/sessions/missing/pending/order", b"{}", {"Content-Type": "application/json"}),
+            ("json.complete_oauth_array", "POST", "/mcp/servers/missing/oauth/complete", b"[]", {"Content-Type": "application/json"}),
+            ("json.install_catalog_array", "POST", "/mcp/catalog/x/install", b"[]", {"Content-Type": "application/json"}),
+            ("json.begin_oauth_array", "POST", "/mcp/servers/missing/oauth/begin", b"[]", {"Content-Type": "application/json"}),
+            ("json.skill_import_array", "POST", "/skills/import", b"[]", {"Content-Type": "application/json"}),
+            ("json.skill_file_array", "PUT", "/skills/missing/files/a.txt", b"[]", {"Content-Type": "application/json"}),
+            ("json.table_row_array", "PUT", "/tables/t/rows/k?scope=user", b"[]", {"Content-Type": "application/json"}),
+            ("json.search_array", "PUT", "/search/config", b"[]", {"Content-Type": "application/json"}),
+            ("json.llm_config_array", "POST", "/llm/configs", b"[]", {"Content-Type": "application/json"}),
+            ("json.weixin_channel_array", "PUT", "/channels/weixin", b"[]", {"Content-Type": "application/json"}),
+            ("json.mcp_server_array", "POST", "/mcp/servers", b"[]", {"Content-Type": "application/json"}),
+            ("json.config_array", "PUT", "/config", b"[]", {"Content-Type": "application/json"}),
+            ("json.agent_steps_type", "POST", "/agents", b'{"id":"x","steps":"bad"}', {"Content-Type": "application/json"}),
+            ("json.mcp_enabled_type", "POST", "/mcp/servers", b'{"enabled":"bad"}', {"Content-Type": "application/json"}),
+            ("json.llm_name_type", "POST", "/llm/configs", b'{"name":123}', {"Content-Type": "application/json"}),
+            ("json.search_provider_type", "PUT", "/search/config", b'{"provider":123}', {"Content-Type": "application/json"}),
+            ("json.git_checkout_branch_type", "POST", "/projects/missing/git-checkout", b'{"branch":123}', {"Content-Type": "application/json"}),
+            ("json.ask_answer_type", "POST", "/asks/missing/resolve", b'{"answer":123}', {"Content-Type": "application/json"}),
+            ("json.table_data_type", "PUT", "/tables/t/rows/k?scope=user", b'{"data":"bad"}', {"Content-Type": "application/json"}),
+            ("json.wecom_enabled_type", "PUT", "/channels/wecom", b'{"enabled":"bad"}', {"Content-Type": "application/json"}),
+            ("json.config_runtime_type", "PUT", "/config", b'{"runtime":"bad"}', {"Content-Type": "application/json"}),
+            ("json.config_runtime_nested_type", "PUT", "/config", b'{"runtime":{"sandbox":{"resources":{"pids":"bad"}}}}', {"Content-Type": "application/json"}),
+            ("json.config_float_for_int", "PUT", "/config", b'{"runtime":{"turn":{"maxStepsDefault":1.5}}}', {"Content-Type": "application/json"}),
+            ("json.config_channels_group", "PUT", "/config", b'{"channels":{"qq":{"group":{"groups":{"123":{"denyTools":"bad"}}}}}}', {"Content-Type": "application/json"}),
+            ("json.config_llm_models", "PUT", "/config", b'{"llm":{"models":[{"context_window":"bad"}]}}', {"Content-Type": "application/json"}),
+            ("json.agent_tools_elem", "POST", "/agents", b'{"id":"x","tools":["bad"]}', {"Content-Type": "application/json"}),
+            ("json.agent_tools_toolId", "POST", "/agents", b'{"id":"x","tools":[{"toolId":123}]}', {"Content-Type": "application/json"}),
+            ("json.agent_tools_risk", "POST", "/agents", b'{"id":"x","tools":[{"toolId":"x","riskLevel":123}]}', {"Content-Type": "application/json"}),
+            ("json.agent_skillIds_elem", "POST", "/agents", b'{"id":"x","skillIds":[123]}', {"Content-Type": "application/json"}),
+            ("json.session_attachments_elem", "POST", "/sessions", b'{"content":"x","attachments":["bad"]}', {"Content-Type": "application/json"}),
+            ("json.session_attachment_type", "POST", "/sessions", b'{"content":"x","attachments":[{"type":123}]}', {"Content-Type": "application/json"}),
+            ("json.pending_ids_elem", "PUT", "/sessions/missing/pending/order", b'{"ids":[123]}', {"Content-Type": "application/json"}),
+            ("json.llm_models_elem", "POST", "/llm/configs", b'{"provider":"openai","name":"x","models":["bad"]}', {"Content-Type": "application/json"}),
+            ("json.llm_models_field", "POST", "/llm/configs", b'{"provider":"openai","name":"x","models":[{"name":123}]}', {"Content-Type": "application/json"}),
+            ("json.mcp_headers_value", "POST", "/mcp/servers", b'{"headers":{"a":123}}', {"Content-Type": "application/json"}),
+            ("json.mcp_enabledTools_elem", "POST", "/mcp/servers", b'{"enabledTools":[123]}', {"Content-Type": "application/json"}),
+            ("json.qq_groupDeny_elem", "PUT", "/channels/qq", b'{"enabled":false,"groupDenyTools":[123]}', {"Content-Type": "application/json"}),
+            ("json.modelconfigs_field", "PUT", "/model-configs", b'[{"context_window":"bad"}]', {"Content-Type": "application/json"}),
+            ("json.modelconfigs_stop", "PUT", "/model-configs", b'[{"model":"x","stop":"bad"}]', {"Content-Type": "application/json"}),
+            ("json.modelconfigs_vision", "PUT", "/model-configs", b'[{"model":"x","vision":"bad"}]', {"Content-Type": "application/json"}),
+            ("json.aireview_snapshot_missing_session", "POST", "/sessions/missing/snapshots", b'{"turnId":"t","paths":"bad"}', {"Content-Type": "application/json"}),
+            ("json.aireview_revert_missing_session", "POST", "/sessions/missing/turns/t/ai-review/revert", b'{"path":123}', {"Content-Type": "application/json"}),
+            ("json.aireview_hunks_missing_session", "POST", "/sessions/missing/turns/t/ai-review/apply-hunks", b'{"path":"x","hunkIndexes":["bad"]}', {"Content-Type": "application/json"}),
+            ("json.agent_steps_float", "POST", "/agents", b'{"id":"x","steps":1.5}', {"Content-Type": "application/json"}),
+            ("json.agent_steps_exp", "POST", "/agents", b'{"id":"x","steps":1e2}', {"Content-Type": "application/json"}),
+            ("json.agent_steps_huge", "POST", "/agents", b'{"id":"x","steps":99999999999999999999}', {"Content-Type": "application/json"}),
+            ("json.search_timeout_float", "PUT", "/search/config", b'{"provider":"duckduckgo","timeoutMs":1.5}', {"Content-Type": "application/json"}),
+            ("json.modelconfig_window_float", "PUT", "/model-configs", b'[{"model":"x","context_window":1.5}]', {"Content-Type": "application/json"}),
+            ("json.weixin_timeout_float", "POST", "/channels/weixin/login/wait", b'{"sessionKey":"x","timeoutMs":1.5}', {"Content-Type": "application/json"}),
+            ("json.agent_dupkeys", "POST", "/agents", b'{"id":"dup-agent","name":"a","name":"b"}', {"Content-Type": "application/json"}),
+            ("json.agent_bad_utf8", "POST", "/agents", b'{"id":"utf8-agent","name":"\xff"}', {"Content-Type": "application/json"}),
+        ]
+        for label, method, path, body, headers in malformed_cases:
+            gs, gb, _ = run.call_raw(go, method, path, headers=headers, raw_body=body)
+            rs, rb, _ = run.call_raw(rust, method, path, headers=headers, raw_body=body)
+            run.check_pair_ids(label, gs, gb, rs, rb)
+        run.check("agents.create.negative_steps", "POST", "/agents", {"id": "neg-agent", "steps": -1})
+        for agent_id in ["dup-agent", "utf8-agent", "neg-agent"]:
+            run.check(f"agents.cleanup.{agent_id}", "DELETE", f"/agents/{agent_id}")
+        for label, method, path, body in [
+            ("route.not_found", "GET", "/nope", None),
+            ("route.wrong_method", "PUT", "/projects/missing", {}),
+            ("route.wrong_method_api", "DELETE", "/version", None),
+            ("query.files.path_dup", "GET", "/projects/missing/files?path=a&path=b", None),
+            ("query.files.content_path_dup", "GET", "/projects/missing/files/content?path=a&path=b", None),
+            ("query.git_diff.path_dup", "GET", "/projects/missing/git-diff?path=a&path=b", None),
+            ("query.git_log.limit_dup", "GET", "/projects/missing/git-log?limit=1&limit=2", None),
+            ("query.tables.scope_dup", "GET", "/tables?scope=user&scope=user", None),
+            ("query.tables.rows_dup", "GET", "/tables/notes/rows?scope=user&scope=user&limit=1&limit=2", None),
+            ("query.usage_series.period_dup", "GET", "/usage/series?period=day&period=week", None),
+            ("query.usage_summary.project_dup", "GET", "/usage/summary?project_id=a&project_id=b", None),
+            ("query.usage_models.project_dup", "GET", "/usage/models?project_id=a&project_id=b", None),
+            ("query.file_changes.turn_dup", "GET", "/sessions/missing/file-changes?turnId=a&turnId=b", None),
+            ("query.aireview.turn_dup", "GET", "/sessions/missing/ai-review/status?turnId=a&turnId=b", None),
+            ("query.tables.invalid_limit", "GET", "/tables?scope=user&limit=abc", None),
+            ("query.tables.invalid_offset", "GET", "/tables?scope=user&offset=abc", None),
+            ("query.tables.invalid_order", "GET", "/tables/notes/rows?scope=user&order=bad", None),
+            ("tables.invalid_name.list", "GET", "/tables/Bad-Name/rows?scope=user", None),
+            ("tables.invalid_name.get", "GET", "/tables/Bad-Name/rows/k?scope=user", None),
+            ("tables.invalid_name.delete", "DELETE", "/tables/Bad-Name/rows/k?scope=user", None),
+            ("tables.invalid_key.get", "GET", "/tables/notes/rows/" + "k" * 257 + "?scope=user", None),
+            ("query.git_log.invalid_limit", "GET", "/projects/missing/git-log?limit=abc", None),
+            ("query.git_log.negative_limit", "GET", "/projects/missing/git-log?limit=-1", None),
+            ("query.git_log.missing_project", "GET", "/projects/missing/git-log", None),
+            ("query.git_changes.missing_project", "GET", "/projects/missing/git-changes", None),
+            ("query.git_branches.missing_project", "GET", "/projects/missing/git-branches", None),
+            ("query.git_remotes.missing_project", "GET", "/projects/missing/git-remotes", None),
+            ("query.git_diff.missing_project", "GET", "/projects/missing/git-diff?path=a.txt", None),
+            ("query.file_changes.invalid_after_seq", "GET", "/sessions/missing/file-changes?afterSeq=abc", None),
+            ("session.delete.missing", "DELETE", "/sessions/missing", None),
+            ("turn.cancel.missing", "DELETE", "/sessions/missing/turns/missing", None),
+            ("turn.resume.missing", "POST", "/sessions/missing/turns/missing/resume", None),
+            ("content_type.json", "GET", "/version", None),
+            ("projects.patch.missing", "PATCH", "/projects/missing", {"name": "x"}),
+        ]:
+            gs, gb, _ = run.call_raw(go, method, path, body=body)
+            rs, rb, _ = run.call_raw(rust, method, path, body=body)
+            run.check_pair_ids(label, gs, gb, rs, rb)
+        gs, _, gct = go.request("GET", "/version")
+        rs, _, rct = rust.request("GET", "/version")
+        run.check_pair_ids("content_type.json_charset", gs, {"ctype": gct}, rs, {"ctype": rct})
+        cors_names = [
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+            "access-control-allow-methods",
+            "access-control-allow-headers",
+        ]
+        for label, method, path, headers in [
+            ("cors.options", "OPTIONS", "/version", {"Origin": "tauri://localhost"}),
+            ("cors.get", "GET", "/version", {"Origin": "http://localhost:5173"}),
+            ("cors.options.unknown", "OPTIONS", "/no-such-route", {"Origin": "http://localhost:5173"}),
+            ("cors.options.no_origin", "OPTIONS", "/version", {}),
+            ("cors.get.no_origin", "GET", "/version", {}),
+        ]:
+            gs, gh = go.request_headers(method, path, headers)
+            rs, rh = rust.request_headers(method, path, headers)
+            gsel = {name: gh[name] for name in cors_names if name in gh}
+            rsel = {name: rh[name] for name in cors_names if name in rh}
+            run.check_pair_ids(label, gs, gsel, rs, rsel)
+        for label, method, path, headers in [
+            ("redirect.trailing_get", "GET", "/api/v1/version/", None),
+            ("redirect.trailing_get_query", "GET", "/api/v1/version/?x=1&y=2", None),
+            ("redirect.trailing_post", "POST", "/api/v1/projects/", None),
+            ("redirect.trailing_wrong_method", "PUT", "/api/v1/projects/", None),
+            ("redirect.raw_add_slash", "GET", "/api/v1/projects/missing/raw", None),
+            ("redirect.proxy_add_slash", "GET", "/api/v1/proxy", None),
+            ("redirect.double_slash", "GET", "/api/v1/version//", None),
+            ("redirect.skills_files_empty", "GET", "/api/v1/skills/missing/files/", None),
+            ("head.version", "HEAD", "/api/v1/version", None),
+            ("head.version_origin", "HEAD", "/api/v1/version", {"Origin": "http://localhost:5173"}),
+        ]:
+            gs, gh, gb = go.request_no_redirect(method, path, headers)
+            rs, rh, rb = rust.request_no_redirect(method, path, headers)
+            keys = ["location", "content-type", "content-length"]
+            if method == "HEAD" and headers:
+                keys += ["access-control-allow-origin", "access-control-allow-credentials",
+                         "access-control-allow-methods", "access-control-allow-headers"]
+            gsel = {name: gh[name] for name in keys if name in gh}
+            rsel = {name: rh[name] for name in keys if name in rh}
+            run.check_pair_ids(label, gs, {"headers": gsel, "body": gb.decode("utf-8", "replace")},
+                               rs, {"headers": rsel, "body": rb.decode("utf-8", "replace")})
+        for label, body in [
+            ("config.update.unknown", {"foo": {"bar": 1}}),
+            ("config.update.null", {"runtime": None}),
+            ("config.update.runtime_partial", {"runtime": {"autoApprove": True}}),
+            ("config.update.data_partial", {"data": {"store": "sqlite"}}),
+            ("config.update.market_partial", {"market": {"cacheTtlHours": 12}}),
+            ("config.update.remote_partial", {"remote": {"enabled": False}}),
+            ("config.update.channels_partial", {"channels": {"qq": {"enabled": False}}}),
+        ]:
+            gs, gb, _ = run.call_raw(go, "PUT", "/config", body=body)
+            rs, rb, _ = run.call_raw(rust, "PUT", "/config", body=body)
+            run.check_pair_ids(label, gs, gb, rs, rb)
+            gs, gb, _ = run.call_raw(go, "GET", "/config")
+            rs, rb, _ = run.call_raw(rust, "GET", "/config")
+            run.check_pair_ids(f"{label}.get", gs, gb, rs, rb)
+        for label, body in [
+            ("config.search.put", {"search": {"provider": "bing", "timeoutMs": 1234, "maxResults": 2}}),
+            ("config.llm.models.put", {"llm": {"models": [{"model": "x", "context_window": 1000, "available_efforts": ["low"]}]}}),
+            ("config.llm.providers.put", {"llm": {"providers": [{"id": "custom", "name": "Custom", "provider": "openai", "baseUrl": "http://x", "icon": "", "description": "d"}]}}),
+            ("config.runtime.rules.set", {"runtime": {"autoApprove": True, "permissionRules": [{"pattern": "rm *", "action": "deny"}]}}),
+            ("config.runtime.rules.preserve", {"runtime": {"autoApprove": False}}),
+        ]:
+            gs, gb, _ = run.call_raw(go, "PUT", "/config", body=body)
+            rs, rb, _ = run.call_raw(rust, "PUT", "/config", body=body)
+            run.check_pair_ids(label, gs, gb, rs, rb)
+            gs, gb, _ = run.call_raw(go, "GET", "/config")
+            rs, rb, _ = run.call_raw(rust, "GET", "/config")
+            run.check_pair_ids(f"{label}.get", gs, gb, rs, rb)
+
+        gs, gb, g_proj = run.call_raw(go, "POST", "/projects", body={"name": "GitErr", "directory": ""})
+        rs, rb, r_proj = run.call_raw(rust, "POST", "/projects", body={"name": "GitErr", "directory": ""})
+        run.check_pair_ids("git.err.project", gs, gb, rs, rb)
+        g_proj_id = None
+        r_proj_id = None
+        gs_raw, gp_raw, _ = go.request("POST", "/projects", body={"name": "GitErr2", "directory": ""})
+        rs_raw, rp_raw, _ = rust.request("POST", "/projects", body={"name": "GitErr2", "directory": ""})
+        if gs_raw == 201 and rs_raw == 201:
+            g_proj_id = json.loads(gp_raw.decode()).get("id")
+            r_proj_id = json.loads(rp_raw.decode()).get("id")
+        if g_proj_id and r_proj_id:
+            gs, gb, _ = run.call_raw(go, "POST", f"/projects/{g_proj_id}/git-commit", body={"message": "nothing"})
+            rs, rb, _ = run.call_raw(rust, "POST", f"/projects/{r_proj_id}/git-commit", body={"message": "nothing"})
+            run.check_pair_ids("git.err.commit_no_changes", gs, gb, rs, rb)
+            gs, gb, _ = run.call_raw(go, "POST", f"/projects/{g_proj_id}/git-stage", body={"files": ["a.txt"], "staged": None})
+            rs, rb, _ = run.call_raw(rust, "POST", f"/projects/{r_proj_id}/git-stage", body={"files": ["a.txt"], "staged": None})
+            run.check_pair_ids("git.err.stage_null_staged", gs, gb, rs, rb)
+            flow_pair("git.err.cleanup", "DELETE", f"/projects/{g_proj_id}", f"/projects/{r_proj_id}")
+        for label, method, path, body in [
+            ("null.project.name", "POST", "/projects", {"name": None}),
+            ("null.agent.id", "POST", "/agents", {"id": None}),
+            ("null.session.content", "POST", "/sessions", {"content": None}),
+            ("null.session.planMode", "POST", "/sessions", {"content": "hi", "planMode": None}),
+            ("null.pending.enqueue", "POST", "/sessions/missing/pending", {"content": None}),
+            ("null.pending.order", "PUT", "/sessions/missing/pending/order", {"ids": None}),
+            ("null.git.commit_message", "POST", "/projects/missing/git-commit", {"message": None}),
+            ("null.approval.approved", "POST", "/approvals/missing/decide", {"approved": None}),
+            ("null.ask.answer", "POST", "/asks/missing/resolve", {"answer": None}),
+            ("null.table.data", "PUT", "/tables/null_table/rows/null-key?scope=user", {"data": None}),
+            ("null.search.provider", "PUT", "/search/config", {"provider": None}),
+            ("null.mcp.enabled", "POST", "/mcp/servers", {"enabled": None}),
+            ("null.automation.name", "POST", "/automations", {"name": None}),
+            ("null.kb.name", "POST", "/knowledge/bases", {"name": None}),
+            ("null.skill.file_content", "PUT", "/skills/missing/files/a.txt", {"content": None}),
+            ("null.llm.name", "POST", "/llm/configs", {"provider": "openai", "name": None}),
+            ("null.modelconfigs.stop", "PUT", "/model-configs", [{"model": "x", "stop": None}]),
+        ]:
+            gs, gb, _ = run.call_raw(go, method, path, body=body)
+            rs, rb, _ = run.call_raw(rust, method, path, body=body)
+            run.check_pair_ids(label, gs, gb, rs, rb)
+        run.check("null.table.cleanup", "DELETE", "/tables/null_table/rows/null-key?scope=user")
+        for label, method, path, body in [
+            ("weixin.login.start.missing_project", "POST", "/channels/weixin/login/start", {"projectId": "missing"}),
+            ("weixin.logout.unknown_account", "POST", "/channels/weixin/logout", {"accountId": "missing"}),
+            ("weixin.account.put.unknown", "PUT", "/channels/weixin/accounts/missing", {"projectId": ""}),
+            ("weixin.login.wait.missing_session", "POST", "/channels/weixin/login/wait", {"sessionKey": ""}),
+            ("weixin.login.wait.unknown_session", "POST", "/channels/weixin/login/wait", {"sessionKey": "nope", "timeoutMs": 1}),
+        ]:
+            gs, gb, _ = run.call_raw(go, method, path, body=body)
+            rs, rb, _ = run.call_raw(rust, method, path, body=body)
+            run.check_pair_ids(label, gs, gb, rs, rb)
+        gs, gb, _ = run.call_raw(go, "PUT", "/model-configs", body=[])
+        rs, rb, _ = run.call_raw(rust, "PUT", "/model-configs", body=[])
+        run.check_pair_ids("modelconfigs.put.empty_cycle", gs, gb, rs, rb)
+        gs, gb, _ = run.call_raw(go, "GET", "/model-configs")
+        rs, rb, _ = run.call_raw(rust, "GET", "/model-configs")
+        run.check_pair_ids("modelconfigs.get.after_empty_cycle", gs, gb, rs, rb)
+        gs, gb, _ = run.call_raw(go, "GET", "/config")
+        rs, rb, _ = run.call_raw(rust, "GET", "/config")
+        run.check_pair_ids("config.get.after_empty_modelconfigs", gs, gb, rs, rb)
 
         print("\n== SUMMARY ==")
         print(f"passed={run.passed} failed={len(run.failures)}")

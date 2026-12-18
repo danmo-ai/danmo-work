@@ -415,8 +415,8 @@ fn scan_components(plugin: &mut PluginInstalled) {
 
 pub(crate) async fn list_plugins(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-) -> Result<axum::Json<Vec<PluginInstalled>>, crate::ApiError> {
-    Ok(axum::Json(
+) -> Result<crate::json::Json<Vec<PluginInstalled>>, crate::ApiError> {
+    Ok(crate::json::Json(
         state
             .plugin_manager()
             .map(|manager| manager.list_installed())

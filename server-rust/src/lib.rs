@@ -2,6 +2,7 @@ pub mod agents;
 pub mod ai_review;
 pub mod approvals;
 pub mod asks;
+pub mod attachments;
 pub mod automations;
 pub mod browser;
 pub mod builtin_resources;
@@ -9,6 +10,7 @@ pub mod channels;
 pub mod channels_runtime;
 pub mod composition;
 pub mod computer;
+pub mod config_schema;
 pub mod container;
 pub mod delegation;
 pub mod env_tar;
@@ -33,6 +35,7 @@ pub mod project;
 pub mod proxy;
 pub mod recall;
 pub mod remote;
+pub mod route_patterns;
 pub mod runtime_config;
 pub mod sandbox;
 pub mod secrets;
@@ -48,18 +51,20 @@ pub mod web_tools;
 
 use std::{convert::Infallible, sync::Arc};
 
-use agent_core::SubmitRun;
+use agent_core::{SubmitRun, TimelineQuery};
 use agent_proto::{
     catalog_service_client::CatalogServiceClient, llm_service_client::LlmServiceClient,
     model_settings_service_client::ModelSettingsServiceClient, CancelCallRequest, ChatRequest,
     ConfigureProviderRequest, ConnectionPatch, DisableModelRequest, EnableModelRequest,
     ModelSettingsRequest, ModelSettingsResponse, ResolveModelRequest,
 };
+pub mod json;
+use crate::json::{GoQuery, Json};
 use axum::{
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     response::{sse::Event, IntoResponse, Sse},
-    Json, Router,
+    Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -529,6 +534,10 @@ impl AppState {
                 axum::routing::post(automations::automation_webhook),
             )
             .route(
+                "/api/v1/hooks/",
+                axum::routing::post(automations::automation_webhook_empty),
+            )
+            .route(
                 "/api/v1/skills",
                 axum::routing::get(skill_library::list_skills).post(skill_library::create_skill),
             )
@@ -561,6 +570,12 @@ impl AppState {
                     .delete(skill_library::delete_skill_file),
             )
             .route(
+                "/api/v1/skills/{id}/files/",
+                axum::routing::get(skill_library::get_skill_file_empty)
+                    .put(skill_library::upsert_skill_file_empty)
+                    .delete(skill_library::delete_skill_file_empty),
+            )
+            .route(
                 "/api/v1/knowledge/bases",
                 axum::routing::get(knowledge::list_bases).post(knowledge::create_base),
             )
@@ -584,6 +599,7 @@ impl AppState {
                 "/api/v1/proxy/{*target}",
                 axum::routing::get(proxy::proxy_dev_server),
             )
+            .route("/api/v1/proxy/", axum::routing::get(proxy_empty_target))
             .route(
                 "/api/v1/sessions/{session_id}/browser/live",
                 axum::routing::get(browser::session_browser_live),
@@ -665,6 +681,10 @@ impl AppState {
                 axum::routing::get(serve_project_file),
             )
             .route(
+                "/api/v1/projects/{project_id}/raw/",
+                axum::routing::get(serve_empty_project_file),
+            )
+            .route(
                 "/api/v1/git-credentials",
                 axum::routing::get(git::get_credentials).delete(git::delete_credentials),
             )
@@ -717,12 +737,12 @@ impl AppState {
                 axum::routing::post(send_product_message).get(list_product_turns),
             )
             .route(
-                "/api/v1/sessions/{session_id}/events",
-                axum::routing::get(stream_product_events),
+                "/api/v2/sessions/{session_id}/timeline",
+                axum::routing::get(get_session_timeline),
             )
             .route(
-                "/api/v1/sessions/{session_id}/events/poll",
-                axum::routing::get(poll_product_events),
+                "/api/v2/sessions/{session_id}/timeline/stream",
+                axum::routing::get(stream_session_timeline),
             )
             .route(
                 "/api/v1/sessions/{session_id}/pending",
@@ -787,14 +807,6 @@ impl AppState {
                 axum::routing::get(wait_run_result),
             )
             .route(
-                "/api/v1/agent/runs/{run_id}/events",
-                axum::routing::get(subscribe_run),
-            )
-            .route(
-                "/api/v1/agent/runs/{run_id}/events/{event_seq}/ack",
-                axum::routing::post(acknowledge_run_event),
-            )
-            .route(
                 "/api/v1/agent/runs/{run_id}/checkpoint",
                 axum::routing::get(get_run_checkpoint).put(put_run_checkpoint),
             )
@@ -819,8 +831,123 @@ impl AppState {
                 "/api/v1/agent/settings/providers/{provider}/models/{model}/disable",
                 axum::routing::post(disable_model),
             )
+            .fallback(go_not_found)
+            .method_not_allowed_fallback(go_not_found)
+            .layer(axum::middleware::from_fn(go_cors_middleware))
             .with_state(self)
     }
+}
+
+async fn go_cors_middleware(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let origin = request
+        .headers()
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    if request.method() == axum::http::Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_go_cors_headers(response.headers_mut(), origin.as_deref());
+        return response;
+    }
+    if request.method() == axum::http::Method::HEAD {
+        let mut response = go_not_found_response();
+        apply_go_cors_headers(response.headers_mut(), origin.as_deref());
+        return response;
+    }
+    let mut response = next.run(request).await;
+    apply_go_cors_headers(response.headers_mut(), origin.as_deref());
+    response
+}
+
+fn apply_go_cors_headers(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
+    let Some(origin) = origin else {
+        return;
+    };
+    let Ok(origin) = axum::http::HeaderValue::from_str(origin) else {
+        return;
+    };
+    headers.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+        axum::http::HeaderValue::from_static("true"),
+    );
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+        axum::http::HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
+        axum::http::HeaderValue::from_static("Content-Type, Authorization"),
+    );
+}
+
+async fn go_not_found(
+    method: axum::http::Method,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> axum::response::Response {
+    let path = uri.path();
+    if path.len() > 1 {
+        let candidate = if let Some(stripped) = path.strip_suffix('/') {
+            stripped.to_string()
+        } else {
+            format!("{path}/")
+        };
+        if !candidate.is_empty() && route_patterns::matches(method.as_str(), &candidate) {
+            return trailing_slash_redirect(&method, &candidate, uri.query());
+        }
+    }
+    go_not_found_response()
+}
+
+fn go_not_found_response() -> axum::response::Response {
+    axum::response::Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(axum::http::header::CONTENT_TYPE, "text/plain")
+        .body(axum::body::Body::from("404 page not found"))
+        .expect("static 404 response")
+}
+
+fn trailing_slash_redirect(
+    method: &axum::http::Method,
+    candidate: &str,
+    query: Option<&str>,
+) -> axum::response::Response {
+    let mut location = candidate.to_string();
+    if let Some(query) = query.filter(|query| !query.is_empty()) {
+        location.push('?');
+        location.push_str(query);
+    }
+    if method == axum::http::Method::GET {
+        let escaped = location
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&#34;")
+            .replace('\'', "&#39;");
+        let body = format!("<a href=\"{escaped}\">Moved Permanently</a>.\n\n");
+        axum::response::Response::builder()
+            .status(StatusCode::MOVED_PERMANENTLY)
+            .header(axum::http::header::LOCATION, location)
+            .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(axum::body::Body::from(body))
+            .expect("redirect response")
+    } else {
+        axum::response::Response::builder()
+            .status(StatusCode::TEMPORARY_REDIRECT)
+            .header(axum::http::header::LOCATION, location)
+            .body(axum::body::Body::empty())
+            .expect("redirect response")
+    }
+}
+
+async fn proxy_empty_target() -> Result<axum::response::Response, ApiError> {
+    Err(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "target is required".into(),
+    ))
 }
 
 fn remote_llm(
@@ -904,12 +1031,17 @@ async fn list_catalog_providers(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct FetchModelsHttpRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     provider: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     protocol: String,
     #[serde(alias = "base_url")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     base_url: String,
     #[serde(alias = "api_key")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     api_key: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     name: String,
 }
 
@@ -955,7 +1087,7 @@ struct FetchModelsQuery {
 async fn fetch_provider_models_saved(
     State(state): State<AppState>,
     axum::extract::Path(provider): axum::extract::Path<String>,
-    Query(query): Query<FetchModelsQuery>,
+    GoQuery(query): GoQuery<FetchModelsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(catalog) = state.local_catalog.clone() else {
         return Err(ApiError::new(
@@ -988,12 +1120,19 @@ async fn fetch_provider_models_saved(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ResolveHttpRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     provider_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     base_url: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     protocol: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     dialect: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     upstream_model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     auth_style: String,
 }
 async fn resolve_model(
@@ -1063,16 +1202,27 @@ fn resolved_http_json(resolved: &llm_client::ResolvedModel) -> Result<Json<Value
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ChatHttpRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     call_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     provider_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     request_json: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     credential: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     base_url: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     protocol: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     dialect: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     upstream_model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     auth_style: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     timeout_ms: u64,
 }
 impl From<ChatHttpRequest> for ChatRequest {
@@ -1149,45 +1299,6 @@ async fn wait_run_result(
 ) -> Result<Json<agent_core::RunResult>, ApiError> {
     Ok(Json(embedded_agent(&state)?.wait_result(&run_id).await?))
 }
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct RunEventsQuery {
-    after: u64,
-}
-async fn subscribe_run(
-    State(state): State<AppState>,
-    axum::extract::Path(run_id): axum::extract::Path<String>,
-    Query(query): Query<RunEventsQuery>,
-) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    use futures_util::StreamExt;
-
-    let agent = embedded_agent(&state)?;
-    let events = agent.subscribe(&run_id, query.after)?;
-    let output = async_stream::stream! {
-        tokio::pin!(events);
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(event) => {
-                    let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
-                    yield Ok(Event::default().event("agent").id(event.seq.to_string()).data(data));
-                }
-                Err(error) => {
-                    yield Ok(Event::default().event("error").data(json!({"error":error.to_string()}).to_string()));
-                    break;
-                }
-            }
-        }
-    };
-    Ok(Sse::new(output))
-}
-async fn acknowledge_run_event(
-    State(state): State<AppState>,
-    axum::extract::Path((run_id, event_seq)): axum::extract::Path<(String, u64)>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        json!({"acknowledged":embedded_agent(&state)?.acknowledge_event(&run_id, event_seq)?}),
-    ))
-}
 async fn get_run_checkpoint(
     State(state): State<AppState>,
     axum::extract::Path(run_id): axum::extract::Path<String>,
@@ -1224,10 +1335,25 @@ fn embedded_agent(state: &AppState) -> Result<danmo_agent::EmbeddedAgent, ApiErr
         )
     })
 }
+fn validate_session_model(state: &AppState, model_id: &str) -> Result<(), ApiError> {
+    let Some(manager) = state.llm_configs.as_ref() else {
+        return Ok(());
+    };
+    let configs = manager.get_all().unwrap_or_default();
+    if configs.is_empty() {
+        return Ok(());
+    }
+    manager
+        .resolve_provider_model(model_id)
+        .map(|_| ())
+        .map_err(|message| ApiError::new(StatusCode::BAD_REQUEST, message))
+}
+
 async fn create_product_session(
     State(state): State<AppState>,
     Json(request): Json<product::CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<product::ProductSession>), ApiError> {
+    validate_session_model(&state, &request.model_id)?;
     let session = product_manager(&state)?.create_session(request).await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -1242,6 +1368,20 @@ fn record_not_found_on_missing(error: product::ProductError) -> ApiError {
             ApiError::new(StatusCode::NOT_FOUND, "record not found".into())
         }
         other => other.into(),
+    }
+}
+fn git_internal_api_error(error: product::ProductError) -> ApiError {
+    match error {
+        product::ProductError::NotFound(_) => ApiError::internal("record not found".into()),
+        other => ApiError::internal(other.to_string()),
+    }
+}
+fn git_api_error(error: product::ProductError) -> ApiError {
+    match error {
+        product::ProductError::NotFound(_) => {
+            ApiError::new(StatusCode::BAD_REQUEST, "record not found".into())
+        }
+        other => ApiError::new(StatusCode::BAD_REQUEST, other.to_string()),
     }
 }
 fn project_file_api_error(error: product::ProductError) -> ApiError {
@@ -1276,15 +1416,24 @@ async fn update_product_session(
     axum::extract::Path(session_id): axum::extract::Path<String>,
     Json(request): Json<product::UpdateSessionRequest>,
 ) -> Result<Json<product::ProductSession>, ApiError> {
-    Ok(Json(
-        product_manager(&state)?.update_session(&session_id, request)?,
-    ))
+    product_manager(&state)?
+        .update_session(&session_id, request)
+        .map(Json)
+        .map_err(|error| match error {
+            product::ProductError::NotFound(_) => {
+                ApiError::new(StatusCode::NOT_FOUND, "session not found".into())
+            }
+            other => other.into(),
+        })
 }
 async fn delete_product_session(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    product_manager(&state)?.delete_session(&session_id)?;
+    match product_manager(&state)?.delete_session(&session_id) {
+        Ok(()) | Err(product::ProductError::NotFound(_)) => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(Json(json!({"status":"ok"})))
 }
 async fn list_agents(
@@ -1302,7 +1451,7 @@ async fn create_agent(
     State(state): State<AppState>,
     Json(mut agent): Json<agents::ProductAgent>,
 ) -> Result<(StatusCode, Json<agents::ProductAgent>), ApiError> {
-    if agent.id.trim().is_empty() {
+    if agent.id.is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "agent id required".into(),
@@ -1362,10 +1511,10 @@ async fn create_project(
     State(state): State<AppState>,
     Json(request): Json<project::CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<project::ProductProject>), ApiError> {
-    Ok((
-        StatusCode::CREATED,
-        Json(project_manager(&state)?.create(request)?),
-    ))
+    let project = project_manager(&state)?
+        .create(request)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok((StatusCode::CREATED, Json(project)))
 }
 async fn list_projects(
     State(state): State<AppState>,
@@ -1386,7 +1535,13 @@ async fn update_project(
     axum::extract::Path(project_id): axum::extract::Path<String>,
     Json(request): Json<project::UpdateProjectRequest>,
 ) -> Result<Json<project::ProductProject>, ApiError> {
-    Ok(Json(project_manager(&state)?.update(&project_id, request)?))
+    project_manager(&state)?
+        .update(&project_id, request)
+        .map(Json)
+        .map_err(|error| match error {
+            product::ProductError::NotFound(_) => ApiError::internal("record not found".into()),
+            other => ApiError::internal(other.to_string()),
+        })
 }
 async fn delete_project(
     State(state): State<AppState>,
@@ -1417,7 +1572,7 @@ struct ProjectFileQuery {
 async fn list_project_files(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    Query(query): Query<ProjectFileQuery>,
+    GoQuery(query): GoQuery<ProjectFileQuery>,
 ) -> Result<Json<Vec<files::FileNode>>, ApiError> {
     project_manager(&state)?
         .list_files(&project_id, &query.path)
@@ -1427,7 +1582,7 @@ async fn list_project_files(
 async fn read_project_file(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    Query(query): Query<ProjectFileQuery>,
+    GoQuery(query): GoQuery<ProjectFileQuery>,
 ) -> Result<axum::http::Response<axum::body::Body>, ApiError> {
     if query.path.is_empty() {
         return Err(ApiError::new(
@@ -1448,7 +1603,7 @@ async fn read_project_file(
     }
     let manager = project_manager(&state)?;
     let target = manager
-        .resolve_file_path(&project_id, &query.path, false)
+        .resolve_rest_file_path(&project_id, &query.path, false)
         .map_err(project_file_api_error)?;
     manager
         .read_file_content(&project_id, &query.path)
@@ -1457,35 +1612,51 @@ async fn read_project_file(
         .map_err(|error| project_file_read_error(error, &target))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct WriteProjectFileRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     path: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     content: String,
     #[serde(default)]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     binary: bool,
 }
 async fn write_project_file(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    Json(request): Json<WriteProjectFileRequest>,
+    body: Result<Json<WriteProjectFileRequest>, ApiError>,
 ) -> Result<Json<Value>, ApiError> {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid body".into(),
+            ))
+        }
+    };
     if request.path.trim().is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "path is required".into(),
         ));
     }
-    if request.binary {
-        project_manager(&state)?.write_file_data_url(
-            &project_id,
-            &request.path,
-            &request.content,
-        )?;
+    let write_result = if request.binary {
+        project_manager(&state)?.write_file_data_url(&project_id, &request.path, &request.content)
     } else {
-        project_manager(&state)?.write_file_content(
-            &project_id,
-            &request.path,
-            &request.content,
-        )?;
+        project_manager(&state)?.write_file_content(&project_id, &request.path, &request.content)
+    };
+    if let Err(error) = write_result {
+        if matches!(&error, product::ProductError::Invalid(message) if message == "invalid base64 content")
+        {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid base64 content".into(),
+            ));
+        }
+        return Err(ApiError::internal(error.to_string()));
     }
     Ok(Json(json!({"ok":true,"path":request.path})))
 }
@@ -1504,13 +1675,19 @@ async fn upload_project_file(
         if field.name() != Some("file") {
             continue;
         }
-        let filename = field.file_name().unwrap_or("file").to_owned();
+        let filename = field
+            .file_name()
+            .map(str::to_owned)
+            .filter(|name| !name.is_empty());
         let data = field.bytes().await.map_err(|error| {
             ApiError::new(
                 StatusCode::BAD_REQUEST,
                 format!("cannot read upload: {error}"),
             )
         })?;
+        let Some(filename) = filename else {
+            continue;
+        };
         if data.len() > files::MAX_UPLOAD_BYTES {
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -1523,6 +1700,15 @@ async fn upload_project_file(
     Err(ApiError::new(
         StatusCode::BAD_REQUEST,
         "file is required".into(),
+    ))
+}
+async fn serve_empty_project_file(
+    State(_state): State<AppState>,
+    axum::extract::Path(_project_id): axum::extract::Path<String>,
+) -> Result<axum::http::Response<axum::body::Body>, ApiError> {
+    Err(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid file path".into(),
     ))
 }
 async fn serve_project_file(
@@ -1563,6 +1749,7 @@ async fn get_session_usage(
 ) -> Result<Json<usage::UsageBreakdown>, ApiError> {
     Ok(Json(usage::session_usage(
         product_manager(&state)?.store(),
+        &embedded_agent(&state)?,
         &session_id,
     )?))
 }
@@ -1570,12 +1757,13 @@ async fn get_session_usage(
 #[serde(default, rename_all = "camelCase")]
 struct FileChangesQuery {
     turn_id: String,
+    #[serde(deserialize_with = "lenient_i64")]
     after_seq: i64,
 }
 async fn list_session_file_changes(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
-    Query(query): Query<FileChangesQuery>,
+    GoQuery(query): GoQuery<FileChangesQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let changes = product_manager(&state)?.store().file_changes(
         &session_id,
@@ -1595,6 +1783,7 @@ async fn get_project_usage(
 ) -> Result<Json<usage::UsageBreakdown>, ApiError> {
     Ok(Json(usage::project_usage(
         product_manager(&state)?.store(),
+        &embedded_agent(&state)?,
         &project_id,
     )?))
 }
@@ -1606,10 +1795,11 @@ struct UsageScopeQuery {
 }
 async fn get_usage_summary(
     State(state): State<AppState>,
-    Query(query): Query<UsageScopeQuery>,
+    GoQuery(query): GoQuery<UsageScopeQuery>,
 ) -> Result<Json<usage::UsageSummary>, ApiError> {
     Ok(Json(usage::summarize_scope(
         product_manager(&state)?.store(),
+        &embedded_agent(&state)?,
         &query.project_id,
         &query.model,
     )?))
@@ -1627,10 +1817,11 @@ struct UsageSeriesQuery {
 }
 async fn get_usage_series(
     State(state): State<AppState>,
-    Query(query): Query<UsageSeriesQuery>,
+    GoQuery(query): GoQuery<UsageSeriesQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({"points":usage::usage_series(
         product_manager(&state)?.store(),
+        &embedded_agent(&state)?,
         &usage::UsageSeriesFilter {
             period: query.period,
             project_id: query.project_id,
@@ -1649,25 +1840,29 @@ struct UsageProjectQuery {
 }
 async fn list_usage_models(
     State(state): State<AppState>,
-    Query(query): Query<UsageProjectQuery>,
+    GoQuery(query): GoQuery<UsageProjectQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(
-        json!({"models":usage::usage_models(product_manager(&state)?.store(), &query.project_id)?}),
+        json!({"models":usage::usage_models(product_manager(&state)?.store(), &embedded_agent(&state)?, &query.project_id)?}),
     ))
 }
 async fn list_usage_agents(
     State(state): State<AppState>,
-    Query(query): Query<UsageProjectQuery>,
+    GoQuery(query): GoQuery<UsageProjectQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(
-        json!({"agents":usage::usage_agents(product_manager(&state)?.store(), &query.project_id)?}),
+        json!({"agents":usage::usage_agents(product_manager(&state)?.store(), &embedded_agent(&state)?, &query.project_id)?}),
     ))
 }
 async fn get_project_git_changes(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
 ) -> Result<Json<git::GitChanges>, ApiError> {
-    Ok(Json(project_manager(&state)?.git_changes(&project_id)?))
+    Ok(Json(
+        project_manager(&state)?
+            .git_changes(&project_id)
+            .map_err(git_internal_api_error)?,
+    ))
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1678,7 +1873,7 @@ struct GitDiffQuery {
 async fn get_project_git_diff(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    Query(query): Query<GitDiffQuery>,
+    GoQuery(query): GoQuery<GitDiffQuery>,
 ) -> Result<Json<git::GitDiff>, ApiError> {
     if query.path.trim().is_empty() {
         return Err(ApiError::new(
@@ -1687,20 +1882,27 @@ async fn get_project_git_diff(
         ));
     }
     let staged = query.staged == "1" || query.staged.eq_ignore_ascii_case("true");
-    Ok(Json(project_manager(&state)?.git_diff(
-        &project_id,
-        &query.path,
-        staged,
-    )?))
+    Ok(Json(
+        project_manager(&state)?
+            .git_diff(&project_id, &query.path, staged)
+            .map_err(git_api_error)?,
+    ))
 }
 async fn get_project_git_branches(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
 ) -> Result<Json<git::GitBranches>, ApiError> {
-    Ok(Json(project_manager(&state)?.git_branches(&project_id)?))
+    Ok(Json(
+        project_manager(&state)?
+            .git_branches(&project_id)
+            .map_err(git_internal_api_error)?,
+    ))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct GitCheckoutRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     branch: String,
 }
 async fn checkout_project_git_branch(
@@ -1709,18 +1911,28 @@ async fn checkout_project_git_branch(
     Json(request): Json<GitCheckoutRequest>,
 ) -> Result<Json<git::GitBranches>, ApiError> {
     Ok(Json(
-        project_manager(&state)?.git_checkout(&project_id, &request.branch)?,
+        project_manager(&state)?
+            .git_checkout(&project_id, &request.branch)
+            .map_err(git_api_error)?,
     ))
 }
 async fn get_project_git_remotes(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
 ) -> Result<Json<git::GitRemotes>, ApiError> {
-    Ok(Json(project_manager(&state)?.git_remotes(&project_id)?))
+    Ok(Json(
+        project_manager(&state)?
+            .git_remotes(&project_id)
+            .map_err(git_internal_api_error)?,
+    ))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct GitRemoteRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     url: String,
 }
 async fn add_project_git_remote(
@@ -1728,15 +1940,19 @@ async fn add_project_git_remote(
     axum::extract::Path(project_id): axum::extract::Path<String>,
     Json(request): Json<GitRemoteRequest>,
 ) -> Result<Json<git::GitRemotes>, ApiError> {
-    Ok(Json(project_manager(&state)?.git_add_remote(
-        &project_id,
-        &request.name,
-        &request.url,
-    )?))
+    Ok(Json(
+        project_manager(&state)?
+            .git_add_remote(&project_id, &request.name, &request.url)
+            .map_err(git_api_error)?,
+    ))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct GitStageRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     files: Vec<String>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     staged: bool,
 }
 async fn stage_project_files(
@@ -1744,14 +1960,17 @@ async fn stage_project_files(
     axum::extract::Path(project_id): axum::extract::Path<String>,
     Json(request): Json<GitStageRequest>,
 ) -> Result<Json<git::GitChanges>, ApiError> {
-    Ok(Json(project_manager(&state)?.git_stage(
-        &project_id,
-        &request.files,
-        request.staged,
-    )?))
+    Ok(Json(
+        project_manager(&state)?
+            .git_stage(&project_id, &request.files, request.staged)
+            .map_err(git_api_error)?,
+    ))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct GitCommitRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     message: String,
 }
 async fn commit_project_git(
@@ -1760,31 +1979,87 @@ async fn commit_project_git(
     Json(request): Json<GitCommitRequest>,
 ) -> Result<Json<git::GitLog>, ApiError> {
     Ok(Json(
-        project_manager(&state)?.git_commit(&project_id, &request.message)?,
+        project_manager(&state)?
+            .git_commit(&project_id, &request.message)
+            .map_err(git_api_error)?,
     ))
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct GitLogQuery {
-    limit: Option<usize>,
+    limit: Option<String>,
 }
 async fn get_project_git_log(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    Query(query): Query<GitLogQuery>,
+    GoQuery(query): GoQuery<GitLogQuery>,
 ) -> Result<Json<git::GitLog>, ApiError> {
-    Ok(Json(
-        project_manager(&state)?.git_log(&project_id, query.limit.unwrap_or(20))?,
-    ))
+    let limit = match query
+        .limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None => 20,
+        Some(raw) => match parse_go_sscanf_i64(raw) {
+            Some(value) if value <= 0 || value > 100 => 20,
+            Some(value) => value as usize,
+            None => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid limit".into(),
+                ))
+            }
+        },
+    };
+    let log = project_manager(&state)?
+        .git_log(&project_id, limit)
+        .map_err(git_internal_api_error)?;
+    Ok(Json(log))
+}
+fn parse_go_sscanf_i64(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim_start();
+    let mut chars = trimmed.chars().peekable();
+    let mut sign = 1i64;
+    if let Some(first) = chars.peek().copied() {
+        if first == '+' || first == '-' {
+            if first == '-' {
+                sign = -1;
+            }
+            chars.next();
+        }
+    }
+    let mut digits = String::new();
+    while let Some(ch) = chars.peek().copied() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<i64>().ok().map(|value| sign * value)
 }
 async fn send_product_message(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
     Json(request): Json<product::SendMessageRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let turn_id = product_manager(&state)?
-        .send_message(&session_id, request)
-        .await?;
+    let manager = product_manager(&state)?;
+    let model_id = if request.model_id.is_empty() {
+        manager
+            .store()
+            .session(&session_id)
+            .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "record not found".into()))?
+            .model_id
+    } else {
+        request.model_id.clone()
+    };
+    validate_session_model(&state, &model_id)?;
+    let turn_id = manager.send_message(&session_id, request).await?;
     Ok(Json(json!({"turnId":turn_id})))
 }
 async fn list_product_turns(
@@ -1799,8 +2074,8 @@ async fn cancel_product_turn(
     State(state): State<AppState>,
     axum::extract::Path((session_id, turn_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    product_manager(&state)?.cancel_turn(&session_id, &turn_id)?;
-    Ok(Json(json!({"status":"ok"})))
+    let _ = product_manager(&state)?.cancel_turn(&session_id, &turn_id);
+    Ok(Json(json!({"status":"cancelled"})))
 }
 async fn resume_product_turn(
     State(state): State<AppState>,
@@ -1808,61 +2083,122 @@ async fn resume_product_turn(
 ) -> Result<Json<Value>, ApiError> {
     product_manager(&state)?
         .resume_turn(&session_id, &turn_id)
-        .await?;
+        .await
+        .map_err(|error| match error {
+            product::ProductError::NotFound(_) => {
+                ApiError::internal(format!("load turn {turn_id}: record not found"))
+            }
+            other => other.into(),
+        })?;
     Ok(Json(json!({"status":"ok"})))
 }
+fn lenient_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(value.trim().parse::<i64>().unwrap_or(0))
+}
+fn lenient_usize<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(value
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|parsed| *parsed >= 0)
+        .map(|parsed| parsed as usize)
+        .unwrap_or(0))
+}
+
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ProductEventsQuery {
-    #[serde(alias = "since_seq")]
-    since: u64,
+#[serde(default, rename_all = "camelCase")]
+struct TimelineHttpQuery {
+    after: Option<String>,
+    before: Option<String>,
+    limit: Option<usize>,
+    run_id: Option<String>,
 }
-async fn poll_product_events(
+fn timeline_cursor(value: Option<&String>) -> Result<Option<u64>, ApiError> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value.trim().parse::<u64>().map_err(|_| {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid timeline cursor".into())
+            })
+        })
+        .transpose()
+}
+fn timeline_query(session_id: &str, query: &TimelineHttpQuery) -> Result<TimelineQuery, ApiError> {
+    let after = timeline_cursor(query.after.as_ref())?;
+    let before = timeline_cursor(query.before.as_ref())?;
+    if after.is_some() && before.is_some() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "after and before are mutually exclusive".into(),
+        ));
+    }
+    Ok(TimelineQuery {
+        session_id: session_id.into(),
+        after,
+        before,
+        limit: query.limit.unwrap_or(100),
+        run_id: query.run_id.clone().filter(|value| !value.is_empty()),
+    })
+}
+async fn get_session_timeline(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
-    Query(query): Query<ProductEventsQuery>,
-) -> Result<Json<Vec<product::ProductStreamEvent>>, ApiError> {
-    Ok(Json(
-        product_manager(&state)?
-            .store()
-            .events(&session_id, query.since)?,
-    ))
+    GoQuery(query): GoQuery<TimelineHttpQuery>,
+) -> Result<Json<agent_core::TimelinePage>, ApiError> {
+    product_manager(&state)?.get_session(&session_id)?;
+    let query = timeline_query(&session_id, &query)?;
+    Ok(Json(embedded_agent(&state)?.timeline(query)?))
 }
-async fn stream_product_events(
+async fn stream_session_timeline(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
-    Query(query): Query<ProductEventsQuery>,
+    headers: axum::http::HeaderMap,
+    GoQuery(mut query): GoQuery<TimelineHttpQuery>,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let manager = product_manager(&state)?;
-    manager.get_session(&session_id)?;
-    let store = manager.store().clone();
-    let notifications = store.event_notifications();
+    use futures_util::StreamExt;
+
+    product_manager(&state)?.get_session(&session_id)?;
+    if query.after.is_none() {
+        query.after = headers
+            .get("Last-Event-ID")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+    }
+    let query = timeline_query(&session_id, &query)?;
+    if query.before.is_some() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "timeline stream only supports after".into(),
+        ));
+    }
+    let after = query.after.unwrap_or(0);
+    let items = embedded_agent(&state)?.subscribe_timeline(&session_id, after, query.run_id)?;
     let output = async_stream::stream! {
-        let mut cursor = query.since;
-        let mut notifications = notifications.subscribe();
-        loop {
-            match store.events(&session_id, cursor) {
-                Ok(events) => {
-                    for event in events {
-                        if event.seq <= cursor {
-                            continue;
-                        }
-                        cursor = event.seq;
-                        match serde_json::to_string(&event) {
-                            Ok(data) => yield Ok(Event::default().event("message").data(data)),
-                            Err(error) => {
-                                tracing::warn!(%error, %session_id, "product SSE serialization failed");
-                            }
+        tokio::pin!(items);
+        while let Some(item) = items.next().await {
+            match item {
+                Ok(item) => {
+                    let id = item.cursor.clone();
+                    match serde_json::to_string(&item) {
+                        Ok(data) => yield Ok(Event::default().event("timeline").id(id).data(data)),
+                        Err(error) => {
+                            yield Ok(Event::default().event("resync").data(json!({"error":error.to_string()}).to_string()));
+                            break;
                         }
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, %session_id, "product SSE backfill failed");
+                    yield Ok(Event::default().event("resync").data(json!({"error":error.to_string()}).to_string()));
                     break;
                 }
-            }
-            if notifications.changed().await.is_err() {
-                break;
             }
         }
     };
@@ -2053,7 +2389,7 @@ struct MemoriesQuery {
 }
 async fn list_memories(
     State(state): State<AppState>,
-    Query(query): Query<MemoriesQuery>,
+    GoQuery(query): GoQuery<MemoriesQuery>,
 ) -> Result<Json<Vec<memory::ProductMemory>>, ApiError> {
     let all_agents = matches!(query.all_agents.as_str(), "1" | "true" | "TRUE" | "True");
     let mut scopes = vec![("user".into(), "default".into())];
@@ -2078,7 +2414,7 @@ struct DeleteMemoryQuery {
 }
 async fn delete_memory(
     State(state): State<AppState>,
-    Query(query): Query<DeleteMemoryQuery>,
+    GoQuery(query): GoQuery<DeleteMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if query.scope.is_empty() || query.key.is_empty() {
         return Err(ApiError::new(
@@ -2114,7 +2450,10 @@ async fn delete_memory(
     Ok(Json(json!({"status":"ok"})))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct ResolveAskRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     answer: String,
 }
 async fn resolve_product_ask(
@@ -2132,7 +2471,10 @@ async fn resolve_product_ask(
     Ok(Json(json!({"status":"ok"})))
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct DecideApprovalRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     approved: bool,
     scope: Option<String>,
 }
@@ -2162,7 +2504,9 @@ struct TableScopeQuery {
     scope_id: String,
     project_id: String,
     agent_id: String,
+    #[serde(deserialize_with = "lenient_usize")]
     limit: usize,
+    #[serde(deserialize_with = "lenient_usize")]
     offset: usize,
     order: String,
 }
@@ -2184,7 +2528,7 @@ fn table_scope(query: &TableScopeQuery) -> Result<(String, String), ApiError> {
 }
 async fn list_tables(
     State(state): State<AppState>,
-    Query(query): Query<TableScopeQuery>,
+    GoQuery(query): GoQuery<TableScopeQuery>,
 ) -> Result<Json<Vec<table_store::TableInfo>>, ApiError> {
     let refs = if query.scope.is_empty() {
         let mut refs = vec![("user".into(), "default".into())];
@@ -2203,14 +2547,14 @@ async fn list_tables(
 async fn list_table_rows(
     State(state): State<AppState>,
     axum::extract::Path(table): axum::extract::Path<String>,
-    Query(query): Query<TableScopeQuery>,
+    GoQuery(query): GoQuery<TableScopeQuery>,
 ) -> Result<Json<Vec<table_store::TableRow>>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
     Ok(Json(table_store(&state)?.query(
         &table_store::TableQuery {
             scope,
             scope_id,
-            table,
+            table: table.trim().to_string(),
             order: query.order,
             limit: if query.limit == 0 { 50 } else { query.limit },
             offset: query.offset,
@@ -2221,30 +2565,33 @@ async fn list_table_rows(
 async fn get_table_row(
     State(state): State<AppState>,
     axum::extract::Path((table, key)): axum::extract::Path<(String, String)>,
-    Query(query): Query<TableScopeQuery>,
+    GoQuery(query): GoQuery<TableScopeQuery>,
 ) -> Result<Json<table_store::TableRow>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
-    Ok(Json(
-        table_store(&state)?.get(&scope, &scope_id, &table, &key)?,
-    ))
+    table_store(&state)?
+        .get(&scope, &scope_id, &table, &key)
+        .map(Json)
+        .map_err(|error| ApiError::new(StatusCode::NOT_FOUND, error.to_string()))
 }
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct UpsertTableRowRequest {
     #[serde(default)]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     data: serde_json::Map<String, Value>,
 }
 async fn upsert_table_row(
     State(state): State<AppState>,
     axum::extract::Path((table, key)): axum::extract::Path<(String, String)>,
-    Query(query): Query<TableScopeQuery>,
+    GoQuery(query): GoQuery<TableScopeQuery>,
     Json(request): Json<UpsertTableRowRequest>,
 ) -> Result<Json<table_store::TableRow>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
     Ok(Json(table_store(&state)?.upsert(
         &scope,
         &scope_id,
-        &table,
-        &key,
+        table.trim(),
+        key.trim(),
         request.data,
         false,
     )?))
@@ -2252,10 +2599,12 @@ async fn upsert_table_row(
 async fn delete_table_row(
     State(state): State<AppState>,
     axum::extract::Path((table, key)): axum::extract::Path<(String, String)>,
-    Query(query): Query<TableScopeQuery>,
+    GoQuery(query): GoQuery<TableScopeQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
-    table_store(&state)?.delete(&scope, &scope_id, &table, &key)?;
+    table_store(&state)?
+        .delete(&scope, &scope_id, &table, &key)
+        .map_err(|error| ApiError::new(StatusCode::NOT_FOUND, error.to_string()))?;
     Ok(Json(json!({"status":"ok"})))
 }
 fn table_store(state: &AppState) -> Result<Arc<table_store::TableStore>, ApiError> {
@@ -2267,7 +2616,10 @@ fn table_store(state: &AppState) -> Result<Arc<table_store::TableStore>, ApiErro
     })
 }
 #[derive(Debug, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 struct CancelHttpRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     call_id: String,
 }
 async fn cancel_call(
@@ -2385,6 +2737,7 @@ impl From<ConnectionPatchHttp> for ConnectionPatch {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ProviderSettingsHttpRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     scope: String,
     patch: Option<ConnectionPatchHttp>,
 }
@@ -2399,7 +2752,7 @@ impl ProviderSettingsHttpRequest {
 
 async fn get_settings(
     State(state): State<AppState>,
-    Query(query): Query<ScopeQuery>,
+    GoQuery(query): GoQuery<ScopeQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if let Some(settings) = &state.local_settings {
         return local_settings_http(settings.get(&query.scope()).await?, None);
@@ -2466,7 +2819,7 @@ async fn enable_model(
 async fn disable_model(
     State(state): State<AppState>,
     axum::extract::Path((provider, model)): axum::extract::Path<(String, String)>,
-    Query(query): Query<ScopeQuery>,
+    GoQuery(query): GoQuery<ScopeQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if let Some(settings) = &state.local_settings {
         let updated = settings
@@ -2530,12 +2883,12 @@ fn parse_json_or_string(value: &str) -> Value {
     }
 }
 
-struct ApiError {
+pub struct ApiError {
     status: StatusCode,
     message: String,
 }
 impl ApiError {
-    fn new(status: StatusCode, message: String) -> Self {
+    pub(crate) fn new(status: StatusCode, message: String) -> Self {
         Self { status, message }
     }
     fn internal(message: String) -> Self {
@@ -2933,18 +3286,6 @@ mod tests {
             .unwrap();
         assert_eq!(result.status, "completed");
         assert_eq!(result.summary, "done");
-        let events = client
-            .get(format!("{base}/{}/events?after=0", accepted.run_id))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        assert!(events.contains("event: agent"), "{events}");
-        assert!(events.contains("echo-ok"), "{events}");
-        assert!(events.contains("turn.ended"), "{events}");
-
         let mut conflicting = request.clone();
         conflicting["goal"] = Value::String("different".into());
         let conflict = client.post(&base).json(&conflicting).send().await.unwrap();
@@ -2981,24 +3322,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(checkpoint.summary, "saved checkpoint");
-        let acknowledged = client
-            .post(format!("{base}/{}/events/1/ack", accepted.run_id))
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
-        assert_eq!(acknowledged["acknowledged"], true);
-        let repeated = client
-            .post(format!("{base}/{}/events/1/ack", accepted.run_id))
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
-        assert_eq!(repeated["acknowledged"], false);
     }
     #[tokio::test]
     async fn product_session_turn_and_event_api_uses_embedded_agent() {
@@ -3282,16 +3605,24 @@ mod tests {
         assert_eq!(updated_session.title, "Updated title");
         assert!(updated_session.plan_mode);
         let events = client
-            .get(format!("{base}/{}/events/poll?since=0", session.id))
+            .get(format!(
+                "{}/{}/timeline?after=0",
+                base.replace("/api/v1", "/api/v2"),
+                session.id
+            ))
             .send()
             .await
             .unwrap()
-            .json::<Vec<product::ProductStreamEvent>>()
+            .json::<agent_core::TimelinePage>()
             .await
             .unwrap();
-        assert!(events.iter().any(|event| event.kind == "report"));
+        assert!(events.items.iter().any(|event| event.kind == "report"));
         let mut sse = client
-            .get(format!("{base}/{}/events?since_seq=0", session.id))
+            .get(format!(
+                "{}/{}/timeline/stream?after=0",
+                base.replace("/api/v1", "/api/v2"),
+                session.id
+            ))
             .header("accept", "text/event-stream")
             .send()
             .await
@@ -3312,7 +3643,7 @@ mod tests {
                 .unwrap();
             streamed.push_str(&String::from_utf8_lossy(&chunk));
         }
-        assert!(streamed.contains("event: message"), "{streamed}");
+        assert!(streamed.contains("event: timeline"), "{streamed}");
         assert!(streamed.contains("report"), "{streamed}");
         let second = client
             .post(format!("{base}/{}/turns", session.id))
@@ -3330,7 +3661,11 @@ mod tests {
                     Ok(chunk) => chunk.unwrap().unwrap(),
                     Err(_) => {
                         let debug = client
-                            .get(format!("{base}/{}/events/poll?since=0", session.id))
+                            .get(format!(
+                                "{}/{}/timeline?after=0",
+                                base.replace("/api/v1", "/api/v2"),
+                                session.id
+                            ))
                             .send()
                             .await
                             .unwrap()
@@ -3550,16 +3885,21 @@ mod tests {
         for _ in 0..100 {
             let events = client
                 .get(format!(
-                    "{base}/sessions/{}/events/poll?since=0",
+                    "{}/sessions/{}/timeline?after=0",
+                    base.replace("/api/v1", "/api/v2"),
                     session.id
                 ))
                 .send()
                 .await
                 .unwrap()
-                .json::<Vec<product::ProductStreamEvent>>()
+                .json::<agent_core::TimelinePage>()
                 .await
                 .unwrap();
-            if events.iter().any(|event| event.kind == "ask_user.pending") {
+            if events
+                .items
+                .iter()
+                .any(|event| event.kind == "ask_user.pending")
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3597,19 +3937,21 @@ mod tests {
             if turns.first().is_some_and(|turn| turn.status == "completed") {
                 let events = client
                     .get(format!(
-                        "{base}/sessions/{}/events/poll?since=0",
+                        "{}/sessions/{}/timeline?after=0",
+                        base.replace("/api/v1", "/api/v2"),
                         session.id
                     ))
                     .send()
                     .await
                     .unwrap()
-                    .json::<Vec<product::ProductStreamEvent>>()
+                    .json::<agent_core::TimelinePage>()
                     .await
                     .unwrap();
-                assert!(events.iter().any(|event| {
+                assert!(events.items.iter().any(|event| {
                     event.kind == "tool.completed"
-                        && event.payload["name"] == "ask_user"
-                        && event.payload["output"] == "B"
+                        && event.payload.as_ref().is_some_and(|payload| {
+                            payload["name"] == "ask_user" && payload["output"] == "B"
+                        })
                 }));
                 return;
             }

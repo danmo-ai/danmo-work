@@ -471,7 +471,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.status, "completed");
-        let events = agent.events(&result.run_id, 0).unwrap();
+        let events = crate::product::run_presentation_events(&agent, &result.run_id).unwrap();
         assert!(events.iter().any(
             |event| event.kind == "tool.pending" && event.payload["input"]["plan"] == "# Plan"
         ));

@@ -1,6 +1,6 @@
+use crate::json::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -256,13 +256,20 @@ pub(crate) async fn feishu_status(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct FeishuConfigureRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_model_id: String,
     auto_approve: Option<bool>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     domain: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     app_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     app_secret: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     project_id: String,
     rich_progress: Option<bool>,
 }
@@ -363,13 +370,20 @@ pub(crate) async fn wecom_status(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct WecomConfigureRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_model_id: String,
     auto_approve: Option<bool>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     bot_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     secret: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     ws_url: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     project_id: String,
 }
 
@@ -460,12 +474,18 @@ pub(crate) async fn qq_status(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct QQConfigureRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_model_id: String,
     auto_approve: Option<bool>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     app_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     client_secret: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     project_id: String,
     group_deny_tools: Option<Vec<String>>,
     require_mention: Option<bool>,
@@ -564,8 +584,11 @@ pub(crate) async fn weixin_status(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct WeixinConfigureRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_model_id: String,
     auto_approve: Option<bool>,
 }
@@ -614,16 +637,20 @@ pub(crate) async fn weixin_configure(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct WeixinLoginStartRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     project_id: String,
 }
 
 pub(crate) async fn weixin_login_start(
     State(state): State<crate::AppState>,
-    Json(request): Json<WeixinLoginStartRequest>,
+    crate::json::LenientJson(request): crate::json::LenientJson<WeixinLoginStartRequest>,
 ) -> Result<Json<Value>, crate::ApiError> {
+    let project_id = request
+        .map(|request| request.project_id)
+        .unwrap_or_default();
     let runtime = require_weixin_runtime(&state)?;
     runtime
-        .weixin_start_login(&state, &request.project_id)
+        .weixin_start_login(&state, &project_id)
         .await
         .map(Json)
 }
@@ -631,9 +658,12 @@ pub(crate) async fn weixin_login_start(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct WeixinLoginWaitRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     session_key: String,
     #[allow(dead_code)]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     verify_code: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     timeout_ms: i64,
 }
 
@@ -662,15 +692,16 @@ pub(crate) async fn weixin_login_wait(
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct WeixinLogoutRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     account_id: String,
 }
 
 pub(crate) async fn weixin_logout(
     State(state): State<crate::AppState>,
-    request: Option<Json<WeixinLogoutRequest>>,
+    crate::json::LenientJson(request): crate::json::LenientJson<WeixinLogoutRequest>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let account_id = request
-        .map(|Json(request)| request.account_id)
+        .map(|request| request.account_id)
         .unwrap_or_default();
     let runtime = require_weixin_runtime(&state)?;
     runtime.weixin_logout(&state, &account_id).await?;

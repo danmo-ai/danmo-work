@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dev: Go API + Tauri Desktop (Vite HMR via beforeDevCommand)
+# Dev: Rust API (server-rust) + Tauri Desktop (Vite HMR via beforeDevCommand)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -48,11 +48,13 @@ if [[ "$TRIPLE" == *"-pc-windows-msvc" ]]; then
   SIDECAR_NAME="$SIDECAR_NAME.exe"
 fi
 SIDECAR_PATH="$DQ_ROOT/desktop/src-tauri/bin/$SIDECAR_NAME"
-# Always rebuild the Go binary so go:embed (agents/skills) stays current.
-# A stale sidecar was why new experts (e.g. danmo-make) showed as "custom".
+# Rebuild the Rust backend so embedded resources/skills/agents stay current.
 DEV_BACKEND_BIN="$DQ_RUN_DIR/backend-bin"
-echo "==> Building dev backend -> $DEV_BACKEND_BIN"
-(cd "$DQ_ROOT" && go build -o "$DEV_BACKEND_BIN" ./server)
+echo "==> Building Rust dev backend -> $DEV_BACKEND_BIN"
+VERSION="$(git -C "$DQ_ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+VERSION="${VERSION#v}"
+(cd "$DQ_ROOT/server-rust" && DANMO_APP_VERSION="$VERSION" cargo +1.100.1 build --offline)
+cp -f "$DQ_ROOT/server-rust/target/debug/danmo-work-server" "$DEV_BACKEND_BIN"
 mkdir -p "$(dirname "$SIDECAR_PATH")"
 cp -f "$DEV_BACKEND_BIN" "$SIDECAR_PATH"
 # Keep ~/.danmo-work/bin in sync when present (some launch paths use it).
@@ -96,14 +98,11 @@ echo ""
 export WORK_EXTERNAL_BACKEND=1
 
 if [[ "${SKIP_BACKEND:-0}" == "1" ]]; then
-  echo "==> SKIP_BACKEND=1: using external backend (e.g. GoLand on port ${BACKEND_PORT})"
+  echo "==> SKIP_BACKEND=1: using external backend on port ${BACKEND_PORT}"
   echo "    WORK_EXTERNAL_BACKEND=1 (Tauri will not reclaim/spawn sidecar)"
   echo ""
 else
-  export DQ_DEV_ENV=$'WORK_AUTO_APPROVE='"${WORK_AUTO_APPROVE:-false}"$'\nWORK_ADDR=0.0.0.0:'"${BACKEND_PORT}"
-  dq_dev_start backend "$DQ_ROOT" "$DEV_BACKEND_BIN"
-  unset DQ_DEV_ENV
-
+  "$SCRIPT_DIR/start_rust_backend.sh"
   echo "==> Backend PID: $(cat "$DQ_RUN_DIR/backend.pid")"
   echo "    Logs: $DQ_RUN_DIR/backend.log"
   echo "    WORK_EXTERNAL_BACKEND=1 (Tauri will not reclaim/spawn sidecar)"

@@ -2340,7 +2340,12 @@ impl NativeApp {
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        let since = self.last_seq;
+        let since = self
+            .events
+            .iter()
+            .filter_map(|event| event.cursor.parse::<i64>().ok())
+            .max()
+            .unwrap_or(0);
         std::thread::spawn(move || {
             let result = api.stream_events(&id, since, &cancel, |event| {
                 let _ = tx.send(Loaded::Event {
@@ -16405,6 +16410,7 @@ fn demo_session_usage() -> SessionUsageDto {
         turns: vec![
             UsageRow {
                 ref_id: "turn-1".to_owned(),
+                project_id: String::new(),
                 session_id: "demo-1".to_owned(),
                 model: "claude-sonnet-4.6".to_owned(),
                 agent_id: "lead".to_owned(),
@@ -16419,6 +16425,7 @@ fn demo_session_usage() -> SessionUsageDto {
             },
             UsageRow {
                 ref_id: "turn-2".to_owned(),
+                project_id: String::new(),
                 session_id: "demo-1".to_owned(),
                 model: "claude-sonnet-4.6".to_owned(),
                 agent_id: "reviewer".to_owned(),

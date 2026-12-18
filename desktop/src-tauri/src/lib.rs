@@ -364,6 +364,7 @@ fn spawn_backend(app: &AppHandle) -> Result<(), String> {
     cmd.current_dir(&home)
         .env("WORK_HOME", home.to_string_lossy().as_ref())
         .env("WORK_ADDR", BACKEND_ADDR)
+        .env("WORK_REST_LISTEN", BACKEND_ADDR)
         .env(
             "WORK_DB_PATH",
             home.join("work.db").to_string_lossy().as_ref(),
@@ -377,12 +378,12 @@ fn spawn_backend(app: &AppHandle) -> Result<(), String> {
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(log_err));
     // Finder/Dock launches strip Homebrew/Docker from PATH; enrich before spawn
-    // so the Go sidecar can detect podman/docker/container CLIs.
+    // so the Rust sidecar can detect podman/docker/container CLIs.
     if let Some(path) = enriched_host_path(&home) {
         cmd.env("PATH", path);
     }
     // Own process group on Unix so Exit/Drop can SIGTERM/SIGKILL the whole tree
-    // (Go may spawn helpers; killing only the parent leaves orphans).
+    // (helpers may be spawned; killing only the parent leaves orphans).
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -672,7 +673,7 @@ fn wait_for_backend_listen(addr: &str, timeout: Duration, interval: Duration) ->
 }
 
 /// Copy the platform first-launch script from the app bundle into ~/.danmo-work/first_launch.
-/// The Go sidecar runs it asynchronously on startup (optional post-install hooks).
+/// The Rust sidecar runs it asynchronously on startup (optional post-install hooks).
 fn prepare_first_launch_script(app: &AppHandle, home: &Path) {
     let dest_dir = home.join("first_launch");
     if let Err(e) = fs::create_dir_all(&dest_dir) {
@@ -838,7 +839,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| match event {
             // ExitRequested fires first (window close / Cmd+Q); Exit is last chance.
-            // Without this, the Go sidecar keeps listening on :7801 forever.
+            // Without this, the sidecar keeps listening on :7801 forever.
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
                 shutdown_sidecar(&app_handle);
             }

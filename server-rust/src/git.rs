@@ -8,10 +8,10 @@ use std::{
     time::Duration,
 };
 
-use axum::extract::{Path as AxumPath, Query, State};
+use crate::json::Json;
+use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
-use axum::Json;
 use path_clean::PathClean;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -537,10 +537,17 @@ fn run_git_checked(directory: &Path, arguments: &[&str]) -> Result<(), ProductEr
     }
 }
 
+fn exit_status_text(status: &std::process::ExitStatus) -> String {
+    status
+        .code()
+        .map(|code| format!("exit status {code}"))
+        .unwrap_or_else(|| status.to_string())
+}
+
 fn command_error(output: &Output) -> String {
     let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if detail.is_empty() {
-        output.status.to_string()
+        exit_status_text(&output.status)
     } else {
         detail
     }
@@ -939,7 +946,7 @@ impl GitManager {
                 detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
             }
             if detail.is_empty() {
-                detail = output.status.to_string();
+                detail = exit_status_text(&output.status);
             }
             return Err(GitError::bad(format!("认证失败: {}", first_line(&detail))));
         }
@@ -1349,8 +1356,11 @@ pub(crate) async fn get_credentials(
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct PutGitCredentialRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     host: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     username: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     token: String,
 }
 
@@ -1380,7 +1390,7 @@ pub(crate) struct DeleteGitCredentialQuery {
 
 pub(crate) async fn delete_credentials(
     State(state): State<crate::AppState>,
-    Query(query): Query<DeleteGitCredentialQuery>,
+    crate::json::GoQuery(query): crate::json::GoQuery<DeleteGitCredentialQuery>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let host = query.host.trim();
     if host.is_empty() {
@@ -1405,7 +1415,7 @@ pub(crate) struct GitStreamQuery {
 pub(crate) async fn stream_git_op(
     State(state): State<crate::AppState>,
     AxumPath(project_id): AxumPath<String>,
-    Query(query): Query<GitStreamQuery>,
+    crate::json::GoQuery(query): crate::json::GoQuery<GitStreamQuery>,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, crate::ApiError> {
     let manager = crate::git_manager(&state)?;
     let receiver = manager

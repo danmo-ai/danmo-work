@@ -157,20 +157,24 @@ brew install --cask danmo-work
 
 ### 从源码运行
 
-需要同级 [`dq-ui`](https://github.com/danmo-ai/dq-ui)：
+原生 Rust UI 需要同级 [`danmo-ui`](https://github.com/danmo-ai/danmo-ui)，Web UI 需要同级 [`dq-ui`](https://github.com/danmo-ai/dq-ui)；所有前端默认都连接 Rust 后端（`server-rust` + 内嵌 `danmo-agent`）：
 
 ```bash
-make dev-web   # 后端 :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-web    # Rust 后端 :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-native # Rust 后端 :7801 + native Rust UI
+make backend    # 仅启动 Rust 后端 (:7801)
 ```
 
 ---
 
 ## 开发
 
-**依赖：** Go 1.26+、Node.js 20+、同级 [`dq-ui`](https://github.com/danmo-ai/dq-ui)。
+**依赖：** Rust 1.100.1（由 `server-rust/rust-toolchain.toml` 固定）、Node.js 20+；Native 需要同级 [`danmo-ui`](https://github.com/danmo-ai/danmo-ui)，Web UI 需要同级 [`dq-ui`](https://github.com/danmo-ai/dq-ui)。Go 1.26+ 仅用于冻结的参考后端与差分测试。
 
 ```bash
-make dev-web          # 后端 :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-web          # Rust 后端 :7801 + Vite :5801 → http://localhost:5801/app/
+make dev-native       # Rust 后端 :7801 + native Rust UI
+make backend          # 仅启动 Rust 后端
 make stop             # 停掉所有 DQ_DEV 进程
 mkdir -p ~/.danmo-work && cp config.example.yaml ~/.danmo-work/config.yaml
 ```

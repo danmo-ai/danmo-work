@@ -47,9 +47,17 @@ function networkError(url: string, networkErr: unknown): Error {
 }
 
 export async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
+  return fetchJSONVersion<T>(1, path, init)
+}
+
+export async function fetchJSONV2<T>(path: string, init?: RequestInit): Promise<T> {
+  return fetchJSONVersion<T>(2, path, init)
+}
+
+async function fetchJSONVersion<T>(version: 1 | 2, path: string, init?: RequestInit): Promise<T> {
   // Resolve per request — module-load-time apiBaseUrl() can miss Tauri globals
   // and send /api calls to tauri://localhost (404 "not found").
-  const url = `${apiBaseUrl()}/api/v1${path}`
+  const url = `${apiBaseUrl()}/api/v${version}${path}`
   let res: Response
   try {
     res = await fetch(url, {

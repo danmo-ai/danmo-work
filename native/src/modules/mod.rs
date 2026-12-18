@@ -1091,6 +1091,17 @@ pub fn demo_market(kind: &str) -> crate::api::MarketCatalogDto {
     }
 }
 
+pub fn demo_market_sources() -> Vec<crate::api::MarketSourceDto> {
+    vec![crate::api::MarketSourceDto {
+        id: "danmo-curated".to_owned(),
+        name: "Danmo 精选".to_owned(),
+        kind: "git".to_owned(),
+        enabled: true,
+        priority: 1,
+        ..Default::default()
+    }]
+}
+
 /// Market listings for one kind, sorted by name like the Web catalog rail.
 pub fn market_items(
     catalog: Option<&crate::api::MarketCatalogDto>,
@@ -1110,13 +1121,27 @@ pub fn market_items(
     items
 }
 
-/// Market catalog rail: available and installed entries of one kind.
+/// Listing key for the CodeGraph connector in the catalog, preferring an
+/// uninstalled entry just like the Web connector page.
+pub fn market_codegraph_key(catalog: &crate::api::MarketCatalogDto) -> Option<String> {
+    let items = market_items(Some(catalog), "connector");
+    let item = items
+        .iter()
+        .find(|item| item.id == "codegraph" && !item.installed)
+        .or_else(|| items.iter().find(|item| item.id == "codegraph"))?;
+    Some(listing_key(item))
+}
+
+/// Market catalog rail: refresh, available/installed groups. Returns true when
+/// the refresh action was clicked.
 pub fn market_rail(
     ui: &mut egui::Ui,
     theme: &Theme,
     items: &[crate::api::MarketListingDto],
     selected: &mut Option<String>,
-) {
+    loading: bool,
+    empty_message: &str,
+) -> bool {
     if selected
         .as_deref()
         .is_none_or(|key| !items.iter().any(|item| listing_key(item) == key))
@@ -1127,10 +1152,35 @@ pub fn market_rail(
             .or_else(|| items.first())
             .map(listing_key);
     }
-    list_header(ui, theme, crate::i18n::tr("市场"), items.len(), None);
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(crate::i18n::tr("市场"))
+                .font(theme.medium_font(13.0))
+                .color(theme.palette.label_primary),
+        );
+        Badge::new(items.len().to_string()).bordered(false).show(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if IconButton::new(Icon::Refresh, crate::i18n::tr("刷新市场"))
+                .size(ControlSize::Small)
+                .enabled(!loading)
+                .show(ui)
+                .clicked()
+            {
+                refresh = true;
+            }
+        });
+    });
+    ui.add_space(8.0);
     if items.is_empty() {
-        list_empty(ui, theme, crate::i18n::tr("市场暂无该类型条目"));
-        return;
+        if loading {
+            Skeleton::text().show(ui);
+            Skeleton::text().show(ui);
+        } else {
+            list_empty(ui, theme, empty_message);
+        }
+        return refresh;
     }
     ScrollArea::vertical()
         .id_salt("native-market-rail")
@@ -1179,6 +1229,7 @@ pub fn market_rail(
                 }
             }
         });
+    refresh
 }
 
 /// One action requested from the market detail pane.
@@ -1186,24 +1237,297 @@ pub enum MarketAction {
     Install {
         source_id: String,
         id: String,
+        name: String,
         overwrite: bool,
     },
     Uninstall {
         id: String,
+        name: String,
+        source_id: String,
+        has_uninstall_deps: bool,
     },
+    ViewInstalled {
+        id: String,
+    },
+    CloseLog,
 }
 
-/// Market detail: identity, metadata, dependencies and install actions.
+#[derive(Clone, Debug, Default)]
+pub struct MarketLogData {
+    pub id: String,
+    pub name: String,
+    pub install: Option<crate::api::InstallMarketResultDto>,
+    pub uninstall: Option<crate::api::UninstallMarketResultDto>,
+}
+
+impl MarketLogData {
+    pub fn has_content(&self) -> bool {
+        self.install.as_ref().is_some_and(|result| {
+            !result.deps_runs.is_empty()
+                || !result.deps_script.is_empty()
+                || !result.deps_log.is_empty()
+        }) || self.uninstall.as_ref().is_some_and(|result| {
+            !result.cleanup_runs.is_empty()
+                || !result.cleanup_script.is_empty()
+                || !result.cleanup_log.is_empty()
+        })
+    }
+}
+
+#[derive(Clone)]
+struct PendingMarketUninstall {
+    kind: String,
+    id: String,
+    name: String,
+    source_id: String,
+    has_uninstall_deps: bool,
+}
+
+/// Shared market install/uninstall feedback, confirmation and dependency logs.
+#[derive(Default)]
+pub struct MarketUiState {
+    pending_uninstall: Option<PendingMarketUninstall>,
+    pending_cleanup: Option<PendingMarketUninstall>,
+    pub log: Option<MarketLogData>,
+}
+
+impl MarketUiState {
+    pub fn request_uninstall(
+        &mut self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        source_id: &str,
+        has_uninstall_deps: bool,
+    ) {
+        self.pending_uninstall = Some(PendingMarketUninstall {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+            source_id: source_id.to_owned(),
+            has_uninstall_deps,
+        });
+    }
+
+    pub fn install(
+        &mut self,
+        ctx: &mut ModuleCtx,
+        kind: &str,
+        source_id: &str,
+        id: &str,
+        name: &str,
+        overwrite: bool,
+    ) -> bool {
+        match ctx
+            .api
+            .install_market_overwrite(source_id, kind, id, overwrite)
+        {
+            Ok(result) => {
+                let display = if name.is_empty() { id } else { name };
+                let has_deps = !result.deps_runs.is_empty() || !result.deps_script.is_empty();
+                let message = if kind == "connector" && has_deps {
+                    format!("已安装连接器「{display}」（如有依赖脚本已执行）")
+                } else if overwrite {
+                    format!("已重新安装「{display}」")
+                } else {
+                    format!("已安装「{display}」")
+                };
+                self.log = Some(MarketLogData {
+                    id: id.to_owned(),
+                    name: display.to_owned(),
+                    install: Some(result),
+                    uninstall: None,
+                });
+                ctx.toasts.success(ctx.ctx, message.as_str());
+                true
+            }
+            Err(error) => {
+                ctx.toasts.danger(ctx.ctx, error.as_str());
+                false
+            }
+        }
+    }
+
+    fn finish_uninstall(
+        &mut self,
+        ctx: &mut ModuleCtx,
+        pending: PendingMarketUninstall,
+        run_cleanup: bool,
+    ) -> bool {
+        match ctx.api.uninstall_market_item_opts(
+            &pending.kind,
+            &pending.id,
+            run_cleanup,
+            &pending.source_id,
+        ) {
+            Ok(result) => {
+                let message = format!("已卸载「{}」", pending.name);
+                self.log = Some(MarketLogData {
+                    id: pending.id,
+                    name: pending.name,
+                    install: None,
+                    uninstall: Some(result),
+                });
+                ctx.toasts.success(ctx.ctx, message.as_str());
+                true
+            }
+            Err(error) => {
+                ctx.toasts.danger(ctx.ctx, error.as_str());
+                false
+            }
+        }
+    }
+
+    /// Draws the market uninstall confirmations. Returns true when a record
+    /// was uninstalled so the owning module can reload its data.
+    pub fn confirm_uninstall(&mut self, ui: &egui::Ui, ctx: &mut ModuleCtx) -> bool {
+        let mut changed = false;
+        if let Some(pending) = self.pending_uninstall.clone() {
+            let mut open = true;
+            let message = format!("确定卸载「{}」？", pending.name);
+            let confirmed = danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-market-uninstall-confirm",
+                &mut open,
+                crate::i18n::tr("卸载"),
+                message.as_str(),
+                crate::i18n::tr("确认卸载"),
+                true,
+            );
+            if confirmed {
+                self.pending_uninstall = None;
+                if pending.has_uninstall_deps {
+                    self.pending_cleanup = Some(pending);
+                } else if self.finish_uninstall(ctx, pending, false) {
+                    changed = true;
+                }
+            } else if !open {
+                self.pending_uninstall = None;
+            }
+        }
+        if let Some(pending) = self.pending_cleanup.clone() {
+            let mut open = true;
+            let message = format!(
+                "是否同时运行「{}」的清理脚本？可能会删除已下载的 CLI/二进制。",
+                pending.name
+            );
+            let confirmed = danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-market-uninstall-cleanup",
+                &mut open,
+                crate::i18n::tr("运行清理"),
+                message.as_str(),
+                crate::i18n::tr("运行清理"),
+                true,
+            );
+            if confirmed {
+                self.pending_cleanup = None;
+                if self.finish_uninstall(ctx, pending, true) {
+                    changed = true;
+                }
+            } else if !open {
+                self.pending_cleanup = None;
+                if self.finish_uninstall(ctx, pending, false) {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
+fn market_external_link(
+    item: &crate::api::MarketListingDto,
+    sources: &[crate::api::MarketSourceDto],
+) -> Option<(String, String)> {
+    let source = sources.iter().find(|source| source.id == item.source_id);
+    let kind = source.map(|source| source.kind.as_str()).unwrap_or("");
+    let is_clawhub = kind == "clawhub" || item.source_id == "clawhub";
+    if is_clawhub {
+        let slug = if !item.path.is_empty() {
+            item.path.clone()
+        } else {
+            let trimmed = item
+                .id
+                .strip_prefix("clawhub__")
+                .or_else(|| item.id.split_once("__").map(|(_, rest)| rest))
+                .unwrap_or(item.id.as_str());
+            trimmed.to_owned()
+        };
+        let url = if !item.author.is_empty() && !slug.is_empty() {
+            format!("https://clawhub.ai/{}/skills/{slug}", item.author)
+        } else if !slug.is_empty() {
+            format!("https://clawhub.ai/skills/{slug}")
+        } else {
+            "https://clawhub.ai".to_owned()
+        };
+        return Some((crate::i18n::tr("在 ClawHub 打开").to_owned(), url));
+    }
+    let is_techleads =
+        matches!(kind, "techleads" | "tlc" | "tech-leads-club") || item.source_id == "techleads";
+    if is_techleads {
+        return Some((
+            crate::i18n::tr("打开 Tech Leads Club").to_owned(),
+            "https://tech-leads-club.github.io/agent-skills/".to_owned(),
+        ));
+    }
+    None
+}
+
+/// Market detail: identity, metadata, dependencies, actions and install logs.
 pub fn market_detail(
     ui: &mut egui::Ui,
     theme: &Theme,
     item: Option<&crate::api::MarketListingDto>,
+    kind: &str,
+    sources: &[crate::api::MarketSourceDto],
+    warnings: &[String],
+    log: Option<&MarketLogData>,
 ) -> Option<MarketAction> {
+    let mut action = None;
+    let enabled_sources: Vec<&crate::api::MarketSourceDto> =
+        sources.iter().filter(|source| source.enabled).collect();
+    if !enabled_sources.is_empty() {
+        let names = enabled_sources
+            .iter()
+            .map(|source| {
+                if source.name.is_empty() {
+                    source.id.as_str()
+                } else {
+                    source.name.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        ui.label(
+            RichText::new(format!("{}: {names}", crate::i18n::tr("已启用源")))
+                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                .color(theme.palette.label_tertiary),
+        );
+        ui.add_space(6.0);
+    }
+    if !warnings.is_empty() {
+        for warning in warnings {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(warning.as_str())
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.danger),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(6.0);
+    }
     let Some(item) = item else {
-        detail_empty(ui, theme, Icon::Sparkles, crate::i18n::tr("选择市场条目"));
+        let message = if warnings.is_empty() {
+            crate::i18n::tr("选择市场条目")
+        } else {
+            crate::i18n::tr("暂无市场条目")
+        };
+        detail_empty(ui, theme, Icon::Sparkles, message);
         return None;
     };
-    let mut action = None;
     detail_header(
         ui,
         theme,
@@ -1228,7 +1552,7 @@ pub fn market_detail(
     ScrollArea::vertical()
         .id_salt("native-market-detail")
         .auto_shrink([false, false])
-        .max_height(ui.available_height() - 24.0)
+        .max_height((ui.available_height() - 8.0).max(120.0))
         .show(ui, |ui| {
             section(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                 ui.add(
@@ -1254,6 +1578,10 @@ pub fn market_detail(
                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(theme.palette.warning),
                     );
+                }
+                if let Some((label, url)) = market_external_link(item, sources) {
+                    ui.add_space(8.0);
+                    ui.hyperlink_to(label, url);
                 }
                 if !item.keywords.is_empty() {
                     ui.add_space(10.0);
@@ -1356,39 +1684,199 @@ pub fn market_detail(
                     }
                 });
             }
-        });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if item.installed {
-            if Button::danger(crate::i18n::tr("卸载"))
-                .icon(Icon::Trash)
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                action = Some(MarketAction::Uninstall {
-                    id: item.id.clone(),
-                });
+            if kind == "connector" && !item.deps.is_empty() && !item.installed {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(crate::i18n::tr("安装将执行该连接器的当前平台依赖脚本。"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_secondary),
+                );
             }
-            if Button::primary(crate::i18n::tr("重新安装"))
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                action = Some(MarketAction::Install {
-                    source_id: item.source_id.clone(),
-                    id: item.id.clone(),
-                    overwrite: true,
-                });
+            if item.installed && kind == "connector" {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(crate::i18n::tr("请在「本地」配置鉴权并刷新动作。"))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(theme.palette.label_secondary),
+                );
             }
-        } else if Button::primary(crate::i18n::tr("安装")).show(ui).clicked() {
-            action = Some(MarketAction::Install {
-                source_id: item.source_id.clone(),
-                id: item.id.clone(),
-                overwrite: false,
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                if !item.installed {
+                    if Button::primary(crate::i18n::tr("安装")).show(ui).clicked() {
+                        action = Some(MarketAction::Install {
+                            source_id: item.source_id.clone(),
+                            id: item.id.clone(),
+                            name: item.name.clone(),
+                            overwrite: false,
+                        });
+                    }
+                } else {
+                    if kind == "connector"
+                        && Button::primary(crate::i18n::tr("配置连接器"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                    {
+                        action = Some(MarketAction::ViewInstalled {
+                            id: item.id.clone(),
+                        });
+                    }
+                    if Button::new(crate::i18n::tr("重新安装"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        action = Some(MarketAction::Install {
+                            source_id: item.source_id.clone(),
+                            id: item.id.clone(),
+                            name: item.name.clone(),
+                            overwrite: true,
+                        });
+                    }
+                    if Button::danger(crate::i18n::tr("卸载"))
+                        .icon(Icon::Trash)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        action = Some(MarketAction::Uninstall {
+                            id: item.id.clone(),
+                            name: item.name.clone(),
+                            source_id: item.source_id.clone(),
+                            has_uninstall_deps: !item.uninstall_deps.is_empty(),
+                        });
+                    }
+                }
             });
-        }
-    });
+            if let Some(log) = log {
+                if log.has_content() {
+                    ui.add_space(12.0);
+                    let mut close = false;
+                    egui::Frame::new()
+                        .fill(theme.palette.surface_inset)
+                        .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+                        .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(crate::i18n::tr("依赖脚本日志"))
+                                        .font(theme.medium_font(12.0))
+                                        .color(theme.palette.label_primary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if Button::new(crate::i18n::tr("关闭"))
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ControlSize::Small)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            close = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            if let Some(install) = &log.install {
+                                for run in &install.deps_runs {
+                                    if !run.phase.is_empty() && run.phase != "install" {
+                                        continue;
+                                    }
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            run.connector_id, run.script
+                                        ))
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.label_secondary),
+                                    );
+                                    let log_text = if run.log.is_empty() {
+                                        "—"
+                                    } else {
+                                        run.log.as_str()
+                                    };
+                                    ui.label(
+                                        RichText::new(log_text)
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                if install.deps_runs.is_empty()
+                                    && (!install.deps_script.is_empty()
+                                        || !install.deps_log.is_empty())
+                                {
+                                    ui.label(
+                                        RichText::new(install.deps_script.as_str())
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(theme.palette.label_secondary),
+                                    );
+                                    let log_text = if install.deps_log.is_empty() {
+                                        "—"
+                                    } else {
+                                        install.deps_log.as_str()
+                                    };
+                                    ui.label(
+                                        RichText::new(log_text)
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                }
+                            }
+                            if let Some(uninstall) = &log.uninstall {
+                                for run in &uninstall.cleanup_runs {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            run.connector_id, run.script
+                                        ))
+                                        .font(theme.font_id(TextRole::Caption))
+                                        .color(theme.palette.label_secondary),
+                                    );
+                                    let log_text = if run.log.is_empty() {
+                                        "—"
+                                    } else {
+                                        run.log.as_str()
+                                    };
+                                    ui.label(
+                                        RichText::new(log_text)
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                if uninstall.cleanup_runs.is_empty()
+                                    && (!uninstall.cleanup_script.is_empty()
+                                        || !uninstall.cleanup_log.is_empty())
+                                {
+                                    ui.label(
+                                        RichText::new(uninstall.cleanup_script.as_str())
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(theme.palette.label_secondary),
+                                    );
+                                    let log_text = if uninstall.cleanup_log.is_empty() {
+                                        "—"
+                                    } else {
+                                        uninstall.cleanup_log.as_str()
+                                    };
+                                    ui.label(
+                                        RichText::new(log_text)
+                                            .font(theme.font_id(TextRole::MonoSmall))
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                }
+                            }
+                        });
+                    if close {
+                        action = Some(MarketAction::CloseLog);
+                    }
+                }
+            }
+        });
     action
 }
 

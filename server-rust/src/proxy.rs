@@ -1,7 +1,7 @@
+use crate::json::Json;
 use axum::extract::Path;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 
 const INSPECT_SCRIPT: &str = concat!("<script>", include_str!("inspect_inject.js"), "</script>");
 
@@ -221,7 +221,13 @@ pub(crate) async fn proxy_dev_server(
     let target_url = target.url(uri.query());
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
     {
         Ok(client) => client,

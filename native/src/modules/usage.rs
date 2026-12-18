@@ -39,7 +39,7 @@ impl UsageModule {
             theme,
             Module::Usage.icon(),
             crate::i18n::tr("用量"),
-            crate::i18n::tr("Token 统计来自 /usage/*，与 Web 用量页同源。"),
+            crate::i18n::tr("按项目 / 会话 / 模型 / Agent 累加的 API token（不含费用）"),
             |ui| {
                 if Button::new(crate::i18n::tr("刷新"))
                     .variant(ButtonVariant::Ghost)
@@ -129,8 +129,8 @@ impl UsageModule {
 
                 let tabs = [
                     TabItem::new(crate::i18n::tr("概览")),
-                    TabItem::new(crate::i18n::tr("模型")),
-                    TabItem::new(crate::i18n::tr("Agents")),
+                    TabItem::new(crate::i18n::tr("按模型")),
+                    TabItem::new(crate::i18n::tr("按 Agent")),
                 ];
                 PillTabs::new("native-usage-tabs", &mut self.tab, &tabs).show(ui);
                 ui.add_space(12.0);
@@ -180,7 +180,7 @@ impl UsageModule {
                 |ui| {
                     field(ui, theme, crate::i18n::tr("周期"), "", |ui| {
                         let options = [
-                            (0usize, crate::i18n::tr("按天")),
+                            (0usize, crate::i18n::tr("按日")),
                             (1, crate::i18n::tr("按周")),
                             (2, crate::i18n::tr("按月")),
                         ];
@@ -216,7 +216,7 @@ impl UsageModule {
                 egui::Vec2::new(240.0, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    field(ui, theme, crate::i18n::tr("模型筛选"), "", |ui| {
+                    field(ui, theme, crate::i18n::tr("模型"), "", |ui| {
                         let mut options: Vec<(String, String)> =
                             vec![(String::new(), crate::i18n::tr("全部模型").to_owned())];
                         options.extend(models.iter().map(|row| {
@@ -264,22 +264,22 @@ impl UsageModule {
         let width = ui.available_width();
         let tiles: Vec<(&str, String, String)> = vec![
             (
-                crate::i18n::tr("总 Tokens"),
+                crate::i18n::tr("总 token"),
                 format_compact(summary.total_tokens),
                 String::new(),
             ),
             (
-                crate::i18n::tr("输入"),
+                crate::i18n::tr("输入 (prompt)"),
                 format_compact(summary.prompt_tokens),
                 String::new(),
             ),
             (
-                crate::i18n::tr("输出"),
+                crate::i18n::tr("输出 (completion)"),
                 format_compact(summary.completion_tokens),
                 String::new(),
             ),
             (
-                crate::i18n::tr("缓存读取"),
+                crate::i18n::tr("缓存命中"),
                 format_compact(summary.cache_read_tokens),
                 format!(
                     "{} {}",
@@ -288,23 +288,23 @@ impl UsageModule {
                 ),
             ),
             (
+                crate::i18n::tr("缓存写入"),
+                format_compact(summary.cache_creation_tokens),
+                String::new(),
+            ),
+            (
                 crate::i18n::tr("调用次数"),
                 format_count(summary.call_count),
                 String::new(),
             ),
             (
-                crate::i18n::tr("轮次"),
+                crate::i18n::tr("Turn 次数"),
                 format_count(summary.turn_count),
                 String::new(),
             ),
             (
-                crate::i18n::tr("平均每轮"),
+                crate::i18n::tr("平均 Turn Token"),
                 format_compact(summary.avg_turn_tokens),
-                String::new(),
-            ),
-            (
-                crate::i18n::tr("缓存写入"),
-                format_compact(summary.cache_creation_tokens),
                 String::new(),
             ),
         ];
@@ -338,19 +338,14 @@ impl UsageModule {
         section(
             ui,
             theme,
-            crate::i18n::tr("Token 用量"),
-            crate::i18n::tr("按周期总量，悬停查看明细。"),
+            crate::i18n::tr("用量趋势"),
+            crate::i18n::tr("柱高为总 token；下段输入、上段输出叠加；周期归属以最后更新时间为准"),
             |ui| {
                 if points.is_empty() {
                     if self.series.loading() {
                         Skeleton::new(ui.available_width(), 100.0).show(ui);
                     } else {
-                        empty_block(
-                            ui,
-                            Icon::Code,
-                            "还没有用量记录",
-                            "完成一轮对话后这里会出现曲线。",
-                        );
+                        empty_block(ui, Icon::Code, "暂无用量数据", "完成对话后这里会显示统计。");
                     }
                     return;
                 }
@@ -478,7 +473,7 @@ impl UsageModule {
             .value()
             .map(|models| models.models.clone())
             .unwrap_or_default();
-        self.breakdown(ui, ctx, rows, "还没有模型用量");
+        self.breakdown(ui, ctx, rows, "暂无用量数据");
     }
 
     fn breakdown_agents(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
@@ -487,7 +482,7 @@ impl UsageModule {
             .value()
             .map(|agents| agents.agents.clone())
             .unwrap_or_default();
-        self.breakdown(ui, ctx, rows, "还没有 Agent 用量");
+        self.breakdown(ui, ctx, rows, "暂无用量数据");
     }
 
     fn breakdown(
@@ -503,7 +498,7 @@ impl UsageModule {
             return;
         }
         if rows.is_empty() {
-            empty_block(ui, Icon::Code, empty, "统计来自历史相册与调用日志。");
+            empty_block(ui, Icon::Code, empty, "完成对话后这里会显示统计。");
             return;
         }
         let total: i64 = rows.iter().map(|row| row.total_tokens).sum();
@@ -836,6 +831,7 @@ impl UsageModule {
 fn usage_row(id: &str, total: i64, calls: i64) -> UsageRow {
     UsageRow {
         ref_id: id.to_owned(),
+        project_id: String::new(),
         session_id: String::new(),
         model: id.to_owned(),
         agent_id: id.to_owned(),

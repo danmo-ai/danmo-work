@@ -15,7 +15,10 @@ pub struct PluginsModule {
     selected: Option<String>,
     market_tab: bool,
     market: Remote<crate::api::MarketCatalogDto>,
+    market_sources: Remote<Vec<crate::api::MarketSourceDto>>,
     market_selected: Option<String>,
+    market_refresh: bool,
+    market_ui: super::MarketUiState,
     confirm_uninstall: bool,
 }
 
@@ -26,8 +29,22 @@ impl PluginsModule {
             if self.market.value().is_none() {
                 self.market.set(super::demo_market("plugin"));
             }
+            if self.market_sources.value().is_none() {
+                self.market_sources.set(super::demo_market_sources());
+            }
         }
         ctx.load(&mut self.plugins, |api| api.get_json("/plugins"));
+        if self.market_tab {
+            let force_refresh = std::mem::take(&mut self.market_refresh);
+            ctx.load(&mut self.market, move |api| {
+                if force_refresh {
+                    api.market_catalog_refresh()
+                } else {
+                    api.market_catalog()
+                }
+            });
+            ctx.load(&mut self.market_sources, |api| api.market_sources());
+        }
         let mut items = self.plugins.value().cloned().unwrap_or_default();
         // Rust uses BetterOffice; hide retired ArtCraft and web document plugins.
         items.retain(|plugin| !matches!(plugin.name.as_str(), "artcraft" | "document"));
@@ -40,14 +57,21 @@ impl PluginsModule {
             self.selected = items.first().map(|p| p.name.clone());
         }
         let selected = self.selected.clone();
+        let market_loading = self.market.loading();
+        let market_error = self.market.error().cloned();
+        let market_catalog = self.market.value().cloned().unwrap_or_default();
+        let market_sources = self.market_sources.value().cloned().unwrap_or_default();
+        let market_warnings = market_catalog.warnings.clone();
+        let market_log = self.market_ui.log.clone();
         let market_items = if self.market_tab {
-            super::market_items(self.market.value(), "plugin")
+            super::market_items(Some(&market_catalog), "plugin")
         } else {
             Vec::new()
         };
         let mut market_selected = self.market_selected.clone();
         let right_market_selected = market_selected.clone();
         let mut market_action = None;
+        let mut market_refresh = false;
         let mut select: Option<String> = None;
         let mut refresh = false;
         let mut uninstall = false;
@@ -93,7 +117,22 @@ impl PluginsModule {
                             .show(ui);
                         ui.add_space(10.0);
                         if market {
-                            super::market_rail(ui, theme, &market_items, &mut market_selected);
+                            let empty = market_error
+                                .clone()
+                                .filter(|error| !error.is_empty())
+                                .or_else(|| market_warnings.first().cloned())
+                                .unwrap_or_else(|| {
+                                    crate::i18n::tr("暂无市场条目（请检查 market.sources 或网络）")
+                                        .to_owned()
+                                });
+                            market_refresh |= super::market_rail(
+                                ui,
+                                theme,
+                                &market_items,
+                                &mut market_selected,
+                                market_loading,
+                                empty.as_str(),
+                            );
                         } else {
                             list_header(ui, theme, crate::i18n::tr("插件"), items.len(), None);
                             if items.is_empty() {
@@ -106,15 +145,16 @@ impl PluginsModule {
                                     for item in &items {
                                         let active =
                                             selected.as_deref() == Some(item.name.as_str());
-                                        let subtitle = format!(
-                                            "v{} · {}",
-                                            item.version,
-                                            if item.builtin {
-                                                crate::i18n::tr("内置")
-                                            } else {
-                                                crate::i18n::tr("市场")
-                                            }
-                                        );
+                                        let version = if item.version.is_empty() {
+                                            "0.0.0"
+                                        } else {
+                                            item.version.as_str()
+                                        };
+                                        let subtitle = if item.builtin {
+                                            format!("v{version} · {}", crate::i18n::tr("内置"))
+                                        } else {
+                                            format!("v{version}")
+                                        };
                                         if list_row(
                                             ui,
                                             theme,
@@ -139,7 +179,15 @@ impl PluginsModule {
                                     .iter()
                                     .find(|item| format!("{}:{}", item.source_id, item.id) == *key)
                             });
-                            market_action = super::market_detail(ui, theme, selected);
+                            market_action = super::market_detail(
+                                ui,
+                                theme,
+                                selected,
+                                "plugin",
+                                &market_sources,
+                                &market_warnings,
+                                market_log.as_ref(),
+                            );
                             return;
                         }
                         let Some(plugin) = items
@@ -155,9 +203,16 @@ impl PluginsModule {
                             plugin.name.as_str(),
                             plugin.name.as_str(),
                             |ui| {
-                                Badge::new(format!("v{}", plugin.version))
-                                    .bordered(false)
-                                    .show(ui);
+                                Badge::new(format!(
+                                    "v{}",
+                                    if plugin.version.is_empty() {
+                                        "0.0.0"
+                                    } else {
+                                        plugin.version.as_str()
+                                    }
+                                ))
+                                .bordered(false)
+                                .show(ui);
                                 Badge::new(if plugin.builtin {
                                     crate::i18n::tr("内置")
                                 } else {
@@ -182,7 +237,12 @@ impl PluginsModule {
                             )
                             .show(ui, |ui| {
                                 section(ui, theme, crate::i18n::tr("基本信息"), "", |ui| {
-                                    info_row(ui, theme, crate::i18n::tr("版本"), &plugin.version);
+                                    info_row(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("版本"),
+                                        dash(plugin.version.as_str()),
+                                    );
                                     if plugin.builtin {
                                         ui.add_space(10.0);
                                         info_row(
@@ -197,10 +257,15 @@ impl PluginsModule {
                                         ui,
                                         theme,
                                         crate::i18n::tr("作者"),
-                                        &plugin.author.name,
+                                        dash(plugin.author.name.as_str()),
                                     );
                                     ui.add_space(10.0);
-                                    info_row(ui, theme, crate::i18n::tr("许可"), &plugin.license);
+                                    info_row(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("许可"),
+                                        dash(plugin.license.as_str()),
+                                    );
                                     if !plugin.homepage.is_empty() {
                                         ui.add_space(10.0);
                                         info_row(
@@ -224,14 +289,14 @@ impl PluginsModule {
                                         ui,
                                         theme,
                                         crate::i18n::tr("安装时间"),
-                                        &plugin.installed_at,
+                                        dash(plugin.installed_at.as_str()),
                                     );
                                 });
                                 ui.add_space(12.0);
                                 section(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(plugin.description.as_str())
+                                            RichText::new(dash(plugin.description.as_str()))
                                                 .font(
                                                     danmo_ui::theme(ui.ctx())
                                                         .font_id(TextRole::Nav),
@@ -251,44 +316,52 @@ impl PluginsModule {
                                         });
                                     }
                                 });
-                                ui.add_space(12.0);
-                                section(
-                                    ui,
-                                    theme,
-                                    crate::i18n::tr("组件"),
-                                    crate::i18n::tr("这个插件带来的技能、专家、连接器和知识库。"),
-                                    |ui| {
-                                        for (label, names) in [
-                                            (crate::i18n::tr("技能"), &plugin.components.skills),
-                                            (crate::i18n::tr("专家"), &plugin.components.experts),
-                                            (crate::i18n::tr("连接器"), &plugin.components.mcp),
-                                            (
-                                                crate::i18n::tr("知识库"),
-                                                &plugin.components.knowledge,
-                                            ),
-                                        ] {
-                                            ui.horizontal(|ui| {
-                                                ui.add_sized(
-                                                    egui::Vec2::new(72.0, 18.0),
-                                                    egui::Label::new(
-                                                        RichText::new(label)
-                                                            .font(
-                                                                danmo_ui::theme(ui.ctx())
-                                                                    .font_id(TextRole::Caption),
-                                                            )
-                                                            .color(theme.palette.label_tertiary),
-                                                    ),
-                                                );
+                                let has_components = !plugin.components.skills.is_empty()
+                                    || !plugin.components.experts.is_empty()
+                                    || !plugin.components.mcp.is_empty()
+                                    || !plugin.components.knowledge.is_empty();
+                                if has_components {
+                                    ui.add_space(12.0);
+                                    section(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("组件"),
+                                        crate::i18n::tr(
+                                            "这个插件带来的技能、专家、连接器和知识库。",
+                                        ),
+                                        |ui| {
+                                            for (label, names) in [
+                                                (
+                                                    crate::i18n::tr("技能"),
+                                                    &plugin.components.skills,
+                                                ),
+                                                (
+                                                    crate::i18n::tr("专家"),
+                                                    &plugin.components.experts,
+                                                ),
+                                                (crate::i18n::tr("连接器"), &plugin.components.mcp),
+                                                (
+                                                    crate::i18n::tr("知识库"),
+                                                    &plugin.components.knowledge,
+                                                ),
+                                            ] {
                                                 if names.is_empty() {
-                                                    ui.label(
-                                                        RichText::new("—")
-                                                            .font(
-                                                                danmo_ui::theme(ui.ctx())
-                                                                    .font_id(TextRole::Caption),
-                                                            )
-                                                            .color(theme.palette.label_tertiary),
+                                                    continue;
+                                                }
+                                                ui.horizontal(|ui| {
+                                                    ui.add_sized(
+                                                        egui::Vec2::new(72.0, 18.0),
+                                                        egui::Label::new(
+                                                            RichText::new(label)
+                                                                .font(
+                                                                    danmo_ui::theme(ui.ctx())
+                                                                        .font_id(TextRole::Caption),
+                                                                )
+                                                                .color(
+                                                                    theme.palette.label_tertiary,
+                                                                ),
+                                                        ),
                                                     );
-                                                } else {
                                                     ui.horizontal_wrapped(|ui| {
                                                         for name in names {
                                                             Badge::new(name.as_str())
@@ -296,12 +369,12 @@ impl PluginsModule {
                                                                 .show(ui);
                                                         }
                                                     });
-                                                }
-                                            });
-                                            ui.add_space(8.0);
-                                        }
-                                    },
-                                );
+                                                });
+                                                ui.add_space(8.0);
+                                            }
+                                        },
+                                    );
+                                }
                             });
                         if !plugin.builtin {
                             bottom_bar(ui, theme, "", |ui| {
@@ -319,40 +392,53 @@ impl PluginsModule {
             },
         );
         self.market_tab = market;
-        self.market_selected = market_selected;
+        if self.market_selected != market_selected {
+            self.market_selected = market_selected;
+            self.market_ui.log = None;
+        }
+        if market_refresh {
+            self.market.reset();
+            self.market_refresh = true;
+        }
         if let Some(action) = market_action {
             match action {
                 super::MarketAction::Install {
                     source_id,
                     id,
+                    name,
                     overwrite,
                 } => {
-                    match ctx
-                        .api
-                        .install_market_overwrite(&source_id, "plugin", &id, overwrite)
+                    if self
+                        .market_ui
+                        .install(ctx, "plugin", &source_id, &id, &name, overwrite)
                     {
-                        Ok(()) => ctx.toasts.success(
-                            ctx.ctx,
-                            crate::i18n::tr(if overwrite {
-                                "已重新安装"
-                            } else {
-                                "已安装"
-                            }),
-                        ),
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+                        self.plugins.reset();
+                        self.market.reset();
+                        self.market_refresh = true;
                     }
-                    self.plugins.reset();
-                    self.market.reset();
                 }
-                super::MarketAction::Uninstall { id } => {
-                    match ctx.api.uninstall_market_item("plugin", &id) {
-                        Ok(()) => ctx.toasts.success(ctx.ctx, crate::i18n::tr("已卸载")),
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
-                    }
-                    self.plugins.reset();
-                    self.market.reset();
+                super::MarketAction::Uninstall {
+                    id,
+                    name,
+                    source_id,
+                    has_uninstall_deps,
+                } => {
+                    self.market_ui.request_uninstall(
+                        "plugin",
+                        &id,
+                        &name,
+                        &source_id,
+                        has_uninstall_deps,
+                    );
                 }
+                super::MarketAction::ViewInstalled { .. } => {}
+                super::MarketAction::CloseLog => self.market_ui.log = None,
             }
+        }
+        if self.market_ui.confirm_uninstall(ui, ctx) {
+            self.plugins.reset();
+            self.market.reset();
+            self.market_refresh = true;
         }
         if refresh {
             self.plugins.reset();
@@ -426,8 +512,17 @@ impl PluginsModule {
             },
             author: super::dto::PluginAuthor {
                 name: "Danmo".to_owned(),
+                ..Default::default()
             },
             installed_at: "2026-08-23T13:08:12Z".to_owned(),
         }]);
+    }
+}
+
+fn dash(value: &str) -> &str {
+    if value.is_empty() {
+        "-"
+    } else {
+        value
     }
 }

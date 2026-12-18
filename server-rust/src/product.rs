@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use agent_core::{AgentEvent, RunResult, SubmitRun};
+use agent_core::{JournalEntry, RunResult, SubmitRun, TimelineItem, TimelineQuery};
 use danmo_agent::{AgentError, EmbeddedAgent};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,7 @@ fn is_zero_file_bytes(value: &i64) -> bool {
     *value == 0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductStreamEvent {
     pub seq: u64,
@@ -83,6 +83,146 @@ pub struct ProductStreamEvent {
     pub payload: Value,
     pub created_at: String,
 }
+pub fn presentation_events(items: Vec<TimelineItem>) -> Vec<ProductStreamEvent> {
+    let mut events = Vec::new();
+    for item in items {
+        let cursor = item.cursor.parse::<u64>().unwrap_or_default();
+        let created_at = OffsetDateTime::from_unix_timestamp(item.occurred_at as i64 / 1_000_000)
+            .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+            .format(&Rfc3339)
+            .unwrap_or_default();
+        let base = ProductStreamEvent {
+            session_id: item.session_id,
+            turn_id: item.turn_id,
+            created_at,
+            ..Default::default()
+        };
+        match item.kind.as_str() {
+            "assistant" => {
+                for block in item.blocks {
+                    let kind = match block.kind.as_str() {
+                        "thinking" => "agent.thinking",
+                        "text" => "agent.message",
+                        _ => continue,
+                    };
+                    let offset = if kind == "agent.thinking" { 0 } else { 1 };
+                    events.push(ProductStreamEvent {
+                        seq: cursor.saturating_mul(4).saturating_add(offset),
+                        kind: kind.into(),
+                        payload: serde_json::json!({"text":block.text.unwrap_or_default()}),
+                        ..base.clone()
+                    });
+                }
+            }
+            "user" => events.push(ProductStreamEvent {
+                seq: cursor.saturating_mul(4),
+                kind: "user.message".into(),
+                payload: item.payload.unwrap_or_default(),
+                ..base
+            }),
+            _ => events.push(ProductStreamEvent {
+                seq: cursor.saturating_mul(4),
+                kind: item.kind,
+                payload: item.payload.unwrap_or_default(),
+                ..base
+            }),
+        }
+    }
+    events
+}
+
+pub fn session_presentation_events(
+    agent: &EmbeddedAgent,
+    session_id: &str,
+) -> Result<Vec<ProductStreamEvent>, ProductError> {
+    let mut after = Some(0);
+    let mut items = Vec::new();
+    loop {
+        let page = agent.timeline(TimelineQuery {
+            session_id: session_id.into(),
+            after,
+            before: None,
+            limit: 500,
+            run_id: None,
+        })?;
+        let count = page.items.len();
+        items.extend(page.items);
+        if !page.page.has_newer || count == 0 {
+            break;
+        }
+        after = page
+            .page
+            .newer_cursor
+            .and_then(|cursor| cursor.parse::<u64>().ok());
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(presentation_events(items))
+}
+
+pub fn session_presentation_events_since(
+    agent: &EmbeddedAgent,
+    session_id: &str,
+    since: u64,
+) -> Result<Vec<ProductStreamEvent>, ProductError> {
+    let mut after = Some(since / 4);
+    let mut items = Vec::new();
+    loop {
+        let page = agent.timeline(TimelineQuery {
+            session_id: session_id.into(),
+            after,
+            before: None,
+            limit: 500,
+            run_id: None,
+        })?;
+        let has_more = page.page.has_newer;
+        let next = page
+            .page
+            .newer_cursor
+            .and_then(|cursor| cursor.parse::<u64>().ok());
+        items.extend(page.items);
+        if !has_more || next.is_none() || next == after {
+            break;
+        }
+        after = next;
+    }
+    Ok(presentation_events(items)
+        .into_iter()
+        .filter(|event| event.seq > since)
+        .collect())
+}
+
+pub fn run_presentation_events(
+    agent: &EmbeddedAgent,
+    run_id: &str,
+) -> Result<Vec<ProductStreamEvent>, ProductError> {
+    let run = agent.get(run_id)?;
+    let session_id = run.request.external_session_id;
+    let mut after = Some(0);
+    let mut items = Vec::new();
+    loop {
+        let page = agent.timeline(TimelineQuery {
+            session_id: session_id.clone(),
+            after,
+            before: None,
+            limit: 500,
+            run_id: Some(run_id.into()),
+        })?;
+        let has_more = page.page.has_newer;
+        let next = page
+            .page
+            .newer_cursor
+            .and_then(|cursor| cursor.parse::<u64>().ok());
+        items.extend(page.items);
+        if !has_more || next.is_none() || next == after {
+            break;
+        }
+        after = next;
+    }
+    Ok(presentation_events(items))
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionCompactionConfig {
     pub enabled: bool,
@@ -127,24 +267,38 @@ pub struct UpdateSessionRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CreateSessionRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub content: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub project_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub title: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub plan_mode: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub skip_auto_title: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub attachments: Vec<agent_core::AgentAttachment>,
     #[serde(default)]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub snapshot_paths: Vec<String>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SendMessageRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub user_input: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub attachments: Vec<agent_core::AgentAttachment>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub snapshot_paths: Vec<String>,
 }
 
@@ -231,7 +385,6 @@ pub enum ProductError {
 pub struct ProductStore {
     pub(crate) conn: Mutex<Connection>,
     approval_notifications: tokio::sync::watch::Sender<u64>,
-    event_notifications: tokio::sync::watch::Sender<u64>,
     approval_scopes: Mutex<std::collections::HashMap<String, String>>,
     pub(crate) ask_waiters:
         Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
@@ -302,24 +455,6 @@ impl ProductStore {
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(session_id) REFERENCES product_sessions(id)
             );
-            CREATE TABLE IF NOT EXISTS product_stream_events (
-                session_id TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                turn_id TEXT NOT NULL,
-                agent_run_id TEXT NOT NULL,
-                agent_event_seq INTEGER NOT NULL,
-                type TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY(session_id, seq),
-                UNIQUE(agent_run_id, agent_event_seq)
-            );
-            CREATE TABLE IF NOT EXISTS event_inbox (
-                agent_run_id TEXT NOT NULL,
-                agent_event_seq INTEGER NOT NULL,
-                projected_at TEXT NOT NULL,
-                PRIMARY KEY(agent_run_id, agent_event_seq)
-            );
             CREATE TABLE IF NOT EXISTS product_pending_messages (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -384,11 +519,9 @@ impl ProductStore {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         let (approval_notifications, _) = tokio::sync::watch::channel(0);
-        let (event_notifications, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             conn: Mutex::new(conn),
             approval_notifications,
-            event_notifications,
             approval_scopes: Mutex::new(std::collections::HashMap::new()),
             ask_waiters: Mutex::new(std::collections::HashMap::new()),
         })
@@ -396,11 +529,9 @@ impl ProductStore {
     pub fn in_memory() -> Result<Self, ProductError> {
         let conn = Connection::open_in_memory()?;
         let (approval_notifications, _) = tokio::sync::watch::channel(0);
-        let (event_notifications, _) = tokio::sync::watch::channel(0);
         let store = Self {
             conn: Mutex::new(conn),
             approval_notifications,
-            event_notifications,
             approval_scopes: Mutex::new(std::collections::HashMap::new()),
             ask_waiters: Mutex::new(std::collections::HashMap::new()),
         };
@@ -415,8 +546,6 @@ impl ProductStore {
             CREATE TABLE product_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, directory TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE product_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT NOT NULL, agent_id TEXT NOT NULL, model_id TEXT NOT NULL, plan_mode INTEGER NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE product_turns (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL, agent_id TEXT NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL, nested INTEGER NOT NULL, agent_run_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
-            CREATE TABLE product_stream_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, turn_id TEXT NOT NULL, agent_run_id TEXT NOT NULL, agent_event_seq INTEGER NOT NULL, type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(session_id, seq), UNIQUE(agent_run_id, agent_event_seq));
-            CREATE TABLE event_inbox (agent_run_id TEXT NOT NULL, agent_event_seq INTEGER NOT NULL, projected_at TEXT NOT NULL, PRIMARY KEY(agent_run_id, agent_event_seq));
             CREATE TABLE product_approvals (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, agent_run_id TEXT NOT NULL, tool_name TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT);
             CREATE TABLE product_pending_messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL, attachments_json TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, agent_id TEXT NOT NULL, model_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE INDEX product_pending_session_order ON product_pending_messages(session_id, status, position, created_at);
@@ -931,20 +1060,12 @@ impl ProductStore {
         let mut conn = self.conn.lock().expect("product store lock");
         let tx = conn.transaction()?;
         tx.execute(
-            "DELETE FROM event_inbox WHERE agent_run_id IN (SELECT agent_run_id FROM product_turns WHERE session_id = ?1)",
-            [id],
-        )?;
-        tx.execute(
             "DELETE FROM product_file_changes WHERE session_id = ?1",
             [id],
         )?;
         tx.execute("DELETE FROM product_approvals WHERE session_id = ?1", [id])?;
         tx.execute(
             "DELETE FROM product_pending_messages WHERE session_id = ?1",
-            [id],
-        )?;
-        tx.execute(
-            "DELETE FROM product_stream_events WHERE session_id = ?1",
             [id],
         )?;
         tx.execute("DELETE FROM product_turns WHERE session_id = ?1", [id])?;
@@ -1060,105 +1181,6 @@ impl ProductStore {
         )?;
         Ok(())
     }
-    pub fn project_event(&self, event: &AgentEvent) -> Result<bool, ProductError> {
-        let turn = self.turn_by_run(&event.run_id)?;
-        let mut conn = self.conn.lock().expect("product store lock");
-        let tx = conn.transaction()?;
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO event_inbox(agent_run_id, agent_event_seq, projected_at) VALUES (?1, ?2, ?3)",
-            params![event.run_id, event.seq, now()],
-        )?;
-        if inserted == 0 {
-            return Ok(false);
-        }
-        let seq: u64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM product_stream_events",
-            [],
-            |row| row.get(0),
-        )?;
-        let payload = normalize_projected_payload(&tx, &turn, event)?;
-        tx.execute(
-            "INSERT INTO product_stream_events(session_id, seq, turn_id, agent_run_id, agent_event_seq, type, payload_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![turn.session_id, seq, turn.id, event.run_id, event.seq, event.kind, serde_json::to_string(&payload)?, now()],
-        )?;
-        crate::file_changes::record_file_changes(&tx, &turn, event)?;
-        tx.commit()?;
-        let next = self.event_notifications.borrow().wrapping_add(1);
-        self.event_notifications.send_replace(next);
-        Ok(true)
-    }
-    pub fn event_notifications(&self) -> tokio::sync::watch::Sender<u64> {
-        self.event_notifications.clone()
-    }
-    pub fn events(
-        &self,
-        session_id: &str,
-        since: u64,
-    ) -> Result<Vec<ProductStreamEvent>, ProductError> {
-        let conn = self.conn.lock().expect("product store lock");
-        let mut statement = conn.prepare(
-            "SELECT seq, type, session_id, turn_id, payload_json, created_at FROM product_stream_events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq",
-        )?;
-        let rows = statement.query_map(params![session_id, since], |row| {
-            let payload: String = row.get(4)?;
-            Ok(ProductStreamEvent {
-                seq: row.get(0)?,
-                kind: row.get(1)?,
-                session_id: row.get(2)?,
-                turn_id: row.get(3)?,
-                payload: parse_json(4, &payload)?,
-                created_at: row.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    }
-}
-
-fn normalize_projected_payload(
-    tx: &rusqlite::Transaction<'_>,
-    turn: &ProductTurn,
-    event: &agent_core::AgentEvent,
-) -> Result<Value, ProductError> {
-    let mut payload = event.payload.clone();
-    match event.kind.as_str() {
-        "llm.usage" => {
-            if let Some(object) = payload.as_object_mut() {
-                let session_model: Option<String> = tx
-                    .query_row(
-                        "SELECT model_id FROM product_sessions WHERE id=?1",
-                        [&turn.session_id],
-                        |row| row.get(0),
-                    )
-                    .ok();
-                if let Some(model) = session_model.filter(|value| !value.is_empty()) {
-                    object.insert("model".into(), Value::String(model));
-                }
-                for key in [
-                    "promptTokens",
-                    "completionTokens",
-                    "totalTokens",
-                    "cacheReadTokens",
-                    "cacheCreationTokens",
-                ] {
-                    if object.get(key).and_then(Value::as_i64) == Some(0) {
-                        object.remove(key);
-                    }
-                }
-                for key in ["model", "agentId"] {
-                    if object.get(key).and_then(Value::as_str) == Some("") {
-                        object.remove(key);
-                    }
-                }
-            }
-        }
-        "turn.started" | "turn.ended" | "turn.failed" => {
-            if let Some(object) = payload.as_object_mut() {
-                object.insert("turnId".into(), Value::String(turn.id.clone()));
-            }
-        }
-        _ => {}
-    }
-    Ok(payload)
 }
 
 #[derive(Clone)]
@@ -1203,6 +1225,10 @@ impl ProductManager {
             )),
         }
     }
+    pub fn agent(&self) -> &EmbeddedAgent {
+        &self.agent
+    }
+
     pub fn with_projects(mut self, projects: crate::project::ProjectManager) -> Self {
         self.projects = Some(projects);
         self
@@ -1264,8 +1290,10 @@ impl ProductManager {
     }
     pub async fn create_session(
         &self,
-        request: CreateSessionRequest,
+        mut request: CreateSessionRequest,
     ) -> Result<ProductSession, ProductError> {
+        request.attachments = crate::attachments::normalize_user_attachments(&request.attachments)
+            .map_err(ProductError::Invalid)?;
         if request.content.trim().is_empty() && request.attachments.is_empty() {
             return Err(ProductError::Invalid(
                 "content or attachments required".into(),
@@ -1346,6 +1374,7 @@ impl ProductManager {
         Ok(session)
     }
     pub fn delete_session(&self, id: &str) -> Result<(), ProductError> {
+        self.agent.delete_session(id)?;
         self.store.delete_session_cascade(id)
     }
     pub fn list_sessions(&self) -> Result<Vec<ProductSession>, ProductError> {
@@ -1354,8 +1383,15 @@ impl ProductManager {
     pub async fn send_message(
         &self,
         session_id: &str,
-        request: SendMessageRequest,
+        mut request: SendMessageRequest,
     ) -> Result<String, ProductError> {
+        if request.model_id.trim().is_empty() {
+            self.store
+                .session(session_id)
+                .map_err(|_| ProductError::NotFound("record not found".into()))?;
+        }
+        request.attachments = crate::attachments::normalize_user_attachments(&request.attachments)
+            .map_err(ProductError::Invalid)?;
         if request.user_input.trim().is_empty() && request.attachments.is_empty() {
             return Err(ProductError::Invalid(
                 "userInput or attachments required".into(),
@@ -1429,42 +1465,6 @@ impl ProductManager {
             }
         });
     }
-    fn history(
-        &self,
-        session_id: &str,
-        checkpoint: Option<&agent_core::AgentCheckpoint>,
-    ) -> Result<Vec<agent_core::AgentMessage>, ProductError> {
-        let retain_from = checkpoint
-            .map(|value| value.retain_from_turn_id.as_str())
-            .unwrap_or_default();
-        let retain_skip = checkpoint
-            .map(|value| value.retain_skip_messages)
-            .unwrap_or(0);
-        let mut turns = self
-            .store
-            .list_turns(session_id)?
-            .into_iter()
-            .filter(|turn| !turn.nested)
-            .collect::<Vec<_>>();
-        turns.sort_by(|left, right| left.id.cmp(&right.id));
-        let mut history = vec![];
-        for turn in turns {
-            if !retain_from.is_empty() && turn.id.as_str() < retain_from {
-                continue;
-            }
-            let mut messages =
-                danmo_agent::turn_log_to_history(&self.agent.turn_log(&turn.agent_run_id)?);
-            if turn.id == retain_from && retain_skip > 0 {
-                if retain_skip >= messages.len() {
-                    continue;
-                }
-                messages = messages.into_iter().skip(retain_skip).collect();
-            }
-            let messages = danmo_agent::keep_complete_turn_pairs(messages);
-            history.extend(messages);
-        }
-        Ok(history)
-    }
     async fn maybe_compact(
         &self,
         session_id: &str,
@@ -1492,8 +1492,9 @@ impl ProductManager {
             if !retain_from.is_empty() && turn.id.as_str() < retain_from {
                 continue;
             }
-            let messages =
-                danmo_agent::turn_log_to_history(&self.agent.turn_log(&turn.agent_run_id)?);
+            let messages = danmo_agent::model_history_to_messages(
+                &self.agent.model_history(&turn.agent_run_id)?,
+            );
             let start = if turn.id == retain_from && retain_skip > 0 {
                 if retain_skip >= messages.len() {
                     continue;
@@ -1569,15 +1570,6 @@ impl ProductManager {
             })
             .await?;
         crate::file_changes::update_checkpoint(&self.agent, &self.store, &run_id, &mut updated)?;
-        if let Some(event) = self
-            .agent
-            .events(&run_id, 0)?
-            .into_iter()
-            .rev()
-            .find(|event| event.kind == "context.compacted")
-        {
-            self.project_event(&event)?;
-        }
         Ok(Some(updated))
     }
 
@@ -1697,7 +1689,7 @@ impl ProductManager {
                     definition.mode.clone(),
                     agents.system_prompt(&definition)?,
                     definition.skill_ids.clone().unwrap_or_default(),
-                    definition.steps,
+                    definition.steps.max(0) as usize,
                     agents.tool_grants(&definition, &self.tool_grants),
                 ),
                 _ => {
@@ -1737,7 +1729,6 @@ impl ProductManager {
                 let _ = review.snapshot_paths(&turn.project_id, &turn.session_id, &turn.id, &paths);
             }
         }
-        let history = self.history(&turn.session_id, checkpoint.as_ref())?;
         let accepted = self
             .agent
             .submit(SubmitRun {
@@ -1772,7 +1763,6 @@ impl ProductManager {
                 max_steps,
                 plan_mode,
                 goal,
-                history,
                 attachments: request.attachments,
                 ..Default::default()
             })
@@ -1785,13 +1775,13 @@ impl ProductManager {
         self.spawn_projection(turn.id.clone(), turn.agent_run_id.clone());
         Ok(turn.id)
     }
-    fn project_event(&self, event: &AgentEvent) -> Result<bool, ProductError> {
+    fn project_event(&self, event: &JournalEntry) -> Result<bool, ProductError> {
         project_agent_event(&self.agent, &self.store, event)
     }
     fn spawn_projection(&self, _turn_id: String, run_id: String) {
         let this = self.clone();
         tokio::spawn(async move {
-            match this.agent.subscribe(&run_id, 0) {
+            match this.agent.subscribe_journal(&run_id, 0) {
                 Ok(events) => {
                     tokio::pin!(events);
                     use futures_util::StreamExt;
@@ -2069,35 +2059,13 @@ fn find_keep_start(messages: &[agent_core::AgentMessage], cut_tokens: usize) -> 
 
 pub(crate) fn project_agent_event(
     agent: &EmbeddedAgent,
-    store: &Arc<ProductStore>,
-    event: &AgentEvent,
+    _store: &Arc<ProductStore>,
+    event: &JournalEntry,
 ) -> Result<bool, ProductError> {
-    let projected = store.project_event(event)?;
-    if projected && event.kind == "tool.running" && event.payload["name"] == "ask_user" {
-        let call_id = event.payload["callId"].as_str().unwrap_or_default();
-        let input = event
-            .payload
-            .get("input")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        let mut payload = serde_json::json!({
-            "askId":call_id,
-            "callId":call_id,
-            "question":input.get("question").cloned().unwrap_or_else(|| serde_json::json!("")),
-        });
-        if let Some(options) = input.get("options") {
-            payload["options"] = options.clone();
-        }
-        if let Some(default_option) = input.get("defaultOption") {
-            payload["defaultOption"] = default_option.clone();
-        }
-        if let Some(form_fields) = input.get("form_fields") {
-            payload["formFields"] = form_fields.clone();
-        }
-        agent.publish_event(&event.run_id, "ask_user.pending", payload)?;
-    }
-    agent.acknowledge_event(&event.run_id, event.seq)?;
-    Ok(projected)
+    // UI history is read directly from event_journal; delivery acknowledgement
+    // is the only work left in the per-run projection task.
+    agent.acknowledge_event(&event.run_id, event.run_seq)?;
+    Ok(true)
 }
 
 fn ensure_column(
@@ -2148,15 +2116,7 @@ fn turn_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductTurn> {
         agent_run_id: row.get(7)?,
     })
 }
-fn parse_json<T: serde::de::DeserializeOwned>(index: usize, value: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(value).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(
-            index,
-            rusqlite::types::Type::Text,
-            Box::new(error),
-        )
-    })
-}
+
 pub(crate) fn format_turn_context(work_dir: &Path, model_id: &str) -> String {
     let current = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     let date = current.date();
@@ -2313,8 +2273,7 @@ mod tests {
         assert!(request.contains("second goal"));
         assert!(!request.contains("first goal"));
         for _ in 0..100 {
-            if store
-                .events(&session.id, 0)
+            if crate::product::session_presentation_events(&agent, &session.id)
                 .unwrap()
                 .iter()
                 .any(|event| event.kind == "context.compacted")
@@ -2323,11 +2282,12 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert!(store
-            .events(&session.id, 0)
-            .unwrap()
-            .iter()
-            .any(|event| { event.kind == "context.compacted" && event.turn_id == second.id }));
+        assert!(
+            crate::product::session_presentation_events(&agent, &session.id)
+                .unwrap()
+                .iter()
+                .any(|event| { event.kind == "context.compacted" && event.turn_id == second.id })
+        );
     }
 
     #[tokio::test]

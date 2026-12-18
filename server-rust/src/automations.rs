@@ -4,9 +4,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::json::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -77,16 +77,27 @@ pub struct Automation {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpsertAutomationRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub description: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub enabled: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub trigger: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub schedule: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub event_type: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub webhook_path: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub project_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub model_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub prompt: String,
 }
 
@@ -197,7 +208,7 @@ impl AutomationManager {
         } else {
             request.trigger
         };
-        let now = crate::product::now();
+        let now = crate::llm_config::now_rfc3339();
         let mut automation = Automation {
             id,
             name: request.name,
@@ -250,7 +261,7 @@ impl AutomationManager {
         if !request.prompt.is_empty() {
             existing.prompt = request.prompt;
         }
-        existing.updated_at = crate::product::now();
+        existing.updated_at = crate::llm_config::now_rfc3339();
         if existing.trigger == "schedule" && !existing.schedule.is_empty() {
             existing.next_run_at = next_recorded_run(&existing.schedule);
         }
@@ -266,7 +277,7 @@ impl AutomationManager {
         let conn = self.inner.db.lock().expect("automation db lock");
         let mut automation = get_conn(&conn, id)?;
         automation.enabled = !automation.enabled;
-        automation.updated_at = crate::product::now();
+        automation.updated_at = crate::llm_config::now_rfc3339();
         upsert_conn(&conn, &automation)?;
         Ok(automation)
     }
@@ -322,7 +333,7 @@ impl AutomationManager {
             automation.agent_id.clone()
         };
         let title = format!("Automation: {}", automation.name);
-        automation.last_run_at = crate::product::now();
+        automation.last_run_at = crate::llm_config::now_rfc3339();
         let created = products
             .create_session(crate::product::CreateSessionRequest {
                 title,
@@ -487,7 +498,11 @@ fn unique_automation_id(conn: &Connection) -> Result<String, AutomationError> {
 }
 
 fn format_rfc3339(value: OffsetDateTime) -> String {
-    value.format(&Rfc3339).unwrap_or_default()
+    value
+        .replace_nanosecond(0)
+        .unwrap_or(value)
+        .format(&Rfc3339)
+        .unwrap_or_default()
 }
 fn next_recorded_run(schedule: &str) -> String {
     let local_now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
@@ -592,9 +607,9 @@ pub(crate) async fn run_automation(
     let manager = manager_or_unavailable(&state)?;
     manager.run_now(&id).await.map(Json).map_err(bad_request)
 }
-pub(crate) async fn automation_webhook(
-    State(state): State<crate::AppState>,
-    AxumPath(path): AxumPath<String>,
+async fn automation_webhook_impl(
+    state: crate::AppState,
+    path: &str,
 ) -> Result<Json<Automation>, crate::ApiError> {
     let manager = manager_or_unavailable(&state)?;
     let raw = path.trim_start_matches('/');
@@ -612,6 +627,19 @@ pub(crate) async fn automation_webhook(
         .await
         .map(Json)
         .map_err(internal)
+}
+
+pub(crate) async fn automation_webhook(
+    State(state): State<crate::AppState>,
+    AxumPath(path): AxumPath<String>,
+) -> Result<Json<Automation>, crate::ApiError> {
+    automation_webhook_impl(state, &path).await
+}
+
+pub(crate) async fn automation_webhook_empty(
+    State(state): State<crate::AppState>,
+) -> Result<Json<Automation>, crate::ApiError> {
+    automation_webhook_impl(state, "").await
 }
 fn internal(error: AutomationError) -> crate::ApiError {
     crate::ApiError::internal(error.to_string())

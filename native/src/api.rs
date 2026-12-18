@@ -38,38 +38,38 @@ pub struct SessionDto {
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub description: String,
     /// `primary` agents can own a session; `subagent` experts cannot.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub mode: String,
     #[serde(default)]
     pub builtin: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub source: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub market_source: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub category: String,
     #[serde(default)]
     pub steps: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub persona: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub system_prompt: String,
     #[serde(default)]
     pub can_delegate: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub skill_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub knowledge_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub tools: Vec<ToolBinding>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub mcp_servers: Vec<String>,
 }
 
@@ -77,9 +77,11 @@ pub struct AgentDto {
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolBinding {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub tool_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub mcp_server: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub risk_level: String,
 }
 
@@ -151,6 +153,8 @@ pub struct UsageAgents {
 pub struct UsageRow {
     #[serde(default)]
     pub ref_id: String,
+    #[serde(default)]
+    pub project_id: String,
     #[serde(default)]
     pub session_id: String,
     #[serde(default)]
@@ -403,53 +407,131 @@ pub struct GitFileChangeDto {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketCatalogDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub items: Vec<MarketListingDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketListingDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub source_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub source_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub author: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub license: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub category: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub keywords: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub compatibility: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub updated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub skill_deps: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub connector_deps: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub deps: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
     pub uninstall_deps: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub installed: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSourceDto {
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub platform: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub repo: String,
+    #[serde(
+        rename = "ref",
+        default,
+        deserialize_with = "crate::modules::dto::null_default"
+    )]
+    pub ref_: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub catalog_path: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub priority: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorDepsRunDto {
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub connector_id: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub script: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub log: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub phase: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallMarketResultDto {
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub source_id: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub version: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub installed: Vec<String>,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub deps_runs: Vec<ConnectorDepsRunDto>,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub deps_script: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub deps_log: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallMarketResultDto {
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub cleanup_runs: Vec<ConnectorDepsRunDto>,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub cleanup_script: String,
+    #[serde(default, deserialize_with = "crate::modules::dto::null_default")]
+    pub cleanup_log: String,
 }
 
 /// Search config from `GET /search/config`.
@@ -593,7 +675,7 @@ pub struct TurnDto {
     pub nested: bool,
 }
 
-/// Buffered stream event from `GET /sessions/:id/events/poll`.
+/// Native presentation event adapted from the v2 session Timeline.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventDto {
@@ -611,6 +693,104 @@ pub struct EventDto {
     pub payload: serde_json::Value,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// Stable v2 Journal cursor. seq is only a local presentation ordering key.
+    #[serde(default)]
+    pub cursor: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelineItemDto {
+    id: String,
+    cursor: String,
+    session_id: String,
+    run_id: String,
+    #[serde(default)]
+    turn_id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    occurred_at: i64,
+    #[serde(default)]
+    blocks: Vec<TimelineBlockDto>,
+    #[serde(default)]
+    payload: Option<serde_json::Value>,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelineBlockDto {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelinePageDto {
+    #[serde(default)]
+    items: Vec<TimelineItemDto>,
+    #[serde(default)]
+    page: TimelinePageInfoDto,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelinePageInfoDto {
+    #[serde(default)]
+    has_older: bool,
+    #[serde(default)]
+    older_cursor: Option<String>,
+}
+
+fn timeline_events(item: TimelineItemDto) -> Vec<EventDto> {
+    let cursor = item.cursor.parse::<i64>().unwrap_or_default();
+    let created_at = time::OffsetDateTime::from_unix_timestamp(item.occurred_at / 1_000_000)
+        .ok()
+        .and_then(|value| {
+            value
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        });
+    let base = EventDto {
+        session_id: item.session_id,
+        turn_id: (!item.turn_id.is_empty()).then_some(item.turn_id),
+        run_id: (!item.run_id.is_empty()).then_some(item.run_id),
+        created_at,
+        cursor: item.cursor,
+        ..Default::default()
+    };
+    let mut events = Vec::new();
+    match item.kind.as_str() {
+        "assistant" => {
+            for block in item.blocks {
+                let kind = match block.kind.as_str() {
+                    "thinking" => "agent.thinking",
+                    "text" => "agent.message",
+                    _ => continue,
+                };
+                let index = if kind == "agent.thinking" { 0 } else { 1 };
+                events.push(EventDto {
+                    seq: cursor.saturating_mul(4).saturating_add(index),
+                    kind: kind.into(),
+                    payload: serde_json::json!({"text":block.text.unwrap_or_default()}),
+                    ..base.clone()
+                });
+            }
+        }
+        "user" => events.push(EventDto {
+            seq: cursor.saturating_mul(4),
+            kind: "user.message".into(),
+            payload: item.payload.unwrap_or_default(),
+            ..base
+        }),
+        _ => events.push(EventDto {
+            seq: cursor.saturating_mul(4),
+            kind: item.kind,
+            payload: item.payload.unwrap_or_default(),
+            ..base
+        }),
+    }
+    let _ = item.id;
+    events
 }
 
 /// Queued user message from `GET /sessions/:id/pending`.
@@ -859,8 +1039,17 @@ impl Api {
         self.get("/market/catalog")
     }
 
+    pub fn market_catalog_refresh(&self) -> Result<MarketCatalogDto, String> {
+        self.get("/market/catalog?refresh=1")
+    }
+
+    pub fn market_sources(&self) -> Result<Vec<MarketSourceDto>, String> {
+        self.get("/market/sources")
+    }
+
     pub fn install_market(&self, source_id: &str, kind: &str, id: &str) -> Result<(), String> {
         self.install_market_overwrite(source_id, kind, id, false)
+            .map(|_| ())
     }
 
     pub fn install_market_overwrite(
@@ -869,8 +1058,8 @@ impl Api {
         kind: &str,
         id: &str,
         overwrite: bool,
-    ) -> Result<(), String> {
-        self.post_action_value(
+    ) -> Result<InstallMarketResultDto, String> {
+        self.post_json_typed(
             "/market/install",
             serde_json::json!({
                 "sourceId": source_id,
@@ -910,10 +1099,13 @@ impl Api {
 
     // ------------------------------------------------------------- agents
 
-    pub fn save_agent(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+    pub fn save_agent(&self, id: Option<&str>, body: serde_json::Value) -> Result<String, String> {
         match id {
-            Some(id) => self.put_action(&format!("/agents/{id}"), body),
-            None => self.post_action_value("/agents", body),
+            Some(id) => {
+                self.put_action(&format!("/agents/{id}"), body)?;
+                Ok(id.to_owned())
+            }
+            None => self.post_action_id("/agents", body),
         }
     }
 
@@ -1034,8 +1226,8 @@ impl Api {
 
     // ---------------------------------------------------------- knowledge
 
-    pub fn create_base(&self, name: &str, description: &str) -> Result<(), String> {
-        self.post_action_value(
+    pub fn create_base(&self, name: &str, description: &str) -> Result<String, String> {
+        self.post_action_id(
             "/knowledge/bases",
             serde_json::json!({ "name": name, "description": description }),
         )
@@ -1052,8 +1244,8 @@ impl Api {
         self.delete_url(&format!("/knowledge/bases/{id}"))
     }
 
-    pub fn create_doc(&self, kb_id: &str, title: &str, content: &str) -> Result<(), String> {
-        self.post_action_value(
+    pub fn create_doc(&self, kb_id: &str, title: &str, content: &str) -> Result<String, String> {
+        self.post_action_id(
             &format!("/knowledge/bases/{kb_id}/docs"),
             serde_json::json!({ "title": title, "content": content }),
         )
@@ -1072,10 +1264,13 @@ impl Api {
 
     // ------------------------------------------------------------- skills
 
-    pub fn save_skill(&self, id: Option<&str>, body: serde_json::Value) -> Result<(), String> {
+    pub fn save_skill(&self, id: Option<&str>, body: serde_json::Value) -> Result<String, String> {
         match id {
-            Some(id) => self.put_action(&format!("/skills/{id}"), body),
-            None => self.post_action_value("/skills", body),
+            Some(id) => {
+                self.put_action(&format!("/skills/{id}"), body)?;
+                Ok(id.to_owned())
+            }
+            None => self.post_action_id("/skills", body),
         }
     }
 
@@ -1149,11 +1344,26 @@ impl Api {
         )
     }
 
-    pub fn uninstall_market_item(&self, kind: &str, id: &str) -> Result<(), String> {
-        self.post_action_value(
-            "/market/uninstall",
-            serde_json::json!({ "kind": kind, "id": id }),
-        )
+    pub fn uninstall_market_item(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<UninstallMarketResultDto, String> {
+        self.uninstall_market_item_opts(kind, id, false, "")
+    }
+
+    pub fn uninstall_market_item_opts(
+        &self,
+        kind: &str,
+        id: &str,
+        run_cleanup: bool,
+        source_id: &str,
+    ) -> Result<UninstallMarketResultDto, String> {
+        let mut body = serde_json::json!({ "kind": kind, "id": id, "runCleanup": run_cleanup });
+        if !source_id.is_empty() {
+            body["sourceId"] = serde_json::Value::String(source_id.to_owned());
+        }
+        self.post_json_typed("/market/uninstall", body)
     }
 
     pub fn save_mcp_server(
@@ -1266,6 +1476,24 @@ impl Api {
         }
     }
 
+    fn put_json_typed<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<T, String> {
+        let url = format!("{}{}", self.base, path);
+        match self.agent.put(&url).send_json(body) {
+            Ok(response) => response
+                .into_json::<T>()
+                .map_err(|error| format!("解析响应失败：{error}")),
+            Err(ureq::Error::Status(code, response)) => {
+                let detail = response.into_string().unwrap_or_default();
+                Err(format!("HTTP {code} {detail}"))
+            }
+            Err(ureq::Error::Transport(error)) => Err(format!("无法连接后端：{error}")),
+        }
+    }
+
     pub fn toggle_model(
         &self,
         config_id: &str,
@@ -1332,14 +1560,19 @@ impl Api {
         &self,
         id: Option<&str>,
         body: serde_json::Value,
-    ) -> Result<String, String> {
+    ) -> Result<crate::modules::dto::Automation, String> {
         match id {
-            Some(id) => {
-                self.put_action(&format!("/automations/{id}"), body)?;
-                Ok(id.to_owned())
-            }
-            None => self.post_action_id("/automations", body),
+            Some(id) => self.put_json_typed(&format!("/automations/{id}"), body),
+            None => self.post_json_typed("/automations", body),
         }
+    }
+
+    pub fn run_automation(&self, id: &str) -> Result<crate::modules::dto::Automation, String> {
+        self.post_json_typed(&format!("/automations/{id}/run"), serde_json::json!({}))
+    }
+
+    pub fn toggle_automation(&self, id: &str) -> Result<crate::modules::dto::Automation, String> {
+        self.post_json_typed(&format!("/automations/{id}/toggle"), serde_json::json!({}))
     }
 
     pub fn delete_automation(&self, id: &str) -> Result<(), String> {
@@ -1424,10 +1657,49 @@ impl Api {
         self.get(&format!("/sessions/{session_id}/turns"))
     }
 
-    /// Buffered events for a session. The control plane may return an empty
-    /// list when the history retention window no longer holds this session.
+    /// Timeline history, adapted into native presentation events. Older pages
+    /// are prepended through opaque cursors without parsing them in the UI.
     pub fn events(&self, session_id: &str) -> Result<Vec<EventDto>, String> {
-        self.get(&format!("/sessions/{session_id}/events/poll?since=0"))
+        let mut before = String::new();
+        let mut pages: Vec<Vec<TimelineItemDto>> = Vec::new();
+        for _ in 0..4 {
+            let url = if before.is_empty() {
+                format!(
+                    "{}/sessions/{session_id}/timeline?limit=500",
+                    self.v2_base()
+                )
+            } else {
+                format!(
+                    "{}/sessions/{session_id}/timeline?limit=500&before={before}",
+                    self.v2_base()
+                )
+            };
+            let page = match self.agent.get(&url).call() {
+                Ok(response) => response
+                    .into_json::<TimelinePageDto>()
+                    .map_err(|error| format!("解析响应失败：{error}"))?,
+                Err(ureq::Error::Status(code, _)) => return Err(format!("HTTP {code}")),
+                Err(ureq::Error::Transport(error)) => {
+                    return Err(format!("无法连接后端：{error}"));
+                }
+            };
+            let older = page
+                .page
+                .older_cursor
+                .filter(|_| page.page.has_older)
+                .filter(|cursor| cursor != &before);
+            pages.push(page.items);
+            let Some(older) = older else {
+                break;
+            };
+            before = older;
+        }
+        Ok(pages
+            .into_iter()
+            .rev()
+            .flatten()
+            .flat_map(timeline_events)
+            .collect())
     }
 
     pub fn pending(&self, session_id: &str) -> Result<Vec<PendingDto>, String> {
@@ -1700,8 +1972,8 @@ impl Api {
         mut on_event: impl FnMut(EventDto),
     ) -> Result<(), String> {
         let url = format!(
-            "{}/sessions/{session_id}/events?since_seq={since}",
-            self.base
+            "{}/sessions/{session_id}/timeline/stream?after={since}",
+            self.v2_base()
         );
         let response = self
             .stream_agent
@@ -1718,8 +1990,10 @@ impl Api {
             let line = line.map_err(|error| format!("SSE 读取失败：{error}"))?;
             if line.is_empty() {
                 if !data.is_empty() {
-                    if let Ok(event) = serde_json::from_str::<EventDto>(&data) {
-                        on_event(event);
+                    if let Ok(item) = serde_json::from_str::<TimelineItemDto>(&data) {
+                        for event in timeline_events(item) {
+                            on_event(event);
+                        }
                     }
                     data.clear();
                 }
@@ -1731,6 +2005,13 @@ impl Api {
             }
         }
         Ok(())
+    }
+
+    fn v2_base(&self) -> String {
+        self.base
+            .strip_suffix("/api/v1")
+            .map(|base| format!("{base}/api/v2"))
+            .unwrap_or_else(|| self.base.clone())
     }
 
     fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {

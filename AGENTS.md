@@ -23,29 +23,44 @@
 | Optional OCI env | `environments/agent-base/` (cli) + `environments/agent-desktop/` (Xvfb+Chromium+noVNC) → CI Release assets; `make build-env-tar` / `make build-env-tar-desktop` |
 | Bundled ripgrep | `scripts/fetch_ripgrep.sh` → `out/rg/<target>/rg` + `~/.danmo-work/bin/rg`; desktop packs stage it into the bundle (`resources/rg/`); `make fetch-ripgrep` locally |
 | First-launch hooks | `scripts/first_launch/{darwin,linux,windows}/` — staged per platform; CodeGraph CLI via **market connector deps scripts** |
-| Native UI | `native/` — Rust + danmo-ui, sessions/SSE/composer (`make dev-native`); packaged app spawns the Go backend sidecar itself (`native/src/backend.rs`) |
+| Native UI | `native/` — Rust + danmo-ui, sessions/SSE/composer (`make dev-native`); Rust backend `server-rust/` is the default API (`make backend`), packaged app spawns the Rust backend sidecar itself (`native/src/backend.rs`) |
 | Native desktop packs | `scripts/pack_native_{macos,linux,windows}.sh` (+ shared `scripts/native_pack_common.sh`) → `out/desktop/native/`; `make pack-native-*` |
-| Dev scripts | `scripts/start_backend.sh`, `scripts/start_web.sh`, `scripts/start_desktop.sh`, `scripts/start_native.sh`, `scripts/stop.sh` |
+| Dev scripts | `scripts/start_rust_backend.sh` (default), `scripts/start_web.sh`, `scripts/start_desktop.sh`, `scripts/start_native.sh`, `scripts/stop.sh`; legacy Go reference `scripts/start_backend.sh` |
 | Paths | `scripts/out_paths.sh` |
 
 ## Commands
 
 ```bash
-make dev-web              # backend :7801 + Vite :5801
-make dev-desktop          # backend + Tauri webview
-make dev-native           # backend + native Rust UI (SSE + composer)
-make backend              # backend only (for debugger)
-make dev-cli              # CLI
-make dev-tui              # TUI
+make dev-web              # Rust backend :7801 + Vite :5801
+make dev-desktop          # Rust backend + Tauri webview (Rust sidecar)
+make dev-native           # Rust backend + native Rust UI (SSE + composer)
+make backend              # Rust backend only (:7801, server-rust + embedded agent)
+make backend-go           # legacy Go reference backend only (:7801)
+make dev-cli              # Go CLI (legacy reference)
+make dev-tui              # Go TUI (legacy reference)
 make stop                 # stop all dev processes
-make test                 # go test ./...
+make test                 # Rust server + native tests (= test-rust)
+make test-rust-server     # cargo test server-rust
+make test-rust-native     # cargo test native
+make fmt-rust             # cargo fmt --check (server-rust + native)
+make clippy-rust          # cargo clippy -D warnings (server-rust + native + sandbox features)
+make check-rust           # fmt-rust + clippy-rust + test-rust
+make test-go              # legacy Go reference tests
 make test-frontend        # this-repo frontend helper scripts only (not product UI Test)
-make test-integration     # integration tests
-make build-all            # out/frontend/dist + out/server/* (3 binaries)
-make build-go             # all 3 Go binaries
-make build-server         # server only
-make build-cli            # cli only
-make build-tui            # tui only
+make test-integration     # legacy Go integration tests
+make build                # out/frontend/dist + Rust server + native shell
+make build-server         # Rust server -> out/server/danmo-work-server
+make build-rust-server    # cargo build server-rust (debug)
+make build-rust-server-release # cargo build server-rust (release)
+make build-native         # cargo build native (debug)
+make build-rust           # Rust server + native shell
+make build-sidecar        # Rust Tauri sidecar
+make build-go             # legacy Go reference binaries (server/cli/tui)
+make build-cli            # legacy Go CLI
+make build-tui            # legacy Go TUI
+make diff-rest            # Go/Rust REST differential
+make diff-turn            # Go/Rust Turn E2E differential
+make diff-sandbox         # Go/Rust sandbox differential
 make build-env-tar        # optional OCI env tar → out/env/*.tar (Release asset; not in app packs)
 make pack-native-macos    # native shell + backend → dmg (macOS; signed/notarized in CI)
 make pack-native-linux    # native shell + backend → AppImage + .deb
@@ -65,7 +80,7 @@ Backend **7801**, frontend **5801** (`78xx` / `58xx`, suffix `01` = Teams). See 
 
 ```
 out/frontend/dist/   # Vite production
-out/server/          # Go binaries (danmo-work, danmo-work-cli, danmo-work-tui)
+out/server/          # Rust server (danmo-work-server) + legacy Go binaries (danmo-work-go, cli, tui)
 out/native/          # native shell: staging/ (backend, rg, first_launch) + cargo/ target
 out/desktop/native/  # native desktop installers (dmg / AppImage+deb / setup.exe+zip)
 out/desktop/bundle/  # Tauri installers (reference web build only)
@@ -139,7 +154,7 @@ On first launch, existing data may be migrated from
 ## Desktop
 
 Releases ship the **native** shell (`native/`, Rust + egui). A packaged app
-carries its own Go backend next to the shell binary and starts/stops it itself:
+carries its own Rust backend (`server-rust`) next to the shell binary and starts/stops it itself:
 
 ```
 macOS    Danmo Work.app/Contents/MacOS/{danmo-work-native, danmo-work-backend, dq-darwin-input}

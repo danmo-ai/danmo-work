@@ -95,19 +95,25 @@ pub struct KnowledgeDoc {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CreateKnowledgeBaseRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub description: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdateKnowledgeBaseRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub description: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpsertKnowledgeDocRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub title: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub content: String,
 }
 
@@ -240,7 +246,7 @@ impl KnowledgeManager {
         let description = meta.get("description").cloned().unwrap_or_default();
         let mut conn = self.inner.db.lock().expect("knowledge db lock");
         if get_base_conn(&conn, &kb_id).is_err() {
-            let timestamp = crate::product::now();
+            let timestamp = crate::llm_config::now_rfc3339();
             conn.execute(
                 "INSERT INTO knowledge_bases(id,name,description,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
                 params![kb_id, name, description, timestamp, timestamp],
@@ -276,7 +282,7 @@ impl KnowledgeManager {
                 continue;
             };
             let title = extract_markdown_title(&content).unwrap_or_else(|| doc_id.clone());
-            let timestamp = crate::product::now();
+            let timestamp = crate::llm_config::now_rfc3339();
             let doc = KnowledgeDoc {
                 id: doc_id,
                 kb_id: kb_id.clone(),
@@ -347,7 +353,7 @@ impl KnowledgeManager {
         }
         let conn = self.inner.db.lock().expect("knowledge db lock");
         let id = unique_id(&conn, "knowledge_bases", "kb")?;
-        let timestamp = crate::product::now();
+        let timestamp = crate::llm_config::now_rfc3339();
         let base = KnowledgeBase {
             id,
             name: name.to_string(),
@@ -377,7 +383,7 @@ impl KnowledgeManager {
         }
         base.name = name.to_string();
         base.description = request.description.trim().to_string();
-        base.updated_at = crate::product::now();
+        base.updated_at = crate::llm_config::now_rfc3339();
         conn.execute(
             "UPDATE knowledge_bases SET name=?2, description=?3, updated_at=?4 WHERE id=?1",
             params![base.id, base.name, base.description, base.updated_at],
@@ -466,7 +472,7 @@ impl KnowledgeManager {
             return Err(KnowledgeError::Invalid("title required".into()));
         }
         let id = unique_id(&conn, "knowledge_docs", "doc")?;
-        let timestamp = crate::product::now();
+        let timestamp = crate::llm_config::now_rfc3339();
         let path = format!("{kb_id}/{id}.md");
         let doc = KnowledgeDoc {
             id,
@@ -505,7 +511,7 @@ impl KnowledgeManager {
             return Err(KnowledgeError::Invalid("title required".into()));
         }
         doc.title = title.to_string();
-        doc.updated_at = crate::product::now();
+        doc.updated_at = crate::llm_config::now_rfc3339();
         if doc.path.is_empty() {
             doc.path = format!("{}/{}.md", doc.kb_id, doc.id);
         }
@@ -753,7 +759,7 @@ fn ensure_default_base_conn(
         chosen.document_count = count_docs_conn(conn, &chosen.id)?;
         return Ok(chosen);
     }
-    let timestamp = crate::product::now();
+    let timestamp = crate::llm_config::now_rfc3339();
     let base = KnowledgeBase {
         id: DEFAULT_KNOWLEDGE_BASE_ID.into(),
         name: "默认知识库".into(),
@@ -877,7 +883,7 @@ fn upsert_doc_meta_conn(conn: &Connection, doc: &KnowledgeDoc) -> Result<(), Kno
 }
 
 fn touch_base_conn(conn: &Connection, kb_id: &str) -> Result<(), KnowledgeError> {
-    let timestamp = crate::product::now();
+    let timestamp = crate::llm_config::now_rfc3339();
     conn.execute(
         "UPDATE knowledge_bases SET updated_at=?2 WHERE id=?1",
         params![kb_id, timestamp],
@@ -2023,21 +2029,21 @@ fn string_arg(arguments: &Value, key: &str) -> String {
 
 pub(crate) async fn list_bases(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-) -> Result<axum::Json<Vec<KnowledgeBase>>, crate::ApiError> {
+) -> Result<crate::json::Json<Vec<KnowledgeBase>>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .list_bases()
-        .map(axum::Json)
+        .map(crate::json::Json)
         .map_err(|error| crate::ApiError::internal(error.to_string()))
 }
 pub(crate) async fn create_base(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-    axum::Json(request): axum::Json<CreateKnowledgeBaseRequest>,
-) -> Result<(axum::http::StatusCode, axum::Json<KnowledgeBase>), crate::ApiError> {
+    crate::json::Json(request): crate::json::Json<CreateKnowledgeBaseRequest>,
+) -> Result<(axum::http::StatusCode, crate::json::Json<KnowledgeBase>), crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .create_base(request)
-        .map(|base| (axum::http::StatusCode::CREATED, axum::Json(base)))
+        .map(|base| (axum::http::StatusCode::CREATED, crate::json::Json(base)))
         .map_err(|error| {
             crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
         })
@@ -2045,22 +2051,22 @@ pub(crate) async fn create_base(
 pub(crate) async fn get_base(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<KnowledgeBase>, crate::ApiError> {
+) -> Result<crate::json::Json<KnowledgeBase>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .get_base(&id)
-        .map(axum::Json)
+        .map(crate::json::Json)
         .map_err(|error| crate::ApiError::new(axum::http::StatusCode::NOT_FOUND, error.to_string()))
 }
 pub(crate) async fn update_base(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(request): axum::Json<UpdateKnowledgeBaseRequest>,
-) -> Result<axum::Json<KnowledgeBase>, crate::ApiError> {
+    crate::json::Json(request): crate::json::Json<UpdateKnowledgeBaseRequest>,
+) -> Result<crate::json::Json<KnowledgeBase>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .update_base(&id, request)
-        .map(axum::Json)
+        .map(crate::json::Json)
         .map_err(|error| {
             crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
         })
@@ -2068,32 +2074,32 @@ pub(crate) async fn update_base(
 pub(crate) async fn delete_base(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<Value>, crate::ApiError> {
+) -> Result<crate::json::Json<Value>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .delete_base(&id)
         .map_err(|error| crate::ApiError::internal(error.to_string()))?;
-    Ok(axum::Json(json!({"status": "ok"})))
+    Ok(crate::json::Json(json!({"status": "ok"})))
 }
 pub(crate) async fn list_docs(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<Vec<KnowledgeDoc>>, crate::ApiError> {
+) -> Result<crate::json::Json<Vec<KnowledgeDoc>>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .list_docs(&id)
-        .map(axum::Json)
+        .map(crate::json::Json)
         .map_err(|error| crate::ApiError::internal(error.to_string()))
 }
 pub(crate) async fn create_doc(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(request): axum::Json<UpsertKnowledgeDocRequest>,
-) -> Result<(axum::http::StatusCode, axum::Json<KnowledgeDoc>), crate::ApiError> {
+    crate::json::Json(request): crate::json::Json<UpsertKnowledgeDocRequest>,
+) -> Result<(axum::http::StatusCode, crate::json::Json<KnowledgeDoc>), crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .create_doc(&id, request)
-        .map(|doc| (axum::http::StatusCode::CREATED, axum::Json(doc)))
+        .map(|doc| (axum::http::StatusCode::CREATED, crate::json::Json(doc)))
         .map_err(|error| {
             crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
         })
@@ -2101,22 +2107,22 @@ pub(crate) async fn create_doc(
 pub(crate) async fn get_doc(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(doc_id): axum::extract::Path<String>,
-) -> Result<axum::Json<KnowledgeDoc>, crate::ApiError> {
+) -> Result<crate::json::Json<KnowledgeDoc>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .get_doc(&doc_id)
-        .map(axum::Json)
+        .map(crate::json::Json)
         .map_err(|error| crate::ApiError::new(axum::http::StatusCode::NOT_FOUND, error.to_string()))
 }
 pub(crate) async fn update_doc(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(doc_id): axum::extract::Path<String>,
-    axum::Json(request): axum::Json<UpsertKnowledgeDocRequest>,
-) -> Result<axum::Json<KnowledgeDoc>, crate::ApiError> {
+    crate::json::Json(request): crate::json::Json<UpsertKnowledgeDocRequest>,
+) -> Result<crate::json::Json<KnowledgeDoc>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .update_doc(&doc_id, request)
-        .map(axum::Json)
+        .map(crate::json::Json)
         .map_err(|error| {
             crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
         })
@@ -2124,12 +2130,12 @@ pub(crate) async fn update_doc(
 pub(crate) async fn delete_doc(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(doc_id): axum::extract::Path<String>,
-) -> Result<axum::Json<Value>, crate::ApiError> {
+) -> Result<crate::json::Json<Value>, crate::ApiError> {
     let manager = crate::knowledge_manager(&state)?;
     manager
         .delete_doc(&doc_id)
         .map_err(|error| crate::ApiError::internal(error.to_string()))?;
-    Ok(axum::Json(json!({"status": "ok"})))
+    Ok(crate::json::Json(json!({"status": "ok"})))
 }
 
 #[cfg(test)]

@@ -23,14 +23,18 @@ pub struct ProductProject {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CreateProjectRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub directory: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdateProjectRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub directory: String,
 }
 

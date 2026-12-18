@@ -654,11 +654,11 @@ mod tests {
         assert_eq!(result.status, "completed");
         assert_eq!(result.summary, "finished");
         assert!(agent
-            .events(&result.run_id, 0)
+            .journal(&result.run_id, 0)
             .unwrap()
             .iter()
             .any(|event| {
-                event.kind == "tool.completed" && event.payload["output"] == "embedded skill body"
+                event.kind == "tool_result" && event.payload["output"] == "embedded skill body"
             }));
     }
     #[tokio::test]

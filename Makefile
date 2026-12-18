@@ -1,23 +1,36 @@
 APP_NAME := danmo-work
 SERVER_BIN := $(CURDIR)/out/server/$(APP_NAME)
+GO_SERVER_BIN := $(CURDIR)/out/server/$(APP_NAME)-go
 CLI_BIN := $(CURDIR)/out/server/$(APP_NAME)-cli
 TUI_BIN := $(CURDIR)/out/server/$(APP_NAME)-tui
+RUST_DIR := $(CURDIR)/server-rust
+NATIVE_DIR := $(CURDIR)/native
+RUST_SERVER_BIN := $(RUST_DIR)/target/debug/danmo-work-server
+RUST_SERVER_RELEASE_BIN := $(RUST_DIR)/target/release/danmo-work-server
+NATIVE_BIN := $(NATIVE_DIR)/target/debug/danmo-work-native
+RUST_SERVER_OUT = $(OUT_DIR)/server/danmo-work-server
 FRONTEND_DIR := $(CURDIR)/frontend
 OUT_DIR := $(CURDIR)/out
 FRONTEND_DIST := $(OUT_DIR)/frontend/dist
 RELEASE_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -w -s -X 'danmo-work/server/api/v1.Version=$(RELEASE_VERSION)'
+CARGO ?= cargo
+RUST_TOOLCHAIN ?= +1.100.1
+CARGO_RUST := $(CARGO) $(RUST_TOOLCHAIN)
 
 export DQ_APP_NAME := $(APP_NAME)
 
-.PHONY: help backend dev-web dev-desktop dev-native dev-cli dev-tui stop \
+.PHONY: help backend backend-rust backend-go dev-web dev-desktop dev-native dev-cli dev-tui stop \
 	frontend-install frontend-dev frontend-build frontend-typecheck test-frontend \
-	check-layers test test-integration \
-	build-go build-server build-cli build-tui build-sidecar build build-all clean \
+	check-layers test test-rust test-rust-server test-rust-native test-go test-integration \
+	fmt-rust clippy-rust check-rust \
+	build-server build-rust-server build-rust-server-release build-native build-rust build-sidecar \
+	build-go build-go-server build-cli build-tui build build-all clean clean-rust \
 	build-env-tar build-env-tar-desktop fetch-ripgrep \
 	pack-prereqs pack-macos-desktop pack-linux-desktop pack-windows-desktop \
 	pack-native-macos pack-native-linux pack-native-windows \
 	set-release-secrets \
+	diff-rest diff-turn diff-sandbox \
 	eval-harbor-bin eval-harbor-base eval-harbor-sync-tb2 eval-harbor-smoke eval-harbor-suite eval-harbor-compare
 
 EVAL_BIN_DIR := $(OUT_DIR)/eval
@@ -34,38 +47,50 @@ PODMAN_BIN ?= $(shell command -v podman 2>/dev/null || echo /opt/podman/bin/podm
 help:
 	@echo "Danmo Work"
 	@echo ""
-	@echo "Dev:"
-	@echo "  backend       Start backend only (:7801) — for Go debugger"
-	@echo "  dev-web       Backend + Vite (browser :5801)"
-	@echo "  dev-desktop   Backend + Tauri webview (set SKIP_BACKEND=1 to use external backend)"
-	@echo "  dev-native    Backend + native Rust UI (danmo-ui, SSE + composer)"
-	@echo "  dev-cli       Run CLI directly (no server needed)"
-	@echo "  dev-tui       Run TUI directly (no server needed)"
+	@echo "Dev (Rust stack by default):"
+	@echo "  backend       Start Rust backend only (:7801, server-rust + embedded agent)"
+	@echo "  backend-rust  Alias for backend"
+	@echo "  backend-go    Legacy Go backend only (:7801, frozen reference)"
+	@echo "  dev-web       Rust backend + Vite (browser :5801)"
+	@echo "  dev-desktop   Rust backend + Tauri webview (set SKIP_BACKEND=1 to use external backend)"
+	@echo "  dev-native    Rust backend + native Rust UI (danmo-ui, SSE + composer)"
+	@echo "  dev-cli       Run Go CLI directly (legacy reference, no server needed)"
+	@echo "  dev-tui       Run Go TUI directly (legacy reference, no server needed)"
 	@echo "  stop          Stop all dev processes"
 	@echo ""
 	@echo "Frontend:  frontend-install | frontend-dev | frontend-build | frontend-typecheck | test-frontend"
-	@echo "Test:      check-layers | test | test-frontend | test-integration"
+	@echo "Rust check: fmt-rust | clippy-rust | test-rust | check-rust"
+	@echo "Test:      test (= test-rust) | test-rust-server | test-rust-native | test-go | test-integration | test-frontend"
+	@echo "Diff:      diff-rest | diff-turn | diff-sandbox   (GO_DIFF_BIN=... overrides reference binary)"
+	@echo "Build:     build | build-all | build-rust | build-server | build-rust-server | build-rust-server-release | build-native | build-sidecar"
+	@echo "           build-go | build-go-server | build-cli | build-tui | build-env-tar | fetch-ripgrep | clean | clean-rust"
+	@echo "Release:   pack-native-macos | pack-native-linux | pack-native-windows   (Rust native shell + Rust backend)"
+	@echo "Reference: pack-macos-desktop | pack-linux-desktop | pack-windows-desktop   (web UI + Tauri shell, Rust backend)"
 	@echo "Eval:      eval-harbor-bin | eval-harbor-base | eval-harbor-sync-tb2 | eval-harbor-smoke | eval-harbor-suite | eval-harbor-compare"
-	@echo "Build:     build | build-all | build-go | build-server | build-cli | build-tui | build-sidecar | build-env-tar | fetch-ripgrep | clean"
-	@echo "Release:   pack-native-macos | pack-native-linux | pack-native-windows   (native shell, ships backend)"
-	@echo "Reference: pack-macos-desktop | pack-linux-desktop | pack-windows-desktop   (web UI + Tauri shell)"
 
-# Backend only (for Go debugger or separate frontend)
-backend:
+# Rust backend only (server-rust + embedded danmo-agent)
+backend: backend-rust
+
+backend-rust:
+	@chmod +x scripts/*.sh
+	@./scripts/start_rust_backend.sh
+
+# Legacy Go reference backend (frozen source / differential comparison)
+backend-go:
 	@chmod +x scripts/*.sh
 	@./scripts/start_backend.sh
 
-# Web browser development
+# Web browser development (Rust backend + Vite)
 dev-web:
 	@chmod +x scripts/*.sh
 	@./scripts/start_web.sh
 
-# Desktop (Tauri) development
+# Desktop Tauri development (Rust backend + Rust sidecar + webview)
 dev-desktop:
 	@chmod +x scripts/*.sh
 	@./scripts/start_desktop.sh
 
-# Native Rust UI (SSE + composer, depends on sibling danmo-ui)
+# Native Rust UI (Rust backend + danmo-ui, SSE + composer)
 dev-native:
 	@chmod +x scripts/*.sh
 	@./scripts/start_native.sh
@@ -100,21 +125,72 @@ test-frontend: frontend-install
 check-layers:
 	go run scripts/check_layers.go
 
-test: check-layers
+# Default test target: Rust server + native UI tests.
+test: test-rust
+
+test-rust: test-rust-server test-rust-native
+
+test-rust-server:
+	@echo "==> cargo test server-rust"
+	@cd $(RUST_DIR) && $(CARGO_RUST) test --all-targets --offline
+
+test-rust-native:
+	@echo "==> cargo test native"
+	@cd $(NATIVE_DIR) && $(CARGO_RUST) test --all-targets --offline
+
+fmt-rust:
+	@cd $(RUST_DIR) && $(CARGO_RUST) fmt --all -- --check
+	@cd $(NATIVE_DIR) && $(CARGO_RUST) fmt --all -- --check
+
+clippy-rust:
+	@cd $(RUST_DIR) && $(CARGO_RUST) clippy --all-targets --offline -- -D warnings
+	@cd $(RUST_DIR) && $(CARGO_RUST) clippy --all-targets --offline --features sandbox_linux_check,sandbox_windows_check -- -D warnings
+	@cd $(NATIVE_DIR) && $(CARGO_RUST) clippy --all-targets --offline -- -D warnings
+
+check-rust: fmt-rust clippy-rust test-rust
+
+# Legacy Go reference tests.
+test-go: check-layers
 	go test ./... -count=1
 
 test-integration:
 	go test ./test/integration/... -count=1
 
-build-go: build-server build-cli build-tui
+# Rust server (debug) + copy to out/server for convenience.
+build-rust-server:
+	@echo "==> cargo build server-rust (debug)"
+	@cd $(RUST_DIR) && $(CARGO_RUST) build --offline
 
-build-server:
+build-rust-server-release:
+	@echo "==> cargo build server-rust (release)"
+	@cd $(RUST_DIR) && CARGO_TARGET_DIR="$(RUST_DIR)/target" $(CARGO_RUST) build --release --offline
+
+build-server: build-rust-server
+	@mkdir -p $(OUT_DIR)/server
+	@cp -f $(RUST_SERVER_BIN) $(RUST_SERVER_OUT)
+	@echo "==> Rust backend: $(RUST_SERVER_OUT)"
+
+build-native:
+	@echo "==> cargo build native (debug)"
+	@cd $(NATIVE_DIR) && $(CARGO_RUST) build --offline
+
+build-rust: build-server build-native
+
+# Tauri sidecar (Rust backend) for desktop/WebView packs.
+build-sidecar:
+	@chmod +x scripts/*.sh
+	@./scripts/build_sidecar.sh
+
+# Legacy Go reference binaries.
+build-go: build-go-server build-cli build-tui
+
+build-go-server:
 	@mkdir -p $(OUT_DIR)/server
 	@if [ "$$(uname -s)" = Darwin ]; then \
 		xcrun clang -O2 -Wall -Wextra -Werror -o $(OUT_DIR)/server/dq-darwin-input core/runtime/computer/native/darwin_input.c -framework ApplicationServices -framework CoreFoundation -framework Carbon; \
 		mkdir -p "$$HOME/.danmo-work/bin"; cp $(OUT_DIR)/server/dq-darwin-input "$$HOME/.danmo-work/bin/dq-darwin-input"; \
 	fi
-	go build -trimpath -ldflags "$(LDFLAGS)" -o $(SERVER_BIN) ./server
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(GO_SERVER_BIN) ./server
 
 build-cli:
 	@mkdir -p $(OUT_DIR)/server
@@ -124,21 +200,33 @@ build-tui:
 	@mkdir -p $(OUT_DIR)/server
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(TUI_BIN) ./tui
 
-build-sidecar:
-	@chmod +x scripts/*.sh
-	@./scripts/build_sidecar.sh
-
-build build-all: frontend-build build-go
+# Default build: web frontend + Rust server + native shell.
+build build-all: frontend-build build-rust
 
 clean:
 	rm -rf $(OUT_DIR)
+
+clean-rust:
+	cd $(RUST_DIR) && $(CARGO_RUST) clean
+	cd $(NATIVE_DIR) && $(CARGO_RUST) clean
+
+# Rust/Go differential regressions (build reference Go server if GO_DIFF_BIN unset).
+GO_DIFF_BIN ?= $(GO_SERVER_BIN)
+diff-rest: build-server build-go-server
+	python3 $(RUST_DIR)/scripts/rest_differential.py --go-bin $(GO_DIFF_BIN) --rust-bin $(RUST_SERVER_BIN)
+
+diff-turn: build-server build-go-server
+	python3 $(RUST_DIR)/scripts/turn_differential.py --go-bin $(GO_DIFF_BIN) --rust-bin $(RUST_SERVER_BIN)
+
+diff-sandbox: build-server build-go-server
+	python3 $(RUST_DIR)/scripts/sandbox_differential.py --go-bin $(GO_DIFF_BIN) --rust-bin $(RUST_SERVER_BIN)
 
 pack-prereqs:
 	@command -v npm >/dev/null 2>&1 || (echo "npm not found" >&2; exit 1)
 	@command -v cargo >/dev/null 2>&1 || (echo "cargo not found" >&2; exit 1)
 	@echo "pack-prereqs OK"
 
-# Native desktop installers (Rust/egui shell in native/ + bundled Go backend).
+# Native desktop installers (Rust/egui shell in native/ + bundled Rust backend).
 # Artifacts: out/desktop/native/ (dmg / AppImage+deb / setup.exe+zip).
 pack-native-macos:
 	@chmod +x scripts/*.sh
@@ -152,7 +240,7 @@ pack-native-windows:
 	@chmod +x scripts/*.sh
 	@RELEASE_VERSION=$(RELEASE_VERSION) ./scripts/pack_native_windows.sh
 
-# Web UI + Tauri shell packs — kept as the reference implementation.
+# Web UI + Tauri shell packs — reference implementation, still ships the Rust backend sidecar.
 pack-macos-desktop: pack-prereqs frontend-build
 	@chmod +x scripts/*.sh
 	@RELEASE_VERSION=$(RELEASE_VERSION) ./scripts/pack_desktop_macos.sh

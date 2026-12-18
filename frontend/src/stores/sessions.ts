@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, reactive, computed, watch } from 'vue'
-import { fetchJSON, asArray } from '@/api/client'
+import { fetchJSON, fetchJSONV2, asArray } from '@/api/client'
 import { apiBaseUrl } from '@/utils/desktop'
 import { i18n } from '@/i18n'
 import type { Session, TurnLog, StreamEvent, Agent, Skill, WorkerCard, AgentRun, UpdateSessionPayload, LLMModel, PendingMessage } from '@/types/mission'
@@ -22,6 +22,47 @@ function decodeModelId(modelId: string): { baseModelId: string; effort: string }
     return { baseModelId: `${parts[0]}/${parts[1]}`, effort: parts[2] }
   }
   return { baseModelId: modelId, effort: '' }
+}
+
+interface TimelineItem {
+  cursor: string
+  sessionId: string
+  runId: string
+  turnId?: string
+  type: string
+  occurredAt: number
+  payload?: unknown
+  blocks?: Array<{ type: string; text?: string }>
+}
+interface TimelinePage {
+  items: TimelineItem[]
+  page: { hasNewer: boolean; newerCursor?: string }
+}
+function presentationEvents(item: TimelineItem): StreamEvent[] {
+  const cursor = Number.parseInt(item.cursor, 10) || 0
+  const baseEvent = {
+    sessionId: item.sessionId,
+    turnId: item.turnId,
+    runId: item.runId,
+    createdAt: new Date(item.occurredAt).toISOString(),
+  }
+  if (item.type === 'assistant') {
+    return (item.blocks ?? []).flatMap((block): StreamEvent[] => {
+      if (block.type !== 'thinking' && block.type !== 'text') return []
+      return [{
+        ...baseEvent,
+        seq: cursor * 4 + (block.type === 'thinking' ? 0 : 1),
+        type: block.type === 'thinking' ? 'agent.thinking' : 'agent.message',
+        payload: { text: block.text ?? '' },
+      }]
+    })
+  }
+  return [{
+    ...baseEvent,
+    seq: cursor * 4,
+    type: item.type === 'user' ? 'user.message' : item.type,
+    payload: item.payload,
+  }]
 }
 
 export const useSessionsStore = defineStore('sessions', () => {
@@ -575,9 +616,16 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   async function loadSessionEvents(sessionId: string) {
     try {
-      const existing = await fetchJSON<StreamEvent[]>(`/sessions/${sessionId}/events/poll?since=0`)
-      if (currentSessionId.value !== sessionId) return
-      mergeStreamEvents(Array.isArray(existing) ? existing : [])
+      let after = Math.floor(lastSeq / 4)
+      for (;;) {
+        const page = await fetchJSONV2<TimelinePage>(`/sessions/${sessionId}/timeline?after=${after}&limit=500`)
+        if (currentSessionId.value !== sessionId) return
+        mergeStreamEvents(page.items.flatMap(presentationEvents))
+        if (!page.page.hasNewer || !page.page.newerCursor) break
+        const next = Number.parseInt(page.page.newerCursor, 10)
+        if (!Number.isFinite(next) || next <= after) break
+        after = next
+      }
     } catch (e) {
       console.error('[loadSessionEvents] failed for', sessionId, e)
     }
@@ -598,16 +646,16 @@ export const useSessionsStore = defineStore('sessions', () => {
 
   function subscribeEvents(sessionId: string) {
     eventSource?.close()
-    const url = `${base}/api/v1/sessions/${sessionId}/events?stream=1&since_seq=${lastSeq}`
+    const url = `${base}/api/v2/sessions/${sessionId}/timeline/stream?after=${Math.floor(lastSeq / 4)}`
     eventSource = new EventSource(url)
-    eventSource.onmessage = (ev) => {
+    eventSource.addEventListener('timeline', (ev) => {
       try {
-        const parsed = JSON.parse(ev.data) as StreamEvent
-        pushEvent(parsed)
+        const parsed = JSON.parse((ev as MessageEvent).data) as TimelineItem
+        for (const event of presentationEvents(parsed)) pushEvent(event)
       } catch {
         /* ignore */
       }
-    }
+    })
     eventSource.onerror = () => {
       // Browser will retry EventSource; also heal any seq holes from drops.
       if (currentSessionId.value === sessionId) {

@@ -1,5 +1,5 @@
+use crate::json::Json;
 use axum::extract::State;
-use axum::Json;
 use serde_json::{json, Value};
 
 pub(crate) async fn get_config(
@@ -15,12 +15,101 @@ pub(crate) async fn update_config(
     State(state): State<crate::AppState>,
     Json(patch): Json<Value>,
 ) -> Result<Json<Value>, crate::ApiError> {
+    if !patch.is_object() {
+        let kind = crate::json::go_value_kind(&patch);
+        return Err(crate::ApiError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("json: cannot unmarshal {kind} into Go value of type domain.UpdateConfigFileRequest"),
+        ));
+    }
+    let sanitized = crate::config_schema::sanitize_update_config(&patch)
+        .map_err(|message| crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, message))?;
     let manager = crate::config_manager(&state)?;
-    let updated = manager
-        .update_config(&patch)
+    let Some(sanitized_object) = sanitized.as_object() else {
+        return Err(crate::ApiError::internal(
+            "config request shape changed after validation".into(),
+        ));
+    };
+    let existing_rules = manager
+        .get_config()
+        .ok()
+        .and_then(|value| value.pointer("/runtime/permissionRules").cloned())
+        .filter(|rules| rules.as_array().is_some_and(|items| !items.is_empty()));
+    let mut effective = serde_json::Map::new();
+    let mut raw_sections = serde_json::Map::new();
+    let mut llm_patch: Option<Value> = None;
+    for (key, value) in sanitized_object {
+        if key == "search" {
+            effective.insert(key.clone(), value.clone());
+            if let Ok(search_config) =
+                serde_json::from_value::<crate::llm_config::SearchConfig>(value.clone())
+            {
+                if let Ok(raw_search) = serde_json::to_value(search_config) {
+                    raw_sections.insert(key.clone(), raw_search);
+                }
+            }
+            continue;
+        }
+        if key == "llm" {
+            effective.insert(key.clone(), value.clone());
+            llm_patch = Some(value.clone());
+            continue;
+        }
+        let mut section = manager
+            .zero_config_section(key)
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        merge_config_value(&mut section, value);
+        let mut raw_section = section.clone();
+        if key == "runtime" && raw_section.get("permissionRules").is_none() {
+            if let Some(rules) = existing_rules.as_ref() {
+                if let Some(object) = raw_section.as_object_mut() {
+                    object.insert("permissionRules".into(), rules.clone());
+                }
+            }
+        }
+        raw_sections.insert(key.clone(), raw_section);
+        effective.insert(key.clone(), section);
+    }
+    let mut updated = manager
+        .update_api_config(&Value::Object(effective))
         .map_err(|error| crate::ApiError::internal(error.to_string()))?;
+    if let Some(object) = updated.as_object_mut() {
+        for (key, value) in raw_sections {
+            object.insert(key, value);
+        }
+        if let Some(providers) = llm_patch
+            .as_ref()
+            .and_then(|patch| patch.get("providers"))
+            .cloned()
+        {
+            if let Ok(typed) =
+                serde_json::from_value::<Vec<crate::llm_config::LlmProviderPreset>>(providers)
+            {
+                if let Ok(raw_providers) = serde_json::to_value(typed) {
+                    if let Some(llm) = object.get_mut("llm").and_then(Value::as_object_mut) {
+                        llm.insert("providers".into(), raw_providers);
+                    }
+                }
+            }
+        }
+    }
     crate::sync_runtime_settings(&state, &manager);
     Ok(Json(updated))
+}
+
+fn merge_config_value(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(base), Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                if let Some(existing) = base.get_mut(key) {
+                    merge_config_value(existing, value);
+                } else {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        (base, overlay) => *base = overlay.clone(),
+    }
 }
 
 fn model_generation_params(
@@ -65,9 +154,16 @@ pub fn run_config_from_manager(
         .get("autoApprove")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let permission_mode = runtime
+        .get("permissionMode")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("interactive")
+        .to_owned();
     let mut config = agent_runtime::RunConfig {
         interactive_permissions: true,
         auto_approve,
+        permission_mode,
         ..Default::default()
     };
     if let Some(value) = runtime
@@ -329,6 +425,8 @@ mod tests {
             "/api/v1/config",
             Some(json!({
                 "runtime": {
+                    "autoApprove": true,
+                    "permissionMode": "auto",
                     "turn": {"maxStepsDefault": 77, "maxLLMFailures": 5},
                     "sandbox": {"enabled": true, "mode": "read-only", "network": "allowlist", "allowlistDomains": ["example.com"]},
                     "browser": {"enabled": false}
@@ -343,10 +441,14 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        assert_eq!(updated["runtime"]["autoApprove"], true);
+        assert_eq!(updated["runtime"]["permissionMode"], "auto");
         assert_eq!(updated["runtime"]["turn"]["maxStepsDefault"], 77);
         assert_eq!(updated["runtime"]["turn"]["maxLLMFailures"], 5);
         assert_eq!(updated["runtime"]["sandbox"]["mode"], "read-only");
         let saved = std::fs::read_to_string(temp.path().join("config.yaml")).unwrap();
+        assert!(saved.contains("auto_approve: true"), "{saved}");
+        assert!(saved.contains("permission_mode: auto"), "{saved}");
         assert!(saved.contains("max_llm_failures: 5"), "{saved}");
         assert!(saved.contains("allowlist_domains:"), "{saved}");
 
@@ -435,6 +537,7 @@ mod tests {
             crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let default_run = super::run_config_from_manager(&manager);
         assert!(default_run.interactive_permissions);
+        assert_eq!(default_run.permission_mode, "interactive");
         assert!(default_run.compaction_enabled);
         assert_eq!(default_run.max_steps, 200);
         assert_eq!(default_run.max_llm_failures, 3);
@@ -460,6 +563,7 @@ mod tests {
             .update_config(&json!({
                 "runtime": {
                     "autoApprove": true,
+                    "permissionMode": "auto",
                     "turn": {"doomLoopThreshold": 4, "maxStepsDefault": 9, "maxLLMFailures": 2},
                     "tools": {"maxOutputChars": 1234},
                     "compaction": {
@@ -483,6 +587,7 @@ mod tests {
             .unwrap();
         let run = super::run_config_from_manager(&manager);
         assert!(run.auto_approve);
+        assert_eq!(run.permission_mode, "auto");
         assert_eq!(run.doom_loop_threshold, 4);
         assert_eq!(run.max_steps, 9);
         assert_eq!(run.max_llm_failures, 2);

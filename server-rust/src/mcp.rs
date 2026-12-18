@@ -5,6 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::json::Json;
 use agent_core::ToolContext;
 use agent_mcp::{
     connect_mcp_session, sync_server as mcp_sync_server, unregister_tools, McpClient, McpSession,
@@ -15,7 +16,6 @@ use agent_tool_registry::ToolCatalog;
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
@@ -90,39 +90,60 @@ pub struct McpServer {
 #[serde(default, rename_all = "camelCase")]
 pub struct UpsertMcpServerRequest {
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub description: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub transport: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub command: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub args: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub url: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub env: String,
     pub headers: Option<BTreeMap<String, String>>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub auth: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_headers_ref: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub oauth_client_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub oauth_authorize_url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub oauth_token_url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub oauth_scopes: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub catalog_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub market_source: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub enabled_tools: Vec<String>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub tool_timeout: i64,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub status: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambient_mount: Option<bool>,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub network: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub header_secrets: BTreeMap<String, String>,
 }
 
@@ -1608,8 +1629,11 @@ pub(crate) async fn refresh_tools(
 }
 
 #[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 pub(crate) struct ToggleToolRequest {
     #[serde(default)]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
 }
 
@@ -1629,17 +1653,21 @@ pub(crate) async fn toggle_tool(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct BeginOAuthRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     redirect_uri: String,
 }
 
 pub(crate) async fn begin_oauth(
     State(state): State<crate::AppState>,
     AxumPath(id): AxumPath<String>,
-    Json(request): Json<BeginOAuthRequest>,
+    crate::json::LenientJson(request): crate::json::LenientJson<BeginOAuthRequest>,
 ) -> Result<Json<Value>, crate::ApiError> {
+    let redirect_uri = request
+        .map(|request| request.redirect_uri)
+        .unwrap_or_default();
     let manager = crate::mcp_manager(&state)?;
     let (url, oauth_state) = manager
-        .begin_oauth(&id, &request.redirect_uri)
+        .begin_oauth(&id, &redirect_uri)
         .await
         .map_err(|error| crate::ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
     Ok(Json(json!({"authorizeUrl":url,"state":oauth_state})))
@@ -1648,8 +1676,11 @@ pub(crate) async fn begin_oauth(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct CompleteOAuthRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     code: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     state: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     access_token: String,
 }
 
@@ -1671,15 +1702,17 @@ pub(crate) async fn list_catalog() -> Json<Vec<ConnectorCatalogEntry>> {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(default)]
 pub(crate) struct InstallCatalogRequest {
     #[serde(default)]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     name: String,
 }
 
 pub(crate) async fn install_catalog(
     State(state): State<crate::AppState>,
     AxumPath(id): AxumPath<String>,
-    body: Option<Json<InstallCatalogRequest>>,
+    crate::json::LenientJson(body): crate::json::LenientJson<InstallCatalogRequest>,
 ) -> Result<(StatusCode, Json<McpServer>), crate::ApiError> {
     let entry = default_connector_catalog()
         .into_iter()
@@ -1688,7 +1721,7 @@ pub(crate) async fn install_catalog(
             crate::ApiError::new(StatusCode::NOT_FOUND, "catalog entry not found".into())
         })?;
     let manager = crate::mcp_manager(&state)?;
-    let name = body.map(|Json(body)| body.name).unwrap_or_default();
+    let name = body.map(|body| body.name).unwrap_or_default();
     let request = install_catalog_entry(&entry, &name);
     let server = manager.create(request).await.map_err(api_error_from_mcp)?;
     Ok((StatusCode::CREATED, Json(server)))
@@ -1988,7 +2021,7 @@ mod tests {
         let result = agent.wait_result(&turn.agent_run_id).await.unwrap();
         assert_eq!(result.status, "completed");
         assert_eq!(result.summary, "done");
-        let events = agent.events(&turn.agent_run_id, 0).unwrap();
+        let events = crate::product::run_presentation_events(&agent, &turn.agent_run_id).unwrap();
         assert!(events.iter().any(|event| {
             event.kind == "tool.completed"
                 && event.payload["name"] == "mcp_my_server_ping"

@@ -43,6 +43,13 @@ fn write_table(out: &mut String, name: &str, prefix: &str, manifest_dir: &Path) 
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=DANMO_APP_VERSION");
+    if let Ok(version) = env::var("DANMO_APP_VERSION") {
+        let version = version.trim().trim_start_matches('v');
+        if !version.is_empty() {
+            println!("cargo:rustc-env=DANMO_APP_VERSION={version}");
+        }
+    }
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     println!("cargo:rerun-if-changed=resources");
     let mut generated = String::new();

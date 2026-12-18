@@ -12,35 +12,51 @@ use crate::product::ProductError;
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentToolBinding {
     #[serde(alias = "tool_id")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub tool_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[serde(alias = "mcp_server")]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub mcp_server: String,
     #[serde(alias = "risk_level")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub risk_level: String,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProductAgent {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub description: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub persona: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub mode: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub system_prompt: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub category: String,
-    pub steps: usize,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    pub steps: i64,
     pub skill_ids: Option<Vec<String>>,
     pub tools: Option<Vec<AgentToolBinding>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub mcp_servers: Vec<String>,
     pub knowledge_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub can_delegate: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub source: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub builtin: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub market_source: String,
 }
 
@@ -54,7 +70,7 @@ struct AgentFrontmatter {
     persona: String,
     mode: String,
     category: String,
-    steps: usize,
+    steps: i64,
     skills: Option<Vec<String>>,
     tools: Option<Vec<AgentToolBinding>>,
     mcp_servers: Vec<String>,
@@ -79,7 +95,7 @@ struct AgentFrontmatterOut {
     #[serde(skip_serializing_if = "String::is_empty")]
     category: String,
     #[serde(skip_serializing_if = "is_zero")]
-    steps: usize,
+    steps: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     skills: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,7 +113,7 @@ struct AgentToolFrontmatterOut {
     #[serde(skip_serializing_if = "String::is_empty")]
     risk_level: String,
 }
-fn is_zero(value: &usize) -> bool {
+fn is_zero(value: &i64) -> bool {
     *value == 0
 }
 fn is_false(value: &bool) -> bool {
@@ -125,7 +141,7 @@ impl AgentManager {
     }
     pub fn upsert(&self, mut agent: ProductAgent) -> Result<ProductAgent, ProductError> {
         normalize_agent_bindings(&mut agent);
-        if agent.id.trim().is_empty() {
+        if agent.id.is_empty() {
             return Err(ProductError::Invalid("agent id required".into()));
         }
         if agent.id.contains(['/', '\\']) || agent.id.contains("..") {

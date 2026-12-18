@@ -921,19 +921,6 @@ fn import_product(
     for row in &source.approvals {
         tx.execute("INSERT INTO product_approvals(id,session_id,turn_id,agent_run_id,tool_name,description,status,created_at,decided_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL)", params![row.id,row.session_id,row.turn_id,run_ids.get(&row.turn_id).cloned().unwrap_or_default(),row.tool_name,row.summary,row.status,row.created_at])?;
     }
-    let mut event_seq: HashMap<String, u64> = HashMap::new();
-    for row in &source.events {
-        let Some(run_id) = run_ids.get(&row.turn_id).cloned() else {
-            continue;
-        };
-        let seq = event_seq.entry(row.turn_id.clone()).or_insert(0);
-        *seq += 1;
-        tx.execute("INSERT INTO product_stream_events(session_id,seq,turn_id,agent_run_id,agent_event_seq,type,payload_json,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)", params![row.session_id,row.seq,row.turn_id,run_id,*seq,row.kind,row.payload,row.created_at])?;
-        tx.execute(
-            "INSERT INTO event_inbox(agent_run_id,agent_event_seq,projected_at) VALUES (?1,?2,?3)",
-            params![run_id, *seq, row.created_at],
-        )?;
-    }
     for row in &source.automations {
         insert_automation_row(&tx, row)?;
     }
@@ -1044,6 +1031,20 @@ fn format_unix_time(value: i64) -> String {
         .unwrap_or_default()
 }
 
+fn turn_session(source: &SourceData, turn_id: &str) -> String {
+    source
+        .turns
+        .iter()
+        .find(|turn| turn.id == turn_id)
+        .map(|turn| turn.session_id.clone())
+        .unwrap_or_default()
+}
+fn parse_rfc3339_micros(value: &str) -> Option<u64> {
+    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|value| value.unix_timestamp_nanos().max(0) as u64 / 1_000)
+}
+
 fn import_agent(
     source: &SourceData,
     paths: &MigrationPaths,
@@ -1128,31 +1129,42 @@ fn import_agent(
         };
         tx.execute("INSERT INTO runs(id,command_id,request_json,status,result_json,created_at,updated_at,provider_snapshot_json) VALUES (?1,?2,?3,?4,?5,?6,?7,NULL)", params![record.id,record.command_id,serde_json::to_string(&record.request)?,record.status,serde_json::to_string(&record.result)?,record.created_at,record.updated_at])?;
     }
-    for (ordinal, entry) in source.entries.iter().enumerate() {
+    let mut journal_seq: HashMap<String, u64> = HashMap::new();
+    for entry in &source.entries {
         let Some(run_id) = run_ids.get(&entry.turn_id) else {
             continue;
         };
+        let seq = journal_seq.entry(entry.turn_id.clone()).or_insert(0);
+        *seq += 1;
         tx.execute(
-            "INSERT INTO turn_log(run_id,ordinal,type,data_json) VALUES (?1,?2,?3,?4)",
+            "INSERT INTO event_journal(session_id,run_id,run_seq,model_ordinal,type,schema_version,flags,payload_json,created_at) VALUES (?1,?2,?3,?4,?5,1,1,?6,?7)",
             params![
+                turn_session(source, &entry.turn_id),
                 run_id,
-                ordinal as u64 + 1,
+                *seq,
+                entry.seq,
                 entry.kind,
-                normalized_json(&entry.data)
+                normalized_json(&entry.data),
+                timestamp
             ],
         )?;
     }
-    let mut event_seq: HashMap<String, u64> = HashMap::new();
     for event in &source.events {
         let Some(run_id) = run_ids.get(&event.turn_id) else {
             continue;
         };
-        let seq = event_seq.entry(event.turn_id.clone()).or_insert(0);
+        let seq = journal_seq.entry(event.turn_id.clone()).or_insert(0);
         *seq += 1;
-        tx.execute("INSERT INTO agent_events(run_id,seq,type,payload_json,created_at) VALUES (?1,?2,?3,?4,?5)", params![run_id,*seq,event.kind,normalized_json(&event.payload),timestamp + *seq])?;
+        let created_at =
+            parse_rfc3339_micros(&event.created_at).unwrap_or(timestamp * 1_000 + *seq);
+        let journal_id: u64 = tx.query_row(
+            "INSERT INTO event_journal(session_id,run_id,run_seq,model_ordinal,type,schema_version,flags,payload_json,created_at) VALUES (?1,?2,?3,NULL,?4,1,2,?5,?6) RETURNING id",
+            params![event.session_id,run_id,*seq,event.kind,normalized_json(&event.payload),created_at],
+            |row| row.get(0),
+        )?;
         tx.execute(
-            "INSERT INTO outbox(run_id,event_seq,published_at) VALUES (?1,?2,?3)",
-            params![run_id, *seq, timestamp],
+            "INSERT INTO journal_outbox(journal_id,run_id,event_seq,published_at) VALUES (?1,?2,?3,?4)",
+            params![journal_id,run_id,*seq,timestamp],
         )?;
     }
     for checkpoint in &source.checkpoints {
@@ -1527,7 +1539,6 @@ mod tests {
                 .agent_run_id,
             "migrated-run-t"
         );
-        assert_eq!(products.events("s", 0).unwrap().len(), 1);
         assert_eq!(products.turn("running").unwrap().status, "failed");
         assert_eq!(
             products
@@ -1544,8 +1555,8 @@ mod tests {
             "migrated-run-t"
         );
         let agent = agent_store::SqliteRunStore::open(&paths.agent_db).unwrap();
-        assert_eq!(agent.turn_log("migrated-run-t").unwrap().len(), 1);
-        assert_eq!(agent.events("migrated-run-t", 0).unwrap().len(), 1);
+        assert_eq!(agent.model_history("migrated-run-t").unwrap().len(), 1);
+        assert_eq!(agent.journal("migrated-run-t", 0).unwrap().len(), 1);
         assert!(agent.pending_outbox().unwrap().is_empty());
         assert_eq!(
             agent.checkpoint("s").unwrap().unwrap().summary,

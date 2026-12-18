@@ -42,7 +42,7 @@ has_tauri_signing_key() {
   [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]
 }
 
-# Build Go backend as Tauri sidecar binary (with -w to strip DWARF while keeping Go symbols)
+# Build Rust backend as Tauri sidecar binary
 echo "==> Building backend sidecar..."
 "$SCRIPT_DIR/build_sidecar.sh"
 

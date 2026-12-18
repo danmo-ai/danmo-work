@@ -35,45 +35,34 @@ native_release_version() {
   printf '%s' "${v#v}"
 }
 
-# Go backend next to the native shell. GOOS/GOARCH default to the host.
+# Rust backend next to the native shell (server-rust embeds danmo-agent).
 native_build_backend() {
-  local goos="${1:-}" goarch="${2:-}"
+  local target="${1:-}"
   local version
   version="$(native_release_version)"
-  if [[ -z "$goos" ]]; then
-    case "$(uname -s)" in
-      Darwin) goos=darwin ;;
-      Linux) goos=linux ;;
-      MINGW* | MSYS* | CYGWIN*) goos=windows ;;
-      *) echo "unsupported host for backend build: $(uname -s)" >&2; exit 1 ;;
-    esac
-  fi
-  if [[ -z "$goarch" ]]; then
-    case "$(uname -m)" in
-      arm64 | aarch64) goarch=arm64 ;;
-      x86_64 | amd64) goarch=amd64 ;;
-      *) echo "unsupported host arch for backend build: $(uname -m)" >&2; exit 1 ;;
-    esac
-  fi
-
   local out_name="$BACKEND_BIN_NAME"
-  [[ "$goos" == "windows" ]] && out_name="$BACKEND_BIN_NAME.exe"
+  if [[ "$target" == "windows" || "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* || "$(uname -s)" == CYGWIN* ]]; then
+    out_name="$BACKEND_BIN_NAME.exe"
+  fi
   local dest="$DQ_NATIVE_STAGE/$out_name"
-  local ldflags="-w -s -X 'danmo-work/server/api/v1.Version=$version'"
 
-  echo "==> Building backend sidecar ($goos/$goarch, version $version)"
-  ( cd "$DQ_ROOT" && GOOS="$goos" GOARCH="$goarch" \
-      go build -trimpath -ldflags "$ldflags" -o "$dest" ./server )
-  [[ "$goos" == "windows" ]] || chmod +x "$dest"
+  echo "==> Building Rust backend sidecar (version $version)"
+  ( cd "$DQ_ROOT/server-rust" && \
+      CARGO_TARGET_DIR="$DQ_ROOT/server-rust/target" \
+      DANMO_APP_VERSION="$version" cargo +1.100.1 build --release --offline )
+  local built="$DQ_ROOT/server-rust/target/release/danmo-work-server"
+  [[ "$out_name" == *".exe" ]] && built="${built}.exe"
+  [[ -f "$built" ]] || { echo "ERROR: Rust backend binary missing: $built" >&2; exit 1; }
+  cp -f "$built" "$dest"
+  [[ "$out_name" == *".exe" ]] || chmod +x "$dest"
 
-  if [[ "$goos" == "darwin" ]]; then
+  if [[ "$target" == "darwin" || "$(uname -s)" == Darwin ]]; then
     local input="$DQ_NATIVE_STAGE/dq-darwin-input"
     echo "==> Building native macOS input helper"
     xcrun clang -O2 -Wall -Wextra -Werror \
       -o "$input" "$DQ_ROOT/core/runtime/computer/native/darwin_input.c" \
       -framework ApplicationServices -framework CoreFoundation -framework Carbon
     chmod +x "$input"
-    # The ordinary backend executable also uses this helper in local development.
     mkdir -p "$HOME/.danmo-work/bin"
     cp "$input" "$HOME/.danmo-work/bin/dq-darwin-input"
   fi
@@ -171,7 +160,6 @@ native_require_icons() {
 
 native_prereq_check() {
   native_require_icons
-  command -v go >/dev/null 2>&1 || { echo "go not found" >&2; exit 1; }
   command -v cargo >/dev/null 2>&1 || { echo "cargo not found" >&2; exit 1; }
   if [[ ! -f "$DQ_ROOT/../danmo-ui/crates/danmo-ui/Cargo.toml" ]]; then
     echo "error: sibling danmo-ui repo not found at $(cd "$DQ_ROOT/.." && pwd)/danmo-ui" >&2

@@ -5,7 +5,7 @@
 //! shell's sidecar discipline (`desktop/src-tauri/src/lib.rs`):
 //!
 //! - reuse an already-listening backend (dev: `make backend` / `make dev-native`),
-//! - otherwise copy the bundled Go binary out of the app bundle into
+//! - otherwise copy the bundled Rust backend binary out of the app bundle into
 //!   `~/.danmo-work/bin` (macOS App Translocation / Gatekeeper kills helpers run
 //!   straight from a quarantined bundle path),
 //! - spawn it with `WORK_HOME`-based env, in its own process group, log to
@@ -43,7 +43,7 @@ pub fn shutdown() {
     }
 }
 
-/// Owns the spawned Go backend for the lifetime of the app.
+/// Owns the spawned Rust backend for the lifetime of the app.
 pub struct BackendGuard {
     child: Mutex<Option<Child>>,
     home: PathBuf,
@@ -186,6 +186,8 @@ fn find_sidecar_binary() -> Result<PathBuf, String> {
         "danmo-work-backend-x86_64-pc-windows-msvc",
         "danmo-work-backend",
         "danmo-work-backend.exe",
+        "danmo-work-server",
+        "danmo-work-server.exe",
     ];
     for name in names {
         let candidate = exe_dir.join(name);
@@ -541,6 +543,7 @@ fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
     cmd.current_dir(home)
         .env("WORK_HOME", home)
         .env("WORK_ADDR", addr)
+        .env("WORK_REST_LISTEN", addr)
         .env("WORK_DB_PATH", home.join("work.db"))
         .env("WORK_STORE_DB_PATH", home.join("store.db"))
         .env("WORK_CONFIG", &config_path)

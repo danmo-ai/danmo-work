@@ -37,16 +37,22 @@ impl From<std::io::Error> for SkillError {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Skill {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub description: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub license: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub compatibility: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub allowed_tools: String,
     #[serde(
         serialize_with = "serialize_null_if_empty",
@@ -58,18 +64,26 @@ pub struct Skill {
         deserialize_with = "deserialize_null_default"
     )]
     pub tool_ids: Vec<String>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub system_hint: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub body: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub source_path: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub dir: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub project_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub source: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub builtin: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub market_source: String,
 }
 
@@ -392,7 +406,15 @@ impl SkillManager {
         }
         let dir = self.skill_dir(skill_id)?;
         let full_path = dir.join(&path);
-        std::fs::remove_file(full_path)?;
+        if let Err(error) = std::fs::remove_file(&full_path) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Err(SkillError::Invalid(format!(
+                    "remove {}: no such file or directory",
+                    full_path.display()
+                )));
+            }
+            return Err(error.into());
+        }
         Ok(())
     }
     pub fn delete_files(&self, skill_id: &str) -> Result<(), SkillError> {
@@ -964,6 +986,8 @@ fn import_skill_dir(dir_path: &Path) -> Result<SkillImport, SkillError> {
         let reason = match error.kind() {
             std::io::ErrorKind::NotFound => "no such file or directory".to_string(),
             std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+            std::io::ErrorKind::IsADirectory => "is a directory".to_string(),
+            std::io::ErrorKind::NotADirectory => "not a directory".to_string(),
             _ => error.to_string(),
         };
         SkillError::Invalid(format!("open {}: {reason}", skill_md.display()))
@@ -1167,14 +1191,13 @@ fn api_error(error: SkillError) -> crate::ApiError {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct ListSkillsQuery {
-    #[serde(alias = "projectId")]
     project_id: String,
 }
 
 pub(crate) async fn list_skills(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-    axum::extract::Query(query): axum::extract::Query<ListSkillsQuery>,
-) -> Result<axum::Json<Vec<Skill>>, crate::ApiError> {
+    crate::json::GoQuery(query): crate::json::GoQuery<ListSkillsQuery>,
+) -> Result<crate::json::Json<Vec<Skill>>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let mut project_dir = None;
     if !query.project_id.is_empty() {
@@ -1210,25 +1233,25 @@ pub(crate) async fn list_skills(
         }
         skill.dir = manager.display_dir(Path::new(&skill.dir), project_dir.as_deref());
     }
-    Ok(axum::Json(skills))
+    Ok(crate::json::Json(skills))
 }
 
 pub(crate) async fn get_skill(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<Skill>, crate::ApiError> {
+) -> Result<crate::json::Json<Skill>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let mut skill = manager.get(&id).map_err(|error| {
         crate::ApiError::new(axum::http::StatusCode::NOT_FOUND, error.to_string())
     })?;
     skill.dir = manager.display_dir(Path::new(&skill.dir), None);
-    Ok(axum::Json(skill))
+    Ok(crate::json::Json(skill))
 }
 
 pub(crate) async fn create_skill(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-    axum::Json(mut skill): axum::Json<Skill>,
-) -> Result<(axum::http::StatusCode, axum::Json<Skill>), crate::ApiError> {
+    crate::json::Json(mut skill): crate::json::Json<Skill>,
+) -> Result<(axum::http::StatusCode, crate::json::Json<Skill>), crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     if skill.id.is_empty() {
         if skill.name.is_empty() {
@@ -1242,26 +1265,26 @@ pub(crate) async fn create_skill(
     manager.upsert(skill.clone()).map_err(api_error)?;
     let mut out = manager.get(&skill.id).unwrap_or(skill);
     out.dir = manager.display_dir(Path::new(&out.dir), None);
-    Ok((axum::http::StatusCode::CREATED, axum::Json(out)))
+    Ok((axum::http::StatusCode::CREATED, crate::json::Json(out)))
 }
 
 pub(crate) async fn update_skill(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(mut skill): axum::Json<Skill>,
-) -> Result<axum::Json<Skill>, crate::ApiError> {
+    crate::json::Json(mut skill): crate::json::Json<Skill>,
+) -> Result<crate::json::Json<Skill>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     skill.id = id.clone();
     manager.upsert(skill.clone()).map_err(api_error)?;
     let mut out = manager.get(&id).unwrap_or(skill);
     out.dir = manager.display_dir(Path::new(&out.dir), None);
-    Ok(axum::Json(out))
+    Ok(crate::json::Json(out))
 }
 
 pub(crate) async fn delete_skill(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<Value>, crate::ApiError> {
+) -> Result<crate::json::Json<Value>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     match manager.delete(&id) {
         Ok(()) => {}
@@ -1274,27 +1297,29 @@ pub(crate) async fn delete_skill(
         Err(error) => return Err(api_error(error)),
     }
     manager.delete_files(&id).map_err(api_error)?;
-    Ok(axum::Json(json!({"status": "ok"})))
+    Ok(crate::json::Json(json!({"status": "ok"})))
 }
 
 pub(crate) async fn reset_skill(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<Skill>, crate::ApiError> {
+) -> Result<crate::json::Json<Skill>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let mut skill = manager.reset_from_template(&id).map_err(api_error)?;
     skill.dir = manager.display_dir(Path::new(&skill.dir), None);
-    Ok(axum::Json(skill))
+    Ok(crate::json::Json(skill))
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub(crate) struct ImportRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     path: String,
 }
 pub(crate) async fn import_skill(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-    axum::Json(request): axum::Json<ImportRequest>,
-) -> Result<(axum::http::StatusCode, axum::Json<Value>), crate::ApiError> {
+    crate::json::Json(request): crate::json::Json<ImportRequest>,
+) -> Result<(axum::http::StatusCode, crate::json::Json<Value>), crate::ApiError> {
     if request.path.trim().is_empty() {
         return Err(crate::ApiError::new(
             axum::http::StatusCode::BAD_REQUEST,
@@ -1326,7 +1351,7 @@ pub(crate) async fn import_skill(
     skill.dir = manager.display_dir(Path::new(&skill.dir), None);
     Ok((
         axum::http::StatusCode::CREATED,
-        axum::Json(json!({"skill": skill, "fileCount": imported.files.len()})),
+        crate::json::Json(json!({"skill": skill, "fileCount": imported.files.len()})),
     ))
 }
 
@@ -1352,18 +1377,19 @@ pub(crate) async fn export_skill(
 pub(crate) async fn list_skill_files(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<Vec<SkillFile>>, crate::ApiError> {
+) -> Result<crate::json::Json<Vec<SkillFile>>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
-    manager.files(&id).map(axum::Json).map_err(api_error)
+    manager.files(&id).map(crate::json::Json).map_err(api_error)
 }
 
-pub(crate) async fn get_skill_file(
-    axum::extract::State(state): axum::extract::State<crate::AppState>,
-    axum::extract::Path((id, path)): axum::extract::Path<(String, String)>,
+async fn get_skill_file_impl(
+    state: crate::AppState,
+    id: &str,
+    path: &str,
 ) -> Result<axum::response::Response, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let path = path.trim_start_matches('/');
-    let (normalized, bytes) = manager.file_bytes(&id, path).map_err(|error| {
+    let (normalized, bytes) = manager.file_bytes(id, path).map_err(|error| {
         crate::ApiError::new(axum::http::StatusCode::NOT_FOUND, error.to_string())
     })?;
     use axum::response::IntoResponse;
@@ -1385,60 +1411,115 @@ pub(crate) async fn get_skill_file(
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct UpsertFileRequest {
-    content: String,
-}
-pub(crate) async fn upsert_skill_file(
+pub(crate) async fn get_skill_file(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path((id, path)): axum::extract::Path<(String, String)>,
-    axum::Json(request): axum::Json<UpsertFileRequest>,
-) -> Result<axum::Json<SkillFile>, crate::ApiError> {
+) -> Result<axum::response::Response, crate::ApiError> {
+    get_skill_file_impl(state, &id, &path).await
+}
+
+pub(crate) async fn get_skill_file_empty(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::response::Response, crate::ApiError> {
+    get_skill_file_impl(state, &id, "").await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct UpsertFileRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    content: String,
+}
+async fn upsert_skill_file_impl(
+    state: crate::AppState,
+    id: &str,
+    path: &str,
+    body: Result<crate::json::Json<UpsertFileRequest>, crate::ApiError>,
+) -> Result<crate::json::Json<SkillFile>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
-    if manager.get(&id).is_err() {
+    if manager.get(id).is_err() {
         return Err(crate::ApiError::new(
             axum::http::StatusCode::NOT_FOUND,
             "skill not found".into(),
         ));
     }
-    let path = path.trim_start_matches('/');
+    let path = crate::skill_library::normalize_skill_resource_path(path.trim_start_matches('/'))
+        .map_err(|error| {
+            crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
+        })?;
+    let request = match body {
+        Ok(crate::json::Json(request)) => request,
+        Err(error) => return Err(error),
+    };
     manager
-        .upsert_file_content(&id, path, &request.content)
-        .map(axum::Json)
+        .upsert_file_content(id, &path, &request.content)
+        .map(crate::json::Json)
         .map_err(|error| {
             crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
         })
 }
 
-pub(crate) async fn delete_skill_file(
+pub(crate) async fn upsert_skill_file(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path((id, path)): axum::extract::Path<(String, String)>,
-) -> Result<axum::Json<Value>, crate::ApiError> {
+    body: Result<crate::json::Json<UpsertFileRequest>, crate::ApiError>,
+) -> Result<crate::json::Json<SkillFile>, crate::ApiError> {
+    upsert_skill_file_impl(state, &id, &path, body).await
+}
+
+pub(crate) async fn upsert_skill_file_empty(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Result<crate::json::Json<UpsertFileRequest>, crate::ApiError>,
+) -> Result<crate::json::Json<SkillFile>, crate::ApiError> {
+    upsert_skill_file_impl(state, &id, "", body).await
+}
+
+async fn delete_skill_file_impl(
+    state: crate::AppState,
+    id: &str,
+    path: &str,
+) -> Result<crate::json::Json<Value>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
-    if manager.get(&id).is_err() {
+    if manager.get(id).is_err() {
         return Err(crate::ApiError::new(
             axum::http::StatusCode::NOT_FOUND,
             "skill not found".into(),
         ));
     }
     let path = path.trim_start_matches('/');
-    manager.delete_file(&id, path).map_err(|error| {
+    manager.delete_file(id, path).map_err(|error| {
         crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error.to_string())
     })?;
-    Ok(axum::Json(json!({"status": "ok"})))
+    Ok(crate::json::Json(json!({"status": "ok"})))
+}
+
+pub(crate) async fn delete_skill_file(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path((id, path)): axum::extract::Path<(String, String)>,
+) -> Result<crate::json::Json<Value>, crate::ApiError> {
+    delete_skill_file_impl(state, &id, &path).await
+}
+
+pub(crate) async fn delete_skill_file_empty(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<crate::json::Json<Value>, crate::ApiError> {
+    delete_skill_file_impl(state, &id, "").await
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct AvailableSkillsQuery {
-    #[serde(alias = "project_id")]
+    #[serde(rename = "projectId")]
     project_id: String,
 }
 pub(crate) async fn list_agent_available_skills(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(agent_id): axum::extract::Path<String>,
-    axum::extract::Query(query): axum::extract::Query<AvailableSkillsQuery>,
-) -> Result<axum::Json<Vec<AvailableSkill>>, crate::ApiError> {
+    crate::json::GoQuery(query): crate::json::GoQuery<AvailableSkillsQuery>,
+) -> Result<crate::json::Json<Vec<AvailableSkill>>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let agents = crate::agent_manager(&state)?;
     let projects = crate::project_manager(&state)?;
@@ -1450,7 +1531,7 @@ pub(crate) async fn list_agent_available_skills(
     } else {
         Some(projects.resolve_work_dir(&query.project_id))
     };
-    Ok(axum::Json(
+    Ok(crate::json::Json(
         manager.list_available_for_agent(&agent, project_dir.as_deref()),
     ))
 }

@@ -1,4 +1,3 @@
-use agent_core::AgentEvent;
 use std::collections::BTreeMap;
 
 use danmo_agent::EmbeddedAgent;
@@ -262,34 +261,6 @@ fn record_meta_changes(
     Ok(())
 }
 
-pub(crate) fn record_file_changes(
-    tx: &Transaction<'_>,
-    turn: &ProductTurn,
-    event: &AgentEvent,
-) -> Result<(), ProductError> {
-    if event.kind != "tool.completed" {
-        return Ok(());
-    }
-    let tool_name = event.payload["name"].as_str().unwrap_or_default();
-    if !is_file_change_tool(tool_name) {
-        return Ok(());
-    }
-    let meta = &event.payload["meta"];
-    if meta.is_null()
-        || meta["changed"].as_bool() == Some(false)
-        || meta["write_type"].as_str() == Some("directory")
-    {
-        return Ok(());
-    }
-    record_meta_changes(
-        tx,
-        turn,
-        event.payload["callId"].as_str().unwrap_or_default(),
-        tool_name,
-        meta,
-    )
-}
-
 fn append_change(
     tx: &Transaction<'_>,
     turn: &ProductTurn,
@@ -325,14 +296,17 @@ mod tests {
     use super::*;
 
     fn project_office_tool_event(store: &ProductStore, seq: u64, name: &str, meta: Value) {
-        let event = AgentEvent {
-            run_id: "run-office".into(),
-            seq,
-            kind: "tool.completed".into(),
-            payload: json!({"callId": format!("call-{seq}"), "name": name, "meta": meta}),
-            created_at: seq,
-        };
-        assert!(store.project_event(&event).unwrap());
+        store
+            .record_tool_result_file_changes(
+                &agent_core::ToolContext {
+                    turn_id: "t".into(),
+                    call_id: format!("call-{seq}"),
+                    ..Default::default()
+                },
+                name,
+                &meta,
+            )
+            .unwrap();
     }
 
     #[test]
@@ -424,32 +398,37 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let event = AgentEvent {
-            run_id: "run-t".into(),
-            seq: 1,
-            kind: "tool.completed".into(),
-            payload: json!({"callId":"call-1","name":"edit_batch","meta":{"changed":true,"file_changes":[
-                {"path":"b.rs","op":"update","diff":"b","bytes_written":4},
-                {"path":"a.rs","op":"create","diff":"a","bytes_written":3}
-            ]}}),
-            created_at: 0,
-        };
-        assert!(store.project_event(&event).unwrap());
-        assert!(!store.project_event(&event).unwrap());
+        store
+            .record_tool_result_file_changes(
+                &agent_core::ToolContext {
+                    turn_id: "t".into(),
+                    call_id: "call-1".into(),
+                    ..Default::default()
+                },
+                "edit_batch",
+                &json!({"changed":true,"file_changes":[
+                    {"path":"b.rs","op":"update","diff":"b","bytes_written":4},
+                    {"path":"a.rs","op":"create","diff":"a","bytes_written":3}
+                ]}),
+            )
+            .unwrap();
         let changes = store.file_changes("s", "", 0).unwrap();
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].path, "b.rs");
         assert_eq!(changes[1].path, "a.rs");
         assert_eq!(changes[0].op, "update");
         assert_eq!(changes[1].op, "create");
-        let noop = AgentEvent {
-            run_id: "run-t".into(),
-            seq: 2,
-            kind: "tool.completed".into(),
-            payload: json!({"callId":"call-2","name":"edit","meta":{"changed":false}}),
-            created_at: 0,
-        };
-        store.project_event(&noop).unwrap();
+        store
+            .record_tool_result_file_changes(
+                &agent_core::ToolContext {
+                    turn_id: "t".into(),
+                    call_id: "call-2".into(),
+                    ..Default::default()
+                },
+                "edit",
+                &json!({"changed":false}),
+            )
+            .unwrap();
         assert_eq!(store.file_changes("s", "", 0).unwrap().len(), 2);
         let run_store = Arc::new(SqliteRunStore::in_memory().unwrap());
         let request = SubmitRun {

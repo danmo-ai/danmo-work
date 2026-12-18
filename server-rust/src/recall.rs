@@ -221,14 +221,14 @@ mod tests {
         run(&store, "run-old", "turn-1", false);
         run(&store, "run-new", "turn-2", false);
         store
-            .append_turn_log(
+            .append_model(
                 "run-old",
                 "tool_result",
                 &json!({"call_id":"c1","name":"read_file","output":"old output"}),
             )
             .unwrap();
         store
-            .append_turn_log(
+            .append_model(
                 "run-new",
                 "tool_result",
                 &json!({"call_id":"c1","name":"exec_shell","output":"hello\n...[truncated, 999 total chars]"}),

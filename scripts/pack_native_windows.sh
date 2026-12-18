@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Windows native desktop pack — Rust/egui shell (native/) + Go backend sidecar.
+# Windows native desktop pack — Rust/egui shell (native/) + Rust backend sidecar.
 #
 # Produces out/desktop/native/:
 #   Danmo.Work_<version>_x64-setup.exe    (NSIS, per-user install, no UAC)

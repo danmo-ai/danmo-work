@@ -29,9 +29,13 @@ pub struct ProductPendingMessage {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EnqueuePendingRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub content: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub attachments: Vec<AgentAttachment>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub agent_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub model_id: String,
 }
 
@@ -45,6 +49,7 @@ pub struct UpdatePendingRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReorderPendingRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub ids: Vec<String>,
 }
 
@@ -210,7 +215,8 @@ impl ProductManager {
         session_id: &str,
         request: EnqueuePendingRequest,
     ) -> Result<ProductPendingMessage, ProductError> {
-        let attachments = danmo_agent::normalize_attachments(&request.attachments)?;
+        let attachments = crate::attachments::normalize_user_attachments(&request.attachments)
+            .map_err(ProductError::Invalid)?;
         if request.content.trim().is_empty() && attachments.is_empty() {
             return Err(ProductError::Invalid(
                 "content or attachments required".into(),
@@ -271,7 +277,8 @@ impl ProductManager {
             message.content = content.trim().into();
         }
         if let Some(attachments) = request.attachments {
-            message.attachments = danmo_agent::normalize_attachments(&attachments)?;
+            message.attachments = crate::attachments::normalize_user_attachments(&attachments)
+                .map_err(ProductError::Invalid)?;
         }
         if message.content.trim().is_empty() && message.attachments.is_empty() {
             return Err(ProductError::Invalid(
@@ -297,7 +304,6 @@ impl ProductManager {
         session_id: &str,
         ids: &[String],
     ) -> Result<Vec<ProductPendingMessage>, ProductError> {
-        self.store.session(session_id)?;
         if !ids.is_empty() {
             self.store.reorder_pending(session_id, ids)?;
         }

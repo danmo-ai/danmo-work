@@ -1,10 +1,26 @@
 use danmo_work_server::{composition::CompositionConfig, serve, AppState};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if danmo_work_server::sandbox::maybe_reexec() {
+        return Ok(());
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let agentd = std::env::var("WORK_AGENTD_ADDR").ok();
     let listen = std::env::var("WORK_REST_LISTEN")
-        .unwrap_or_else(|_| "127.0.0.1:7802".into())
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("WORK_ADDR")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| "127.0.0.1:7802".into())
         .parse()?;
     let config = CompositionConfig::from_env();
     if let Err(error) = danmo_work_server::builtin_resources::sync_builtin_to_fs(&config.data_dir) {
@@ -75,7 +91,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         danmo_work_server::mcp::McpManager::open(&config.data_dir, Some(secret_store.clone()))?
             .with_catalog(agent.tool_catalog());
     mcp.set_plugin_mcp_files(plugins.mcp_files());
-    let config_path = danmo_work_server::llm_config::default_work_home().join("config.yaml");
+    let config_path = std::env::var("WORK_CONFIG")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| danmo_work_server::llm_config::default_work_home().join("config.yaml"));
     let config_manager = danmo_work_server::llm_config::ConfigManager::open(&config_path)?;
     let sandbox_runtime = danmo_work_server::sandbox::SandboxRuntime::new(config_manager.clone());
     mcp.set_sandbox_runtime(sandbox_runtime.clone());
@@ -115,6 +135,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config_manager.registry(),
         Some(settings_store),
     )?;
+    if let Err(error) = llm_configs.sync_all_to_settings().await {
+        tracing::warn!(%error, "initial llm config settings sync failed");
+    }
     agent.set_approval_factory(std::sync::Arc::new(
         danmo_work_server::approvals::ProductApprovalFactory::new(product_store.clone())
             .with_agent(&agent),

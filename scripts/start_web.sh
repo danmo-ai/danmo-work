@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dev: Go API + Vite HMR (frontend proxies /api)
+# Dev: Rust API (server-rust) + Vite HMR (frontend proxies /api)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,7 +16,7 @@ dq_ensure_out_layout
 "$SCRIPT_DIR/stop.sh" 2>/dev/null || true
 
 echo "==> Starting $APP_NAME (dev) [${DQ_PROJECT}]"
-echo "    Backend : http://127.0.0.1:${BACKEND_PORT}"
+echo "    Backend : http://127.0.0.1:${BACKEND_PORT} (Rust)"
 echo "    Frontend: http://localhost:${FRONTEND_PORT}/app/  (Vite HMR)"
 
 cd "$DQ_ROOT/frontend"
@@ -26,13 +26,8 @@ if [[ ! -d node_modules ]] || [[ package-lock.json -nt node_modules ]]; then
   touch node_modules
 fi
 
-DEV_BACKEND_BIN="$DQ_RUN_DIR/backend-bin"
-echo "==> Building dev backend -> $DEV_BACKEND_BIN"
-(cd "$DQ_ROOT" && go build -o "$DEV_BACKEND_BIN" ./server)
-
-export DQ_DEV_ENV=$'WORK_AUTO_APPROVE='"${WORK_AUTO_APPROVE:-false}"$'\nWORK_ADDR=0.0.0.0:'"${BACKEND_PORT}"
-dq_dev_start backend "$DQ_ROOT" "$DEV_BACKEND_BIN"
-unset DQ_DEV_ENV
+# Start the Rust backend through the shared dev launcher (same WORK_HOME/DB env as native).
+"$SCRIPT_DIR/start_rust_backend.sh"
 
 export DQ_DEV_ENV=$'DQ_BACKEND_PORT='"${BACKEND_PORT}"$'\nDQ_FRONTEND_PORT='"${FRONTEND_PORT}"
 dq_dev_start frontend "$DQ_ROOT/frontend" npm run dev

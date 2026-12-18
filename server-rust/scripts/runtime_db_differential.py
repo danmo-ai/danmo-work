@@ -436,13 +436,58 @@ def main():
 
         # Stream events: Go payload column vs Rust payload_json.
         go_events = snapshot(go_hist, "SELECT session_id,turn_id,seq,type,payload AS payload_json,created_at FROM stream_events ORDER BY session_id,seq", ("payload_json",))
-        rust_events = snapshot(rust_product, "SELECT session_id,turn_id,seq,type,payload_json,created_at FROM product_stream_events ORDER BY session_id,seq", ("payload_json",))
+        journal_rows = snapshot(rust_agent, "SELECT id,session_id,run_id,type,payload_json,created_at FROM event_journal WHERE flags & 2 != 0 ORDER BY id", ("payload_json",))
+        run_rows = snapshot(rust_agent, "SELECT id,request_json FROM runs", ("request_json",))
+        run_turns = {row["id"]: row["request_json"].get("external_turn_id", "") for row in run_rows}
+        rust_events = []
+        timeline_state = {"next": 0, "map": {}, "cursors": {}}
+        for row in journal_rows:
+            payload = row["payload_json"]
+            item = {
+                "id": str(row["id"]), "cursor": str(row["id"]),
+                "sessionId": row["session_id"], "turnId": run_turns.get(row["run_id"], ""),
+                "occurredAt": row["created_at"], "type": row["type"],
+                "payload": (payload.get("presentation") or payload) if row["type"] == "user" else payload,
+            }
+            if row["type"] == "assistant":
+                item["blocks"] = []
+                if payload.get("reasoning_content"):
+                    item["blocks"].append({"type": "thinking", "text": payload["reasoning_content"]})
+                if "content" in payload:
+                    item["blocks"].append({"type": "text", "text": payload.get("content", "")})
+                item["payload"] = None
+            elif row["type"] == "tool_result":
+                presentation = payload.get("presentation") or {}
+                failed = presentation.get("status") == "error" or bool(presentation.get("error"))
+                item["type"] = "tool.error" if failed else "tool.completed"
+                projected = {"callId": payload.get("call_id", ""), "name": payload.get("name", ""), "status": "error" if failed else "completed"}
+                if presentation.get("description"):
+                    projected["description"] = presentation["description"]
+                if failed:
+                    if presentation.get("error"):
+                        projected["error"] = presentation["error"]
+                elif payload.get("output"):
+                    projected["output"] = payload["output"]
+                item["payload"] = projected
+            rust_events.extend(rd.timeline_item_events(item, timeline_state))
         def finish_items(items, side):
             return sorted(
                 [{k: norm(v, side) for k, v in item.items()} for item in items],
                 key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True),
             )
-        compare("db.stream_events", finish_items(go_events, "go"), finish_items(rust_events, "rust"))
+        rust_events = [
+            {
+                "session_id": event["sessionId"], "turn_id": event.get("turnId", ""),
+                "payload_json": event.get("payload"), "type": event["type"],
+            }
+            for event in rust_events
+        ]
+        def event_rows(items, side):
+            return sorted([
+                {k: norm(v, side) for k, v in item.items() if k not in ("seq", "createdAt", "created_at")}
+                for item in items
+            ], key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
+        compare("db.timeline_events", event_rows(go_events, "go"), event_rows(rust_events, "rust"))
 
         # File changes live in Go's history plane and Rust's product.db.
         go_changes = snapshot(go_hist, "SELECT session_id,seq,turn_id,call_id,tool,path,op,at,diff,bytes,created_at FROM file_changes ORDER BY session_id,seq")
@@ -451,13 +496,16 @@ def main():
 
         # Turn log entries: compare normalized (type, data) pairs.
         go_log = snapshot(go_hist, "SELECT turn_id,seq,type,data FROM turn_log_entries ORDER BY turn_id,seq", ("data",))
-        rust_log = snapshot(rust_agent, "SELECT run_id,ordinal,type,data_json AS data FROM turn_log ORDER BY run_id,ordinal", ("data",))
+        rust_log = snapshot(rust_agent, "SELECT run_id,model_ordinal AS ordinal,type,payload_json AS data FROM event_journal WHERE flags & 1 != 0 ORDER BY run_id,model_ordinal", ("data",))
         def log_rows(items, side):
             out = []
             for item in items:
+                data = item["data"]
+                if isinstance(data, dict):
+                    data = {key: value for key, value in data.items() if key != "presentation"}
                 out.append({
                     "type": item["type"],
-                    "data": norm(item["data"], side),
+                    "data": norm(data, side),
                 })
             return sorted(out, key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
         compare("db.turn_log", log_rows(go_log, "go"), log_rows(rust_log, "rust"))

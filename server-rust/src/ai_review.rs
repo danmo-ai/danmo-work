@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use axum::extract::{Path as AxumPath, Query, State};
+use crate::json::Json;
+use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -691,17 +691,28 @@ fn session_project(state: &crate::AppState, session_id: &str) -> Result<String, 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct SnapshotPathsRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     turn_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     paths: Vec<String>,
 }
 
 pub(crate) async fn create_turn_snapshots(
     State(state): State<crate::AppState>,
     AxumPath(session_id): AxumPath<String>,
-    Json(body): Json<SnapshotPathsRequest>,
+    body: Result<Json<SnapshotPathsRequest>, crate::ApiError>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(_) => {
+            return Err(crate::ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid body".into(),
+            ))
+        }
+    };
     if body.turn_id.trim().is_empty() || body.paths.is_empty() {
         return Err(crate::ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -724,7 +735,7 @@ pub(crate) struct AiReviewQuery {
 pub(crate) async fn get_review_status(
     State(state): State<crate::AppState>,
     AxumPath(session_id): AxumPath<String>,
-    Query(query): Query<AiReviewQuery>,
+    crate::json::GoQuery(query): crate::json::GoQuery<AiReviewQuery>,
 ) -> Result<Json<ReviewStatus>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
@@ -743,7 +754,7 @@ pub(crate) async fn get_review_status(
 pub(crate) async fn get_review_diff(
     State(state): State<crate::AppState>,
     AxumPath(session_id): AxumPath<String>,
-    Query(query): Query<AiReviewQuery>,
+    crate::json::GoQuery(query): crate::json::GoQuery<AiReviewQuery>,
 ) -> Result<Json<DiffResult>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
@@ -762,22 +773,26 @@ pub(crate) async fn get_review_diff(
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct AiReviewPathRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     path: String,
 }
 
 pub(crate) async fn revert_review_file(
     State(state): State<crate::AppState>,
     AxumPath((session_id, turn_id)): AxumPath<(String, String)>,
-    Json(body): Json<AiReviewPathRequest>,
+    body: Result<Json<AiReviewPathRequest>, crate::ApiError>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
-    if body.path.trim().is_empty() {
-        return Err(crate::ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "path required".into(),
-        ));
-    }
+    let body = match body {
+        Ok(Json(body)) if !body.path.trim().is_empty() => body,
+        _ => {
+            return Err(crate::ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "path required".into(),
+            ))
+        }
+    };
     manager
         .revert(&project_id, &session_id, &turn_id, &body.path)
         .map_err(api_error_from_ai)?;
@@ -787,24 +802,30 @@ pub(crate) async fn revert_review_file(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct ApplyHunksRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     path: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     accept_all: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     hunk_indexes: Vec<usize>,
 }
 
 pub(crate) async fn apply_review_hunks(
     State(state): State<crate::AppState>,
     AxumPath((session_id, turn_id)): AxumPath<(String, String)>,
-    Json(body): Json<ApplyHunksRequest>,
+    body: Result<Json<ApplyHunksRequest>, crate::ApiError>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
-    if body.path.trim().is_empty() {
-        return Err(crate::ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "path required".into(),
-        ));
-    }
+    let body = match body {
+        Ok(Json(body)) if !body.path.trim().is_empty() => body,
+        _ => {
+            return Err(crate::ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "path required".into(),
+            ))
+        }
+    };
     manager
         .apply_hunks(
             &project_id,

@@ -1,5 +1,5 @@
+use crate::json::Json;
 use axum::extract::State;
-use axum::Json;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -7,6 +7,46 @@ use std::sync::{Arc, Mutex};
 use crate::netproxy::AllowlistProxy;
 
 use crate::llm_config::ConfigManager;
+
+#[cfg(any(target_os = "linux", feature = "sandbox_linux_check"))]
+#[path = "sandbox_linux.rs"]
+mod sandbox_linux;
+#[cfg(any(target_os = "windows", feature = "sandbox_windows_check"))]
+#[path = "sandbox_windows.rs"]
+mod sandbox_windows;
+
+#[cfg(target_os = "linux")]
+pub fn maybe_reexec() -> bool {
+    sandbox_linux::maybe_reexec()
+}
+#[cfg(target_os = "windows")]
+pub fn maybe_reexec() -> bool {
+    sandbox_windows::maybe_reexec_wintoken()
+}
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn maybe_reexec() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn landlock_available() -> bool {
+    sandbox_linux::landlock_available()
+}
+#[cfg(not(target_os = "linux"))]
+fn landlock_available() -> bool {
+    false
+}
+#[cfg(target_os = "windows")]
+fn win_token_available() -> bool {
+    sandbox_windows::token_available()
+}
+#[cfg(not(target_os = "windows"))]
+fn win_token_available() -> bool {
+    false
+}
+fn wsl_available() -> bool {
+    find_cli("wsl").is_some() || find_cli("wsl.exe").is_some()
+}
 
 #[derive(Clone, Debug)]
 pub struct SandboxConfig {
@@ -228,6 +268,15 @@ fn is_executable(path: &Path) -> bool {
 
 fn cli_candidates(name: &str) -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join(name);
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
     let mut dirs: Vec<String> = match std::env::consts::OS {
         "macos" => vec![
             "/opt/homebrew/bin".into(),
@@ -250,14 +299,6 @@ fn cli_candidates(name: &str) -> Vec<PathBuf> {
     if name == "docker" && std::env::consts::OS == "macos" {
         dirs.push("/Applications/OrbStack.app/Contents/MacOS/xbin".into());
     }
-    if let Ok(path) = std::env::var("PATH") {
-        for entry in path.split(':') {
-            if !entry.is_empty() {
-                dirs.insert(0, entry.to_string());
-            }
-        }
-    }
-    let mut out = Vec::new();
     for dir in dirs {
         let candidate = Path::new(&dir).join(name);
         if !out.contains(&candidate) {
@@ -288,13 +329,18 @@ fn os_backend_info(platform: &str) -> Vec<Value> {
         }
         "linux" => {
             let has_bwrap = find_cli("bwrap").is_some();
+            let has_landlock = landlock_available();
             let mut landlock = Map::new();
             landlock.insert("name".into(), json!("landlock"));
-            landlock.insert("available".into(), json!(false));
-            landlock.insert(
-                "reason".into(),
-                json!("landlock unavailable (not implemented in Rust server)"),
-            );
+            landlock.insert("available".into(), json!(has_landlock));
+            if has_landlock {
+                landlock.insert("autoPreferred".into(), json!(true));
+            } else {
+                landlock.insert(
+                    "reason".into(),
+                    json!("landlock unavailable (kernel < 5.13 or not enabled)"),
+                );
+            }
             landlock.insert("capabilities".into(), json!(["fs-isolation"]));
             let mut bwrap = Map::new();
             bwrap.insert("name".into(), json!("bwrap"));
@@ -309,15 +355,28 @@ fn os_backend_info(platform: &str) -> Vec<Value> {
             vec![Value::Object(landlock), Value::Object(bwrap)]
         }
         "windows" => {
-            let mut info = Map::new();
-            info.insert("name".into(), json!("win-token"));
-            info.insert("available".into(), json!(false));
-            info.insert(
-                "reason".into(),
-                json!("win-token unavailable (not implemented in Rust server)"),
-            );
-            info.insert("capabilities".into(), json!(["fs-isolation"]));
-            vec![Value::Object(info)]
+            let token_ok = win_token_available();
+            let wsl_ok = wsl_available();
+            let mut token = Map::new();
+            token.insert("name".into(), json!("win-token"));
+            token.insert("available".into(), json!(token_ok));
+            if token_ok {
+                token.insert("autoPreferred".into(), json!(true));
+            } else {
+                token.insert(
+                    "reason".into(),
+                    json!("CreateRestrictedToken unavailable in this process"),
+                );
+            }
+            token.insert("capabilities".into(), json!(["privilege-restricted"]));
+            let mut wsl = Map::new();
+            wsl.insert("name".into(), json!("wsl2"));
+            wsl.insert("available".into(), json!(wsl_ok));
+            if !wsl_ok {
+                wsl.insert("reason".into(), json!("wsl.exe not found"));
+            }
+            wsl.insert("capabilities".into(), json!(["linux-userspace"]));
+            vec![Value::Object(token), Value::Object(wsl)]
         }
         _ => Vec::new(),
     }
@@ -722,6 +781,9 @@ pub enum EffectiveBackend {
     Host,
     Seatbelt,
     Bwrap,
+    Landlock,
+    WinToken,
+    Wsl2,
 }
 
 pub struct EffectiveSelection {
@@ -732,8 +794,61 @@ pub struct EffectiveSelection {
     pub capabilities: Vec<String>,
 }
 
-fn select_os_backend(force: &str, _cfg: &SandboxConfig) -> EffectiveSelection {
-    match platform_name() {
+#[derive(Clone, Copy, Default)]
+struct OsProbeCaps {
+    has_sandbox_exec: bool,
+    has_bwrap: bool,
+    has_landlock: bool,
+    has_win_token: bool,
+    has_wsl: bool,
+}
+
+fn probe_os_caps(platform: &str) -> OsProbeCaps {
+    match platform {
+        "darwin" => OsProbeCaps {
+            has_sandbox_exec: find_cli("sandbox-exec").is_some(),
+            ..Default::default()
+        },
+        "linux" => OsProbeCaps {
+            has_bwrap: find_cli("bwrap").is_some(),
+            has_landlock: landlock_available(),
+            ..Default::default()
+        },
+        "windows" => OsProbeCaps {
+            has_win_token: win_token_available(),
+            has_wsl: wsl_available(),
+            ..Default::default()
+        },
+        _ => OsProbeCaps::default(),
+    }
+}
+
+fn need_net_deny(cfg: &SandboxConfig, allowlist_active: bool) -> bool {
+    match cfg.network.as_str() {
+        "allow" => false,
+        "allowlist" => !allowlist_active,
+        _ => true,
+    }
+}
+
+fn select_os_backend(
+    force: &str,
+    cfg: &SandboxConfig,
+    allowlist_active: bool,
+) -> EffectiveSelection {
+    let platform = platform_name();
+    let caps = probe_os_caps(platform);
+    select_os_backend_for(platform, force, cfg, allowlist_active, caps)
+}
+
+fn select_os_backend_for(
+    platform: &str,
+    force: &str,
+    cfg: &SandboxConfig,
+    allowlist_active: bool,
+    caps: OsProbeCaps,
+) -> EffectiveSelection {
+    match platform {
         "darwin" => match force {
             "host-weak" => EffectiveSelection {
                 backend: EffectiveBackend::Host,
@@ -743,7 +858,7 @@ fn select_os_backend(force: &str, _cfg: &SandboxConfig) -> EffectiveSelection {
                 capabilities: vec!["host".into()],
             },
             "seatbelt" | "auto" => {
-                if find_cli("sandbox-exec").is_some() {
+                if caps.has_sandbox_exec {
                     EffectiveSelection {
                         backend: EffectiveBackend::Seatbelt,
                         name: "seatbelt".into(),
@@ -778,17 +893,18 @@ fn select_os_backend(force: &str, _cfg: &SandboxConfig) -> EffectiveSelection {
             },
         },
         "linux" => {
-            let has_bwrap = find_cli("bwrap").is_some();
+            let net_deny = need_net_deny(cfg, allowlist_active);
+            let host_reason = |reason: &str| EffectiveSelection {
+                backend: EffectiveBackend::Host,
+                name: "host-weak".into(),
+                degraded: true,
+                reason: reason.into(),
+                capabilities: vec!["host".into()],
+            };
             match force {
-                "host-weak" => EffectiveSelection {
-                    backend: EffectiveBackend::Host,
-                    name: "host-weak".into(),
-                    degraded: true,
-                    reason: "forced host-weak backend".into(),
-                    capabilities: vec!["host".into()],
-                },
+                "host-weak" => host_reason("forced host-weak backend"),
                 "bwrap" => {
-                    if has_bwrap {
+                    if caps.has_bwrap {
                         EffectiveSelection {
                             backend: EffectiveBackend::Bwrap,
                             name: "bwrap".into(),
@@ -801,31 +917,64 @@ fn select_os_backend(force: &str, _cfg: &SandboxConfig) -> EffectiveSelection {
                             ],
                         }
                     } else {
-                        EffectiveSelection {
-                            backend: EffectiveBackend::Host,
-                            name: "host-weak".into(),
-                            degraded: true,
-                            reason: "bwrap forced but not installed".into(),
-                            capabilities: vec!["host".into()],
-                        }
+                        host_reason("bwrap forced but not installed")
                     }
                 }
-                "landlock" => EffectiveSelection {
-                    backend: EffectiveBackend::Host,
-                    name: "host-weak".into(),
-                    degraded: true,
-                    reason: "landlock forced but unavailable".into(),
-                    capabilities: vec!["host".into()],
-                },
-                "seatbelt" | "win-token" | "wsl2" => EffectiveSelection {
-                    backend: EffectiveBackend::Host,
-                    name: "host-weak".into(),
-                    degraded: true,
-                    reason: format!("{force} backend is not available on linux"),
-                    capabilities: vec!["host".into()],
-                },
+                "landlock" => {
+                    if caps.has_landlock {
+                        let (degraded, reason) = if net_deny {
+                            (
+                                true,
+                                "landlock backend does not isolate network; install bubblewrap for --unshare-net",
+                            )
+                        } else {
+                            (false, "")
+                        };
+                        EffectiveSelection {
+                            backend: EffectiveBackend::Landlock,
+                            name: "landlock".into(),
+                            degraded,
+                            reason: reason.into(),
+                            capabilities: vec!["landlock".into(), "fs-isolation".into()],
+                        }
+                    } else {
+                        host_reason("landlock forced but unavailable")
+                    }
+                }
+                "seatbelt" | "win-token" | "wsl2" => {
+                    host_reason(&format!("{force} backend is not available on linux"))
+                }
                 "auto" => {
-                    if has_bwrap {
+                    if net_deny && caps.has_bwrap {
+                        EffectiveSelection {
+                            backend: EffectiveBackend::Bwrap,
+                            name: "bwrap".into(),
+                            degraded: false,
+                            reason: String::new(),
+                            capabilities: vec![
+                                "bwrap".into(),
+                                "fs-isolation".into(),
+                                "network-control".into(),
+                                "seccomp-via-bwrap".into(),
+                            ],
+                        }
+                    } else if caps.has_landlock {
+                        let (degraded, reason) = if net_deny {
+                            (
+                                true,
+                                "network deny requested but bubblewrap unavailable; FS-only landlock",
+                            )
+                        } else {
+                            (false, "")
+                        };
+                        EffectiveSelection {
+                            backend: EffectiveBackend::Landlock,
+                            name: "landlock".into(),
+                            degraded,
+                            reason: reason.into(),
+                            capabilities: vec!["landlock".into(), "fs-isolation".into()],
+                        }
+                    } else if caps.has_bwrap {
                         EffectiveSelection {
                             backend: EffectiveBackend::Bwrap,
                             name: "bwrap".into(),
@@ -838,22 +987,72 @@ fn select_os_backend(force: &str, _cfg: &SandboxConfig) -> EffectiveSelection {
                             ],
                         }
                     } else {
-                        EffectiveSelection {
-                            backend: EffectiveBackend::Host,
-                            name: "host-weak".into(),
-                            degraded: true,
-                            reason: "neither landlock nor bubblewrap available".into(),
-                            capabilities: vec!["host".into()],
-                        }
+                        host_reason("neither landlock nor bubblewrap available")
                     }
                 }
-                other => EffectiveSelection {
-                    backend: EffectiveBackend::Host,
-                    name: "host-weak".into(),
-                    degraded: true,
-                    reason: format!("unknown backend {other}; using host-weak"),
-                    capabilities: vec!["host".into()],
-                },
+                other => host_reason(&format!("unknown backend {other}; using host-weak")),
+            }
+        }
+        "windows" => {
+            let host_reason = |reason: &str| EffectiveSelection {
+                backend: EffectiveBackend::Host,
+                name: "host-weak".into(),
+                degraded: true,
+                reason: reason.into(),
+                capabilities: vec!["host".into()],
+            };
+            match force {
+                "host-weak" => host_reason("forced host-weak backend"),
+                "wsl2" => {
+                    if caps.has_wsl {
+                        EffectiveSelection {
+                            backend: EffectiveBackend::Wsl2,
+                            name: "wsl2".into(),
+                            degraded: false,
+                            reason: String::new(),
+                            capabilities: vec!["wsl2".into(), "linux-userspace".into()],
+                        }
+                    } else {
+                        host_reason("wsl2 forced but wsl.exe not found")
+                    }
+                }
+                "seatbelt" | "landlock" | "bwrap" => {
+                    host_reason(&format!("{force} backend is not available on windows"))
+                }
+                "win-token" | "auto" => {
+                    if caps.has_win_token {
+                        let (degraded, reason) = if need_net_deny(cfg, allowlist_active)
+                            && cfg.network == "deny"
+                        {
+                            (
+                                true,
+                                "win-token unelevated mode does not enforce kernel network deny; set runtime.sandbox.backend=wsl2 for stronger isolation",
+                            )
+                        } else {
+                            (false, "")
+                        };
+                        EffectiveSelection {
+                            backend: EffectiveBackend::WinToken,
+                            name: "win-token".into(),
+                            degraded,
+                            reason: reason.into(),
+                            capabilities: vec!["win-token".into(), "privilege-restricted".into()],
+                        }
+                    } else if force != "auto" {
+                        host_reason("win-token forced but restricted token unavailable")
+                    } else if caps.has_wsl {
+                        EffectiveSelection {
+                            backend: EffectiveBackend::Wsl2,
+                            name: "wsl2".into(),
+                            degraded: true,
+                            reason: "restricted token unavailable; falling back to WSL2".into(),
+                            capabilities: vec!["wsl2".into(), "linux-userspace".into()],
+                        }
+                    } else {
+                        host_reason("neither win-token nor WSL2 available")
+                    }
+                }
+                other => host_reason(&format!("unknown backend {other}; using host-weak")),
             }
         }
         other => {
@@ -863,6 +1062,14 @@ fn select_os_backend(force: &str, _cfg: &SandboxConfig) -> EffectiveSelection {
                     name: "host-weak".into(),
                     degraded: true,
                     reason: "forced host-weak backend".into(),
+                    capabilities: vec!["host".into()],
+                }
+            } else if force == "auto" {
+                EffectiveSelection {
+                    backend: EffectiveBackend::Host,
+                    name: "host-weak".into(),
+                    degraded: true,
+                    reason: "unknown backend auto; using host-weak".into(),
                     capabilities: vec!["host".into()],
                 }
             } else {
@@ -888,7 +1095,7 @@ fn join_reason(left: &str, right: &str) -> String {
     }
 }
 
-fn effective_backend(cfg: &SandboxConfig) -> EffectiveSelection {
+fn effective_backend(cfg: &SandboxConfig, allowlist_active: bool) -> EffectiveSelection {
     if !cfg.enabled || cfg.mode == "danger-full-access" {
         return EffectiveSelection {
             backend: EffectiveBackend::Host,
@@ -900,15 +1107,16 @@ fn effective_backend(cfg: &SandboxConfig) -> EffectiveSelection {
     }
     let requested = normalize_backend(&cfg.backend);
     if matches!(requested.as_str(), "podman" | "docker" | "apple-container") {
-        return select_os_backend("auto", cfg);
+        return select_os_backend("auto", cfg, allowlist_active);
     }
-    select_os_backend(&requested, cfg)
+    select_os_backend(&requested, cfg, allowlist_active)
 }
 
 fn status_selection(
     cfg: &SandboxConfig,
     container: Option<&crate::container::ContainerSelection>,
     container_error: Option<&str>,
+    allowlist_active: bool,
 ) -> EffectiveSelection {
     if !cfg.enabled || cfg.mode == "danger-full-access" {
         return EffectiveSelection {
@@ -921,9 +1129,9 @@ fn status_selection(
     }
     let requested = normalize_backend(&cfg.backend);
     if !matches!(requested.as_str(), "podman" | "docker" | "apple-container") {
-        return select_os_backend(&requested, cfg);
+        return select_os_backend(&requested, cfg, allowlist_active);
     }
-    let os_auto = select_os_backend("auto", cfg);
+    let os_auto = select_os_backend("auto", cfg, allowlist_active);
     let Some(selection) = container else {
         let detail = container_error.unwrap_or("container backend unavailable");
         return EffectiveSelection {
@@ -969,12 +1177,23 @@ fn status_selection(
     }
 }
 
+#[cfg(any(target_os = "windows", feature = "sandbox_windows_check"))]
+fn resolve_shell_status(backend_name: &str) -> (String, String, String) {
+    let (_kind, label, path, coreutils) = sandbox_windows::resolve_shell(backend_name == "wsl2");
+    (label, path, coreutils)
+}
+#[cfg(all(not(target_os = "windows"), not(feature = "sandbox_windows_check")))]
+fn resolve_shell_status(_backend_name: &str) -> (String, String, String) {
+    ("sh".into(), String::new(), String::new())
+}
+
 pub fn status_from_synced(synced: &SyncedSandbox) -> Result<Value, String> {
     let cfg = &synced.config;
     let selection = status_selection(
         cfg,
         synced.container.as_ref(),
         synced.container_error.as_deref(),
+        synced.allowlist_active(),
     );
     let mut degraded = selection.degraded;
     let mut reason = selection.reason.clone();
@@ -1014,7 +1233,14 @@ pub fn status_from_synced(synced: &SyncedSandbox) -> Result<Value, String> {
     if !allowlist_domains.is_empty() {
         value.insert("allowlistDomains".into(), json!(allowlist_domains));
     }
-    value.insert("shell".into(), json!("sh"));
+    let (shell_label, shell_path, coreutils_bin) = resolve_shell_status(&selection.name);
+    value.insert("shell".into(), json!(shell_label));
+    if !shell_path.is_empty() {
+        value.insert("shellPath".into(), json!(shell_path));
+    }
+    if !coreutils_bin.is_empty() {
+        value.insert("coreutilsBin".into(), json!(coreutils_bin));
+    }
     value.insert("backends".into(), json!(backends));
     Ok(Value::Object(value))
 }
@@ -1158,7 +1384,8 @@ fn prepare_command_with_proxy_and_network(
     allow_network: bool,
 ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
     let network_open = allow_network || network_allowed(cfg, allowlist_proxy_url.is_some());
-    let selection = effective_backend(cfg);
+    let allowlist_active = cfg.network == "allowlist" && allowlist_proxy_url.is_some();
+    let selection = effective_backend(cfg, allowlist_active);
     let absolute_workdir = if work_dir.is_absolute() {
         work_dir.to_path_buf()
     } else {
@@ -1259,17 +1486,172 @@ fn prepare_command_with_proxy_and_network(
             process.current_dir(&absolute_workdir);
             Ok((process, None))
         }
-        EffectiveBackend::Host => {
-            let mut process = tokio::process::Command::new("sh");
-            process.args(["-c", command]);
+        EffectiveBackend::Landlock => {
+            let executable =
+                std::env::current_exe().map_err(|error| format!("sandbox: executable: {error}"))?;
+            let mut process = tokio::process::Command::new(executable);
+            process
+                .arg("__dq-sandbox-landlock")
+                .arg("--")
+                .arg("sh")
+                .arg("-c")
+                .arg(command);
             apply_sandbox_env(&mut process, allowlist_proxy_url);
+            process.env(
+                "WORK_SB_WORKDIR",
+                absolute_workdir.to_string_lossy().as_ref(),
+            );
+            process.env("WORK_SB_MODE", cfg.mode.as_str());
             process.current_dir(&absolute_workdir);
             Ok((process, None))
+        }
+        EffectiveBackend::WinToken => {
+            prepare_win_token_command(&absolute_workdir, command, allowlist_proxy_url)
+        }
+        EffectiveBackend::Wsl2 => {
+            prepare_wsl2_command(&absolute_workdir, command, allowlist_proxy_url)
+        }
+        EffectiveBackend::Host => {
+            prepare_host_command(&absolute_workdir, command, allowlist_proxy_url)
         }
     }
 }
 
+fn prepend_coreutils_path(env: &mut Vec<(String, String)>, coreutils_bin: &str) {
+    if coreutils_bin.is_empty() {
+        return;
+    }
+    let dir = coreutils_bin.trim_end_matches(['\\', '/']);
+    if dir.is_empty() {
+        return;
+    }
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let mut found = false;
+    for (key, value) in env.iter_mut() {
+        if key.eq_ignore_ascii_case("PATH") {
+            found = true;
+            let first = value
+                .split(separator)
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['\\', '/']);
+            if first.eq_ignore_ascii_case(dir) {
+                break;
+            }
+            *value = format!("{dir}{separator}{value}");
+            break;
+        }
+    }
+    if !found {
+        env.push(("PATH".into(), dir.to_string()));
+    }
+}
+
+#[cfg(any(target_os = "windows", feature = "sandbox_windows_check"))]
+fn prepare_host_command(
+    absolute_workdir: &Path,
+    command: &str,
+    allowlist_proxy_url: Option<&str>,
+) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+    let (kind, _label, path, coreutils_bin) = sandbox_windows::resolve_shell(false);
+    let mut process = if kind == "git-bash" {
+        let executable = if path.is_empty() { "bash.exe" } else { &path };
+        let mut process = tokio::process::Command::new(executable);
+        process.args(["-lc", command]);
+        process
+    } else {
+        let mut process = tokio::process::Command::new("cmd");
+        process.args(["/c", command]);
+        process
+    };
+    let coreutils = if kind == "cmd" && !coreutils_bin.is_empty() {
+        Some(coreutils_bin.as_str())
+    } else {
+        None
+    };
+    apply_sandbox_env_with_coreutils(&mut process, allowlist_proxy_url, coreutils);
+    process.current_dir(absolute_workdir);
+    Ok((process, None))
+}
+
+#[cfg(all(not(target_os = "windows"), not(feature = "sandbox_windows_check")))]
+fn prepare_host_command(
+    absolute_workdir: &Path,
+    command: &str,
+    allowlist_proxy_url: Option<&str>,
+) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+    let mut process = tokio::process::Command::new("sh");
+    process.args(["-c", command]);
+    apply_sandbox_env(&mut process, allowlist_proxy_url);
+    process.current_dir(absolute_workdir);
+    Ok((process, None))
+}
+
+#[cfg(any(target_os = "windows", feature = "sandbox_windows_check"))]
+fn prepare_win_token_command(
+    absolute_workdir: &Path,
+    command: &str,
+    allowlist_proxy_url: Option<&str>,
+) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+    let executable =
+        std::env::current_exe().map_err(|error| format!("sandbox: executable: {error}"))?;
+    let mut process = tokio::process::Command::new(executable);
+    process
+        .arg(sandbox_windows::WIN_TOKEN_REEXEC_ARG)
+        .arg("--")
+        .arg(absolute_workdir)
+        .arg(command);
+    apply_sandbox_env(&mut process, allowlist_proxy_url);
+    process.current_dir(absolute_workdir);
+    Ok((process, None))
+}
+
+#[cfg(all(not(target_os = "windows"), not(feature = "sandbox_windows_check")))]
+fn prepare_win_token_command(
+    _absolute_workdir: &Path,
+    _command: &str,
+    _allowlist_proxy_url: Option<&str>,
+) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+    Err("win-token backend is not available".into())
+}
+
+#[cfg(any(target_os = "windows", feature = "sandbox_windows_check"))]
+fn prepare_wsl2_command(
+    absolute_workdir: &Path,
+    command: &str,
+    allowlist_proxy_url: Option<&str>,
+) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+    let windows_path = absolute_workdir.to_string_lossy();
+    let wsl_dir = sandbox_windows::to_wsl_path(&windows_path);
+    let script = format!(
+        "cd {} && {}",
+        sandbox_windows::shell_quote(&wsl_dir),
+        command
+    );
+    let mut process = tokio::process::Command::new("wsl");
+    process.args(["-e", "bash", "-lc", &script]);
+    apply_sandbox_env(&mut process, allowlist_proxy_url);
+    Ok((process, None))
+}
+
+#[cfg(all(not(target_os = "windows"), not(feature = "sandbox_windows_check")))]
+fn prepare_wsl2_command(
+    _absolute_workdir: &Path,
+    _command: &str,
+    _allowlist_proxy_url: Option<&str>,
+) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+    Err("wsl2 backend is not available".into())
+}
+
 fn apply_sandbox_env(process: &mut tokio::process::Command, allowlist_proxy_url: Option<&str>) {
+    apply_sandbox_env_with_coreutils(process, allowlist_proxy_url, None);
+}
+
+fn apply_sandbox_env_with_coreutils(
+    process: &mut tokio::process::Command,
+    allowlist_proxy_url: Option<&str>,
+    coreutils_bin: Option<&str>,
+) {
     let mut env = safe_env();
     if let Some(proxy_url) = allowlist_proxy_url {
         env.retain(|(key, _)| !crate::netproxy::PROXY_ENV_KEYS.contains(&key.as_str()));
@@ -1281,6 +1663,9 @@ fn apply_sandbox_env(process: &mut tokio::process::Command, allowlist_proxy_url:
             };
             env.push((key.to_string(), value.to_string()));
         }
+    }
+    if let Some(coreutils_bin) = coreutils_bin {
+        prepend_coreutils_path(&mut env, coreutils_bin);
     }
     process.env_clear();
     process.envs(env);
@@ -1567,6 +1952,230 @@ mod tests {
         assert!(runtime.check_host("sess.example.com").is_ok());
         runtime.revoke_session_domains("session-1");
         assert!(runtime.check_host("sess.example.com").is_err());
+    }
+
+    fn selection_cfg(backend: &str, network: &str) -> SandboxConfig {
+        SandboxConfig {
+            enabled: true,
+            mode: "workspace-write".into(),
+            network: network.into(),
+            backend: backend.into(),
+            ..SandboxConfig::default()
+        }
+    }
+
+    #[test]
+    fn cross_platform_backend_selection_matches_go() {
+        let linux_all = OsProbeCaps {
+            has_bwrap: true,
+            has_landlock: true,
+            ..Default::default()
+        };
+        let selected = select_os_backend_for(
+            "linux",
+            "auto",
+            &selection_cfg("auto", "deny"),
+            false,
+            linux_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Bwrap);
+        assert_eq!(selected.name, "bwrap");
+        assert!(!selected.degraded);
+        assert_eq!(
+            selected.capabilities,
+            vec![
+                "bwrap",
+                "fs-isolation",
+                "network-control",
+                "seccomp-via-bwrap"
+            ]
+        );
+
+        let selected = select_os_backend_for(
+            "linux",
+            "auto",
+            &selection_cfg("auto", "allow"),
+            false,
+            linux_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Landlock);
+        assert_eq!(selected.name, "landlock");
+        assert!(!selected.degraded);
+        assert_eq!(selected.capabilities, vec!["landlock", "fs-isolation"]);
+
+        let landlock_only = OsProbeCaps {
+            has_landlock: true,
+            ..Default::default()
+        };
+        let selected = select_os_backend_for(
+            "linux",
+            "auto",
+            &selection_cfg("auto", "deny"),
+            false,
+            landlock_only,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Landlock);
+        assert!(selected.degraded);
+        assert_eq!(
+            selected.reason,
+            "network deny requested but bubblewrap unavailable; FS-only landlock"
+        );
+
+        let selected = select_os_backend_for(
+            "linux",
+            "landlock",
+            &selection_cfg("landlock", "allowlist"),
+            false,
+            linux_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Landlock);
+        assert!(selected.degraded);
+        assert_eq!(
+            selected.reason,
+            "landlock backend does not isolate network; install bubblewrap for --unshare-net"
+        );
+
+        let selected = select_os_backend_for(
+            "linux",
+            "landlock",
+            &selection_cfg("landlock", "allowlist"),
+            true,
+            linux_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Landlock);
+        assert!(!selected.degraded);
+
+        let selected = select_os_backend_for(
+            "linux",
+            "landlock",
+            &selection_cfg("landlock", "allow"),
+            false,
+            OsProbeCaps::default(),
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Host);
+        assert_eq!(selected.reason, "landlock forced but unavailable");
+
+        let selected = select_os_backend_for(
+            "linux",
+            "bwrap",
+            &selection_cfg("bwrap", "deny"),
+            false,
+            linux_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Bwrap);
+        assert_eq!(
+            selected.capabilities,
+            vec!["bwrap", "fs-isolation", "network-control"]
+        );
+
+        let selected = select_os_backend_for(
+            "linux",
+            "win-token",
+            &selection_cfg("win-token", "deny"),
+            false,
+            linux_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Host);
+        assert_eq!(
+            selected.reason,
+            "win-token backend is not available on linux"
+        );
+
+        let windows_all = OsProbeCaps {
+            has_win_token: true,
+            has_wsl: true,
+            ..Default::default()
+        };
+        let selected = select_os_backend_for(
+            "windows",
+            "auto",
+            &selection_cfg("auto", "deny"),
+            false,
+            windows_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::WinToken);
+        assert_eq!(selected.name, "win-token");
+        assert!(selected.degraded);
+        assert_eq!(
+            selected.reason,
+            "win-token unelevated mode does not enforce kernel network deny; set runtime.sandbox.backend=wsl2 for stronger isolation"
+        );
+        assert_eq!(
+            selected.capabilities,
+            vec!["win-token", "privilege-restricted"]
+        );
+
+        let selected = select_os_backend_for(
+            "windows",
+            "auto",
+            &selection_cfg("auto", "allow"),
+            false,
+            windows_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::WinToken);
+        assert!(!selected.degraded);
+
+        let selected = select_os_backend_for(
+            "windows",
+            "auto",
+            &selection_cfg("auto", "allowlist"),
+            true,
+            windows_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::WinToken);
+        assert!(!selected.degraded);
+
+        let wsl_only = OsProbeCaps {
+            has_wsl: true,
+            ..Default::default()
+        };
+        let selected = select_os_backend_for(
+            "windows",
+            "auto",
+            &selection_cfg("auto", "deny"),
+            false,
+            wsl_only,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Wsl2);
+        assert!(selected.degraded);
+        assert_eq!(
+            selected.reason,
+            "restricted token unavailable; falling back to WSL2"
+        );
+
+        let selected = select_os_backend_for(
+            "windows",
+            "win-token",
+            &selection_cfg("win-token", "deny"),
+            false,
+            wsl_only,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Host);
+        assert_eq!(
+            selected.reason,
+            "win-token forced but restricted token unavailable"
+        );
+
+        let selected = select_os_backend_for(
+            "windows",
+            "wsl2",
+            &selection_cfg("wsl2", "deny"),
+            false,
+            windows_all,
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Wsl2);
+        assert!(!selected.degraded);
+        assert_eq!(selected.capabilities, vec!["wsl2", "linux-userspace"]);
+
+        let selected = select_os_backend_for(
+            "windows",
+            "wsl2",
+            &selection_cfg("wsl2", "deny"),
+            false,
+            OsProbeCaps::default(),
+        );
+        assert_eq!(selected.backend, EffectiveBackend::Host);
+        assert_eq!(selected.reason, "wsl2 forced but wsl.exe not found");
     }
 
     #[tokio::test]

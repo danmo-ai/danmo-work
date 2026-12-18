@@ -209,17 +209,17 @@ fn automations_module_shows_schedule() {
 #[test]
 fn usage_module_renders_overview_and_breakdowns() {
     let (mut harness, _app) = open(Module::Usage);
-    assert!(harness.query_all_by_label("总 Tokens").next().is_some());
+    assert!(harness.query_all_by_label("总 token").next().is_some());
     assert!(harness.query_all_by_label("调用次数").next().is_some());
 
-    harness.get_by_label("模型").click();
+    harness.get_by_label("按模型").click();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("claude-sonnet-4.6")
         .next()
         .is_some());
 
-    harness.get_by_label("Agents").click();
+    harness.get_by_label("按 Agent").click();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("team").next().is_some());
 }
@@ -275,10 +275,14 @@ fn knowledge_create_base_and_doc() {
         .get_by_role_and_label(egui::Role::TextInput, "名称")
         .type_text("Demo KB");
     harness.run_steps(1);
-    harness.get_by_label("保存").click_accesskit();
+    harness.get_by_label("创建").click_accesskit();
     harness.run_steps(3);
 
-    harness.get_by_label("新建文档").click_accesskit();
+    harness
+        .get_all_by_label("新建文档")
+        .next()
+        .expect("new doc action")
+        .click_accesskit();
     harness.run_steps(2);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "标题")
@@ -438,7 +442,7 @@ fn workers_skill_binding_toggle() {
 #[test]
 fn usage_model_row_filters_breakdown() {
     let (mut harness, _app) = open(Module::Usage);
-    harness.get_by_label("模型").click();
+    harness.get_by_label("按模型").click();
     harness.run_steps(3);
     harness.get_by_label("claude-sonnet-4.6").click();
     harness.run_steps(3);
@@ -482,6 +486,69 @@ fn knowledge_search_and_doc_toc() {
     harness.run_steps(2);
     assert!(harness
         .query_all_by_label_contains("1 处匹配")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn skills_cancel_create_returns_to_selection() {
+    let (mut harness, _app) = open(Module::Skills);
+    harness.get_by_label("新建技能").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("创建").next().is_some());
+    harness.get_by_label("取消").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("创建").next().is_none());
+    assert!(harness.query_all_by_label("内置技能只读").next().is_some());
+}
+
+#[test]
+fn mcp_create_keeps_the_new_server_selected() {
+    let (mut harness, _app) = open(Module::Mcp);
+    harness.get_by_label("新建连接器").click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "名称")
+        .type_text("demo-mcp");
+    harness.run_steps(1);
+    harness.get_by_label("保存").click_accesskit();
+    harness.run_steps(3);
+    // The created server is selected and editable, not reset to an empty id.
+    assert!(harness.query_all_by_label("删除连接器").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "demo-mcp")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn mcp_market_uninstall_asks_for_confirmation() {
+    let (mut harness, _app) = open(Module::Mcp);
+    harness.get_by_label("市场").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "卸载")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("确认卸载").next().is_some());
+    harness.get_by_label("取消").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("确认卸载").next().is_none());
+}
+
+#[test]
+fn automation_footer_toggle_updates_enabled_state() {
+    let (mut harness, _app) = open(Module::Automations);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "停用")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "启用")
         .next()
         .is_some());
 }

@@ -354,3 +354,193 @@ fn module_dtos_accept_live_payloads() {
     }
     println!("skills={} connectors_ok", skills.len());
 }
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn module_write_roundtrips() {
+    use danmo_work_native::modules::dto::{McpServer, Skill};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let api = Api::from_env();
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let agent_id = format!("parity-agent-{suffix}");
+    let agent_body = serde_json::json!({
+        "id": agent_id,
+        "name": "Parity Agent",
+        "mode": "subagent",
+        "source": "user",
+        "systemPrompt": "test",
+        "canDelegate": false,
+        "skillIds": [],
+        "knowledgeIds": [],
+        "tools": [],
+        "mcpServers": [],
+    });
+    let created = api.save_agent(None, agent_body).expect("create agent");
+    assert_eq!(created, agent_id);
+    let updated = api
+        .save_agent(
+            Some(&agent_id),
+            serde_json::json!({
+                "id": agent_id,
+                "name": "Parity Agent 2",
+                "mode": "subagent",
+                "source": "user",
+                "systemPrompt": "test",
+                "canDelegate": false,
+                "skillIds": [],
+                "knowledgeIds": [],
+                "tools": [],
+                "mcpServers": [],
+            }),
+        )
+        .expect("update agent");
+    assert_eq!(updated, agent_id);
+    api.delete_agent(&agent_id).expect("delete agent");
+
+    let skill_id = format!("parity-skill-{suffix}");
+    let skill_body = serde_json::json!({
+        "id": skill_id,
+        "name": skill_id,
+        "source": "user",
+        "description": "parity test",
+        "body": "# Parity",
+    });
+    let created = api.save_skill(None, skill_body).expect("create skill");
+    assert_eq!(created, skill_id);
+    let skills: Vec<Skill> = api.get_json("/skills").expect("skills");
+    assert!(skills.iter().any(|skill| skill.id == skill_id));
+    api.save_skill(
+        Some(&skill_id),
+        serde_json::json!({
+            "id": skill_id,
+            "name": skill_id,
+            "source": "user",
+            "description": "parity test 2",
+            "body": "# Parity 2",
+        }),
+    )
+    .expect("update skill");
+    api.save_skill_file(&skill_id, "references/parity.md", "hello")
+        .expect("write skill file");
+    let files = api.skill_files(&skill_id).expect("skill files");
+    assert!(files.iter().any(|file| file.path == "references/parity.md"));
+    assert_eq!(
+        api.skill_file_text(&skill_id, "references/parity.md")
+            .expect("skill file text"),
+        "hello"
+    );
+    api.delete_skill_file(&skill_id, "references/parity.md")
+        .expect("delete skill file");
+    api.delete_skill(&skill_id).expect("delete skill");
+
+    let base_id = api.create_base("Parity KB", "test").expect("create base");
+    assert!(!base_id.is_empty());
+    let doc_id = api
+        .create_doc(&base_id, "Parity Doc", "hello world")
+        .expect("create doc");
+    assert!(!doc_id.is_empty());
+    api.update_doc(&doc_id, "Parity Doc 2", "hello world 2")
+        .expect("update doc");
+    api.update_base(&base_id, "Parity KB 2", "test 2")
+        .expect("update base");
+    api.delete_doc(&doc_id).expect("delete doc");
+    api.delete_base(&base_id).expect("delete base");
+
+    let automation = api
+        .save_automation(
+            None,
+            serde_json::json!({
+                "name": "Parity Auto",
+                "description": "",
+                "enabled": false,
+                "trigger": "manual",
+                "schedule": "",
+                "eventType": "",
+                "webhookPath": "",
+                "agentId": "team",
+                "projectId": "proj-x",
+                "modelId": "model-x",
+                "prompt": "test",
+            }),
+        )
+        .expect("create automation");
+    assert!(!automation.id.is_empty());
+    assert_eq!(automation.project_id, "proj-x");
+    assert_eq!(automation.model_id, "model-x");
+    let toggled = api
+        .toggle_automation(&automation.id)
+        .expect("toggle automation");
+    assert!(toggled.enabled);
+    let updated = api
+        .save_automation(
+            Some(&automation.id),
+            serde_json::json!({
+                "name": "Parity Auto 2",
+                "description": "",
+                "enabled": true,
+                "trigger": "manual",
+                "schedule": "",
+                "eventType": "",
+                "webhookPath": "",
+                "agentId": "team",
+                "projectId": "proj-y",
+                "modelId": "model-y",
+                "prompt": "test",
+            }),
+        )
+        .expect("update automation");
+    assert_eq!(updated.project_id, "proj-y");
+    assert_eq!(updated.model_id, "model-y");
+    api.delete_automation(&automation.id)
+        .expect("delete automation");
+
+    let server_id = api
+        .save_mcp_server(
+            None,
+            serde_json::json!({
+                "name": "Parity MCP",
+                "transport": "stdio",
+                "command": "echo",
+                "args": "",
+                "url": "",
+                "env": "",
+                "auth": "none",
+                "enabled": false,
+                "ambientMount": false,
+                "toolTimeout": 42,
+                "oauthScopes": "read",
+            }),
+        )
+        .expect("create mcp");
+    assert!(!server_id.is_empty());
+    let servers: Vec<McpServer> = api.get_json("/mcp/servers").expect("mcp servers");
+    let found = servers
+        .iter()
+        .find(|server| server.id == server_id)
+        .expect("created mcp server");
+    assert!(!found.ambient_mount);
+    assert_eq!(found.tool_timeout, 42);
+    assert_eq!(found.oauth_scopes, "read");
+    api.save_mcp_server(
+        Some(&server_id),
+        serde_json::json!({
+            "name": "Parity MCP 2",
+            "transport": "stdio",
+            "command": "echo",
+            "args": "",
+            "url": "",
+            "env": "",
+            "auth": "none",
+            "enabled": false,
+            "ambientMount": true,
+            "toolTimeout": 42,
+            "oauthScopes": "read",
+        }),
+    )
+    .expect("update mcp");
+    api.delete_mcp_server(&server_id).expect("delete mcp");
+}

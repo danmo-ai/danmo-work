@@ -5,6 +5,7 @@ use serde_json::Value;
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime, Time};
 
 use crate::product::{ProductError, ProductStore};
+use danmo_agent::EmbeddedAgent;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,64 +101,59 @@ struct UsageRecord {
     updated_at: String,
 }
 
-impl ProductStore {
-    fn usage_records(&self) -> Result<Vec<UsageRecord>, ProductError> {
-        let turns = {
-            let conn = self.conn.lock().expect("product store lock");
-            let mut statement =
-                conn.prepare("SELECT id,session_id,project_id,agent_id FROM product_turns")?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    (
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ),
-                ))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .collect::<BTreeMap<_, _>>()
-        };
-        let conn = self.conn.lock().expect("product store lock");
-        let mut statement = conn.prepare("SELECT session_id,turn_id,payload_json,created_at FROM product_stream_events WHERE type='llm.usage' ORDER BY seq")?;
+fn usage_records(
+    store: &ProductStore,
+    agent: &EmbeddedAgent,
+) -> Result<Vec<UsageRecord>, ProductError> {
+    let turns = {
+        let conn = store.conn.lock().expect("product store lock");
+        let mut statement =
+            conn.prepare("SELECT id,session_id,project_id,agent_id FROM product_turns")?;
         let rows = statement.query_map([], |row| {
-            let payload: String = row.get(2)?;
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                payload,
-                row.get::<_, String>(3)?,
+                (
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ),
             ))
         })?;
-        let mut records = vec![];
-        for row in rows {
-            let (session_id, turn_id, payload, updated_at) = row?;
-            let Some((_, project_id, agent_id)) = turns.get(&turn_id) else {
-                continue;
-            };
-            let payload: Value = serde_json::from_str(&payload)?;
-            records.push(UsageRecord {
-                session_id,
-                turn_id,
-                project_id: project_id.clone(),
-                agent_id: agent_id.clone(),
-                model: payload["model"].as_str().unwrap_or_default().into(),
-                payload,
-                updated_at,
-            });
-        }
-        Ok(records)
+        rows.collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut records = vec![];
+    for entry in agent.journal_by_kind("llm.usage")? {
+        let run = agent.get(&entry.run_id)?;
+        let turn_id = run.request.external_turn_id;
+        let Some((_, project_id, agent_id)) = turns.get(&turn_id) else {
+            continue;
+        };
+        let updated_at =
+            OffsetDateTime::from_unix_timestamp_nanos(entry.created_at as i128 * 1_000)
+                .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+                .format(&Rfc3339)
+                .map_err(|error| ProductError::Invalid(error.to_string()))?;
+        records.push(UsageRecord {
+            session_id: entry.session_id,
+            turn_id,
+            project_id: project_id.clone(),
+            agent_id: agent_id.clone(),
+            model: entry.payload["model"].as_str().unwrap_or_default().into(),
+            payload: entry.payload,
+            updated_at,
+        });
     }
+    Ok(records)
 }
 
 pub fn session_usage(
     store: &ProductStore,
+    agent: &EmbeddedAgent,
     session_id: &str,
 ) -> Result<UsageBreakdown, ProductError> {
-    let records: Vec<UsageRecord> = store
-        .usage_records()?
+    let records: Vec<UsageRecord> = usage_records(store, agent)?
         .into_iter()
         .filter(|record| record.session_id == session_id)
         .collect();
@@ -165,8 +161,7 @@ pub fn session_usage(
     let summary = summarize(&turns, turns.len());
     let (models, agents) =
         if let Some(project_id) = records.first().map(|record| record.project_id.clone()) {
-            let project_records: Vec<UsageRecord> = store
-                .usage_records()?
+            let project_records: Vec<UsageRecord> = usage_records(store, agent)?
                 .into_iter()
                 .filter(|record| record.project_id == project_id)
                 .collect();
@@ -186,10 +181,10 @@ pub fn session_usage(
 }
 pub fn project_usage(
     store: &ProductStore,
+    agent: &EmbeddedAgent,
     project_id: &str,
 ) -> Result<UsageBreakdown, ProductError> {
-    let records: Vec<UsageRecord> = store
-        .usage_records()?
+    let records: Vec<UsageRecord> = usage_records(store, agent)?
         .into_iter()
         .filter(|record| record.project_id == project_id)
         .collect();
@@ -207,23 +202,32 @@ pub fn project_usage(
 }
 pub fn summarize_scope(
     store: &ProductStore,
+    agent: &EmbeddedAgent,
     project_id: &str,
     model: &str,
 ) -> Result<UsageSummary, ProductError> {
-    let records = filtered_records(store, project_id, model, "")?;
+    let records = filtered_records(store, agent, project_id, model, "")?;
     let turns = aggregate(&records, "turn", "");
     Ok(summarize(&turns, turns.len()))
 }
-pub fn usage_models(store: &ProductStore, project_id: &str) -> Result<Vec<UsageRow>, ProductError> {
+pub fn usage_models(
+    store: &ProductStore,
+    agent: &EmbeddedAgent,
+    project_id: &str,
+) -> Result<Vec<UsageRow>, ProductError> {
     Ok(aggregate(
-        &filtered_records(store, project_id, "", "")?,
+        &filtered_records(store, agent, project_id, "", "")?,
         "model",
         project_id,
     ))
 }
-pub fn usage_agents(store: &ProductStore, project_id: &str) -> Result<Vec<UsageRow>, ProductError> {
+pub fn usage_agents(
+    store: &ProductStore,
+    agent: &EmbeddedAgent,
+    project_id: &str,
+) -> Result<Vec<UsageRow>, ProductError> {
     Ok(aggregate(
-        &filtered_records(store, project_id, "", "")?,
+        &filtered_records(store, agent, project_id, "", "")?,
         "agent",
         project_id,
     ))
@@ -242,6 +246,7 @@ pub struct UsageSeriesFilter {
 
 pub fn usage_series(
     store: &ProductStore,
+    agent: &EmbeddedAgent,
     filter: &UsageSeriesFilter,
 ) -> Result<Vec<UsagePoint>, ProductError> {
     let grain = if filter.grain.is_empty() {
@@ -249,7 +254,13 @@ pub fn usage_series(
     } else {
         &filter.grain
     };
-    let records = filtered_records(store, &filter.project_id, &filter.model, &filter.agent_id)?;
+    let records = filtered_records(
+        store,
+        agent,
+        &filter.project_id,
+        &filter.model,
+        &filter.agent_id,
+    )?;
     let rows = aggregate(&records, grain, &filter.project_id);
     let from = OffsetDateTime::parse(&filter.from, &Rfc3339).ok();
     let to = OffsetDateTime::parse(&filter.to, &Rfc3339).ok();
@@ -312,12 +323,12 @@ pub fn session_activity(store: &ProductStore) -> Result<Vec<SessionActivity>, Pr
 
 fn filtered_records(
     store: &ProductStore,
+    agent: &EmbeddedAgent,
     project_id: &str,
     model: &str,
     agent_id: &str,
 ) -> Result<Vec<UsageRecord>, ProductError> {
-    Ok(store
-        .usage_records()?
+    Ok(usage_records(store, agent)?
         .into_iter()
         .filter(|record| {
             (project_id.is_empty() || record.project_id == project_id)
@@ -438,11 +449,31 @@ fn is_zero(value: &i64) -> bool {
 mod tests {
     use super::*;
     use crate::product::{ProductApproval, ProductSession, ProductTurn};
-    use agent_core::AgentEvent;
+    use agent_core::{RunRecord, SubmitRun};
+    use agent_runtime::trace::TraceChatProvider;
+    use agent_store::SqliteRunStore;
+    use agent_tool_registry::ToolCatalog;
+    use danmo_agent::{ProviderPreparation, RunProviderFactory};
     use serde_json::json;
+    use std::sync::Arc;
+
+    struct Factory;
+    #[async_trait::async_trait]
+    impl RunProviderFactory for Factory {
+        async fn provider_for(
+            &self,
+            _: &SubmitRun,
+            _: Option<&Value>,
+        ) -> Result<ProviderPreparation, danmo_agent::AgentError> {
+            Ok(ProviderPreparation {
+                provider: Arc::new(TraceChatProvider::default()),
+                snapshot: None,
+            })
+        }
+    }
 
     #[test]
-    fn usage_rollups_series_and_activity_come_from_stream_events() {
+    fn usage_rollups_series_and_activity_come_from_journal() {
         let store = ProductStore::in_memory().unwrap();
         store
             .create_session(&ProductSession {
@@ -465,30 +496,56 @@ mod tests {
                 })
                 .unwrap();
         }
-        store.project_event(&AgentEvent { run_id: "run-t1".into(), seq: 1, kind: "llm.usage".into(), payload: json!({"promptTokens":10,"completionTokens":5,"totalTokens":15,"cacheReadTokens":1,"cacheCreationTokens":2,"model":"mock/model"}), created_at: 0 }).unwrap();
-        store.project_event(&AgentEvent { run_id: "run-t2".into(), seq: 1, kind: "llm.usage".into(), payload: json!({"promptTokens":20,"completionTokens":10,"totalTokens":0,"model":"mock/model"}), created_at: 0 }).unwrap();
-        let session = session_usage(&store, "s").unwrap();
+        let run_store = Arc::new(SqliteRunStore::in_memory().unwrap());
+        let agent = EmbeddedAgent::new(
+            run_store.clone(),
+            Arc::new(Factory),
+            Arc::new(ToolCatalog::default()),
+        );
+        for id in ["t1", "t2"] {
+            run_store
+                .create_run(&RunRecord {
+                    id: format!("run-{id}"),
+                    command_id: id.into(),
+                    request: SubmitRun {
+                        command_id: id.into(),
+                        external_session_id: "s".into(),
+                        external_turn_id: id.into(),
+                        ..Default::default()
+                    },
+                    provider_snapshot: None,
+                    status: "completed".into(),
+                    result: None,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .unwrap();
+        }
+        run_store.append_journal("run-t1", "llm.usage", json!({"promptTokens":10,"completionTokens":5,"totalTokens":15,"cacheReadTokens":1,"cacheCreationTokens":2,"model":"mock/model"}), false, true).unwrap();
+        run_store.append_journal("run-t2", "llm.usage", json!({"promptTokens":20,"completionTokens":10,"totalTokens":0,"model":"mock/model"}), false, true).unwrap();
+        let session = session_usage(&store, &agent, "s").unwrap();
         assert_eq!(session.summary.total_tokens, 45);
         assert_eq!(session.summary.call_count, 2);
         assert_eq!(session.summary.turn_count, 2);
         assert_eq!(session.summary.avg_turn_tokens, 22);
         assert_eq!(session.summary.max_prompt_tokens, 20);
         assert_eq!(session.turns.len(), 2);
-        let project = project_usage(&store, "p").unwrap();
+        let project = project_usage(&store, &agent, "p").unwrap();
         assert_eq!(project.summary.total_tokens, 45);
         assert_eq!(project.sessions.len(), 1);
         assert_eq!(project.models[0].ref_id, "p\x1fmock/model");
         assert_eq!(project.agents[0].agent_id, "agent-1");
         assert_eq!(
-            summarize_scope(&store, "", "mock/model")
+            summarize_scope(&store, &agent, "", "mock/model")
                 .unwrap()
                 .total_tokens,
             45
         );
-        assert_eq!(usage_models(&store, "").unwrap().len(), 1);
-        assert_eq!(usage_agents(&store, "").unwrap().len(), 1);
+        assert_eq!(usage_models(&store, &agent, "").unwrap().len(), 1);
+        assert_eq!(usage_agents(&store, &agent, "").unwrap().len(), 1);
         let points = usage_series(
             &store,
+            &agent,
             &UsageSeriesFilter {
                 period: "day".into(),
                 ..Default::default()

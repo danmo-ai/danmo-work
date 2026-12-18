@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux native desktop pack — Rust/egui shell (native/) + Go backend sidecar.
+# Linux native desktop pack — Rust/egui shell (native/) + Rust backend sidecar.
 #
 # Produces out/desktop/native/:
 #   Danmo.Work_<version>_<arch>.AppImage   (portable; FUSE or extract-and-run)
@@ -145,7 +145,7 @@ Installed-Size: $INSTALLED_SIZE
 Maintainer: Danmo AI <hi@danmo.work>
 Description: Danmo Work agent workspace (native desktop shell)
  Local-first multi-agent workspace with a Rust/egui desktop shell and an
- embedded Go backend.
+ embedded Rust backend.
 CONTROL_EOF
 
 cat > "$DEB_ROOT/DEBIAN/postinst" << 'POSTINST_EOF'

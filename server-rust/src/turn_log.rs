@@ -63,9 +63,9 @@ pub fn load_turn_log_zip(
     session_id: &str,
     turn_id: &str,
 ) -> Result<Vec<u8>, String> {
-    let events: Vec<ProductStreamEvent> = store
-        .events(session_id, 0)
-        .map_err(|error| error.to_string())?;
+    let events: Vec<ProductStreamEvent> =
+        crate::product::session_presentation_events(agent, session_id)
+            .map_err(|error| error.to_string())?;
     let mut children_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut meta_by_turn: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut turns_with_events: BTreeSet<String> = BTreeSet::new();
@@ -200,7 +200,7 @@ fn collect_turn(
         ..Default::default()
     };
     if let Some(turn) = &turn {
-        let entries = agent.turn_log(&turn.agent_run_id).unwrap_or_default();
+        let entries = agent.model_history(&turn.agent_run_id).unwrap_or_default();
         let mut rendered = String::new();
         let start_data = serde_json::json!({
             "agent_id": turn.agent_id,
@@ -291,7 +291,6 @@ mod tests {
     use agent_store::SqliteRunStore;
     use agent_tool_registry::ToolCatalog;
     use danmo_agent::{AgentError, ProviderPreparation, RunProviderFactory};
-    use rusqlite::params;
     use serde_json::json;
     use std::sync::Arc;
 
@@ -332,15 +331,6 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        store
-            .project_event(&agent_core::AgentEvent {
-                run_id: "run-z".into(),
-                seq: 1,
-                kind: "turn.started".into(),
-                payload: json!({"turnId":"turn-z","agentId":"agent-1","goal":"goal"}),
-                created_at: 1,
-            })
-            .unwrap();
         let run_store = Arc::new(SqliteRunStore::in_memory().unwrap());
         run_store
             .create_run(&RunRecord {
@@ -368,10 +358,19 @@ mod tests {
             })
             .unwrap();
         run_store
-            .append_turn_log("run-z", "user", &json!({"content":"goal"}))
+            .append_journal(
+                "run-z",
+                "turn.started",
+                json!({"turnId":"turn-z","agentId":"agent-1","goal":"goal"}),
+                false,
+                true,
+            )
             .unwrap();
         run_store
-            .append_turn_log("run-z", "assistant", &json!({"content":"done"}))
+            .append_model("run-z", "user", &json!({"content":"goal"}))
+            .unwrap();
+        run_store
+            .append_model("run-z", "assistant", &json!({"content":"done"}))
             .unwrap();
         let agent = agent(run_store);
         let bytes = load_turn_log_zip(&store, &agent, "sess-1", "turn-z").unwrap();
@@ -409,51 +408,5 @@ mod tests {
         assert_eq!(manifest[0].turn_id, "turn-z");
         assert_eq!(manifest[0].file, "turn-z.jsonl");
         assert!(!manifest[0].missing);
-    }
-
-    #[test]
-    fn zip_falls_back_to_stream_events_when_log_rows_missing() {
-        let store = ProductStore::in_memory().unwrap();
-        store
-            .conn
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO product_stream_events(session_id,seq,turn_id,agent_run_id,agent_event_seq,type,payload_json,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![
-                    "sess-1",
-                    1u64,
-                    "turn-old",
-                    "run-old",
-                    1u64,
-                    "turn.started",
-                    json!({"turnId":"turn-old","agentId":"default","goal":"hello"}).to_string(),
-                    "2026-01-01T00:00:00Z"
-                ],
-            )
-            .unwrap();
-        let agent = agent(Arc::new(SqliteRunStore::in_memory().unwrap()));
-        let bytes = load_turn_log_zip(&store, &agent, "sess-1", "turn-old").unwrap();
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let mut names = vec![];
-        for index in 0..archive.len() {
-            names.push(archive.by_index(index).unwrap().name().to_string());
-        }
-        assert!(names.contains(&"manifest.json".to_string()));
-        assert!(names.contains(&"events.jsonl".to_string()));
-        assert!(!names.contains(&"turn-old.jsonl".to_string()));
-        let mut manifest_text = String::new();
-        std::io::Read::read_to_string(
-            &mut archive.by_name("manifest.json").unwrap(),
-            &mut manifest_text,
-        )
-        .unwrap();
-        let manifest: Vec<TurnLogNode> = serde_json::from_str(&manifest_text).unwrap();
-        assert_eq!(manifest.len(), 1);
-        assert_eq!(manifest[0].turn_id, "turn-old");
-        assert!(manifest[0].missing);
-        assert_eq!(manifest[0].agent_id, "default");
-        assert_eq!(manifest[0].goal, "hello");
-        assert!(load_turn_log_zip(&store, &agent, "sess-1", "missing").is_err());
     }
 }

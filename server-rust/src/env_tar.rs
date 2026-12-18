@@ -1,15 +1,22 @@
 use std::path::{Path, PathBuf};
 
+use crate::json::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde_json::{json, Value};
 
 const DEFAULT_GITHUB_REPO: &str = "danmo-ai/danmo-work";
 
 pub fn app_version() -> String {
-    std::env::var("DANMO_APP_VERSION").unwrap_or_else(|_| "dev".into())
+    std::env::var("DANMO_APP_VERSION")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            option_env!("DANMO_APP_VERSION")
+                .unwrap_or("dev")
+                .to_string()
+        })
 }
 
 pub fn env_dir() -> PathBuf {
@@ -386,14 +393,17 @@ pub(crate) async fn environment_status(
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct DownloadEnvironmentTarRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     arch: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     profile: String,
 }
 
 pub(crate) async fn download_environment_tar(
     State(state): State<crate::AppState>,
-    Json(request): Json<DownloadEnvironmentTarRequest>,
+    crate::json::LenientJson(request): crate::json::LenientJson<DownloadEnvironmentTarRequest>,
 ) -> Response {
+    let request = request.unwrap_or_default();
     let arch = normalize_arch(&request.arch);
     let profile = normalize_profile(&request.profile);
     let version = app_version();

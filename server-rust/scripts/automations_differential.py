@@ -181,6 +181,61 @@ def main():
             sorted(rust_list, key=lambda item: item.get("name", "")),
         )
 
+        # Scheduler tick: an enabled every-minute schedule automation creates a session/turn.
+        tick_body = {
+            "name": "Every Minute", "enabled": True, "trigger": "schedule",
+            "schedule": "* * * * *", "prompt": "scheduled tick prompt",
+        }
+        go_tick = create_automation("go", go_project, tick_body)
+        rust_tick = create_automation("rust", rust_project, tick_body)
+        e2e.compare("automations.scheduler.create", go_tick, rust_tick)
+        for side in ("go", "rust"):
+            mock_llm.queue(side, [{"content": "scheduled automation done"}])
+
+        def tick_session_done(side):
+            sessions = e2e.request(side, "GET", "/sessions")[2] or []
+            matched = [
+                session for session in sessions
+                if session.get("title") == "Automation: Every Minute"
+            ]
+            if not matched:
+                return None
+            session = matched[0]
+            if session.get("status") == "active":
+                return None
+            turns = e2e.request(side, "GET", f"/sessions/{session['id']}/turns")[2] or []
+            if not turns or any(turn.get("status") == "running" for turn in turns):
+                return None
+            return session
+
+        def both_tick_sessions():
+            go_session = tick_session_done("go")
+            rust_session = tick_session_done("rust")
+            if go_session and rust_session:
+                return (go_session, rust_session)
+            return None
+
+        go_tick_session, rust_tick_session = wait_until(
+            both_tick_sessions, 100, "scheduler automation session"
+        )
+        e2e.compare("automations.scheduler.session", go_tick_session, rust_tick_session)
+        for suffix in ("turns", "events"):
+            path = "/turns" if suffix == "turns" else "/events/poll?since=0"
+            gb = e2e.request("go", "GET", f"/sessions/{go_tick_session['id']}{path}")[2]
+            rb = e2e.request("rust", "GET", f"/sessions/{rust_tick_session['id']}{path}")[2]
+            e2e.compare(f"automations.scheduler.{suffix}", gb, rb)
+        e2e.compare_call(
+            "automations.scheduler.get", "GET",
+            f"/automations/{go_tick['id']}", f"/automations/{rust_tick['id']}",
+        )
+        go_scheduler_list = e2e.request("go", "GET", "/automations")[2] or []
+        rust_scheduler_list = e2e.request("rust", "GET", "/automations")[2] or []
+        e2e.compare(
+            "automations.scheduler.list",
+            sorted(go_scheduler_list, key=lambda item: item.get("name", "")),
+            sorted(rust_scheduler_list, key=lambda item: item.get("name", "")),
+        )
+
         print("\n== SUMMARY ==")
         print(f"passed={e2e.passed} failed={len(e2e.failures)}")
         for failure in e2e.failures:

@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use crate::json::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::Json;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1020,9 +1020,13 @@ pub(crate) async fn remote_status(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct RemoteConfigureRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     hub_url: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     local_base: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     tls_insecure: bool,
 }
 

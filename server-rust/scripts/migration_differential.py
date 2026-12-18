@@ -24,6 +24,7 @@ import turn_differential as td
 class AppServer:
     def __init__(self, name, binary, home, env_extra, log_path, init_home):
         self.name = name
+        self.timeline_state = {"next": 0, "map": {}, "cursors": {}}
         self.home = home
         if init_home:
             os.makedirs(home, exist_ok=True)
@@ -75,7 +76,18 @@ class AppServer:
         raise RuntimeError(f"{self.name} did not become ready")
 
     def request(self, method, path, body=None):
-        url = self.base + path
+        if self.name == "rust" and method == "GET" and "/events/poll" in path:
+            session_id = path.split("/")[2]
+            status, payload, raw = self.request("GET", f"/v2/sessions/{session_id}/timeline?after=0&limit=500")
+            if status == 200:
+                events = rd.timeline_page_events(payload, self.timeline_state)
+                raw = json.dumps(events).encode()
+                return status, events, raw
+            return status, payload, raw
+        if path.startswith("/v2/"):
+            url = self.base.removesuffix("/api/v1") + "/api" + path
+        else:
+            url = self.base + path
         data = None
         headers = {}
         if body is not None:
@@ -474,39 +486,36 @@ def main():
         check("db.turns", target_turns == expected_turns,
               f"expected={expected_turns} rust={target_turns}")
 
-        target_events = rows(product_db, "SELECT session_id,turn_id,seq,type,payload_json,created_at FROM product_stream_events ORDER BY session_id,seq")
-        source_event_map = {
-            (e["session_id"], e["seq"]): {
-                "session_id": e["session_id"], "turn_id": e["turn_id"], "seq": e["seq"],
+        target_events = rows(agent_db, "SELECT session_id,run_id,run_seq AS seq,type,payload_json,created_at FROM event_journal WHERE flags & 2 != 0 ORDER BY session_id,id")
+        source_event_rows = [
+            {
+                "session_id": e["session_id"], "turn_id": e["turn_id"],
                 "type": e["type"], "payload": parsed(e["payload"], {}),
-                "created_at": e["created_at"],
             }
             for e in source["events"]
-        }
-        target_event_map = {}
+        ]
+        target_event_rows = []
         extra_events = []
         for row in target_events:
             item = {
-                "session_id": row["session_id"], "turn_id": row["turn_id"],
-                "seq": row["seq"], "type": row["type"],
-                "payload": parsed(row["payload_json"], {}),
-                "created_at": row["created_at"],
+                "session_id": row["session_id"],
+                "turn_id": row["run_id"].removeprefix("migrated-run-"),
+                "type": row["type"], "payload": parsed(row["payload_json"], {}),
             }
-            key = (row["session_id"], row["seq"])
-            if key in source_event_map:
-                target_event_map[key] = item
-            else:
+            if (
+                row["type"] == "permission.decided"
+                and item["payload"].get("approvalId") == approval_c
+                and item["payload"].get("approved") is False
+            ):
                 extra_events.append(item)
-        check("db.stream_events", target_event_map == source_event_map,
-              f"go={source_event_map} rust={target_event_map}")
-        # Rust startup expires pending migrated approvals; if projected, verify
-        # the extra event is exactly permission.decided(approved=false).
+            else:
+                target_event_rows.append(item)
+        event_key = lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True)
+        check("db.timeline_events", sorted(source_event_rows, key=event_key) == sorted(target_event_rows, key=event_key),
+              f"go={source_event_rows} rust={target_event_rows}")
         check(
-            "db.stream_events.expired_approval_decision",
-            len(extra_events) == 1
-            and extra_events[0]["type"] == "permission.decided"
-            and extra_events[0]["payload"].get("approvalId") == approval_c
-            and extra_events[0]["payload"].get("approved") is False,
+            "db.timeline_events.expired_approval_decision",
+            len(extra_events) == 1,
             f"extra={extra_events} approval_c={approval_c}",
         )
 
@@ -611,7 +620,7 @@ def main():
             )
             check(f"agent.run.{t['id']}", ok, f"run={run}")
 
-        target_log = rows(agent_db, "SELECT run_id,ordinal,type,data_json FROM turn_log ORDER BY run_id,ordinal")
+        target_log = rows(agent_db, "SELECT run_id,model_ordinal AS ordinal,type,payload_json AS data_json FROM event_journal WHERE flags & 1 != 0 ORDER BY run_id,model_ordinal")
         source_log_by_turn = {}
         for entry in source["turn_log_entries"]:
             source_log_by_turn.setdefault(entry["turn_id"], []).append(entry)
@@ -647,7 +656,7 @@ def main():
             checkpoint_map,
         )
 
-        agent_event_rows = rows(agent_db, "SELECT run_id,seq,type,payload_json FROM agent_events ORDER BY run_id,seq")
+        agent_event_rows = rows(agent_db, "SELECT run_id,run_seq AS seq,type,payload_json FROM event_journal WHERE flags & 2 != 0 ORDER BY run_id,run_seq")
         agent_events_by_turn = {}
         for row in agent_event_rows:
             turn_id = row["run_id"][len("migrated-run-"):] if row["run_id"].startswith("migrated-run-") else row["run_id"]
@@ -772,7 +781,7 @@ def main():
         )
         rust_again.stop()
         rerun_projects = rows(product_db, "SELECT id FROM product_projects ORDER BY id")
-        rerun_events = rows(product_db, "SELECT COUNT(*) AS c FROM product_stream_events")[0]["c"]
+        rerun_events = rows(agent_db, "SELECT COUNT(*) AS c FROM event_journal WHERE flags & 2 != 0")[0]["c"]
         rerun_migrations = rows(product_db, "SELECT version FROM product_data_migrations ORDER BY version")
         check("idempotent.projects", len(rerun_projects) == len(source["projects"]), rerun_projects)
         check("idempotent.events", rerun_events == len(target_events), f"{rerun_events} vs {len(target_events)}")

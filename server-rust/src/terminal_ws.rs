@@ -8,7 +8,7 @@ use std::{
 use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
-        FromRequestParts, Path as AxumPath, Query, State,
+        FromRequestParts, Path as AxumPath, State,
     },
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -58,7 +58,7 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
 pub async fn project_terminal(
     State(state): State<AppState>,
     AxumPath(project_id): AxumPath<String>,
-    Query(params): Query<HashMap<String, String>>,
+    crate::json::GoQuery(params): crate::json::GoQuery<HashMap<String, String>>,
     request: axum::extract::Request,
 ) -> Response {
     let Some(projects) = state.projects.clone() else {

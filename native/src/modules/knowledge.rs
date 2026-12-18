@@ -33,10 +33,23 @@ impl KnowledgeModule {
         if !ctx.network {
             self.seed_demo();
         }
-        ctx.load(&mut self.bases, |api| api.get_json("/knowledge/bases"));
-        let bases = self.bases.value().cloned().unwrap_or_default();
-        if self.kb.is_none() {
-            self.kb = bases.first().map(|b| b.id.clone());
+        let default_base_name = crate::i18n::tr("默认知识库").to_owned();
+        ctx.load(&mut self.bases, move |api| {
+            let mut bases: Vec<KnowledgeBase> = api.get_json("/knowledge/bases")?;
+            if bases.is_empty() {
+                api.create_base(&default_base_name, "")?;
+                bases = api.get_json("/knowledge/bases")?;
+            }
+            Ok(bases)
+        });
+        let mut bases = self.bases.value().cloned().unwrap_or_default();
+        bases.sort_by_key(|base| base.name.to_lowercase());
+        if self.kb.is_none() && !bases.is_empty() {
+            self.kb = bases
+                .iter()
+                .find(|base| base.id == "kb-default")
+                .or_else(|| bases.first())
+                .map(|base| base.id.clone());
         }
         if let Some(kb) = self.kb.clone() {
             if self.docs.value().is_none() && !self.docs.loading() {
@@ -45,7 +58,8 @@ impl KnowledgeModule {
                 });
             }
         }
-        let docs = self.docs.value().cloned().unwrap_or_default();
+        let mut docs = self.docs.value().cloned().unwrap_or_default();
+        docs.sort_by_key(|doc| doc.title.to_lowercase());
         if !ctx.network {
             if let Some(doc_id) = self.doc_id.clone() {
                 if self.doc.value().is_none() {
@@ -70,6 +84,12 @@ impl KnowledgeModule {
         }
         let kb = self.kb.clone();
         let doc_id = self.doc_id.clone();
+        let creating_doc = self.editing && doc_id.is_none();
+        let new_doc_title = if self.edit_title.trim().is_empty() {
+            crate::i18n::tr("新建文档").to_owned()
+        } else {
+            self.edit_title.trim().to_owned()
+        };
         let mut select_doc: Option<String> = None;
         let mut new_doc = false;
         let mut new_base = false;
@@ -191,6 +211,17 @@ impl KnowledgeModule {
                                         );
                                     });
                                 }
+                                if creating_doc {
+                                    list_row(
+                                        ui,
+                                        theme,
+                                        true,
+                                        "+",
+                                        new_doc_title.as_str(),
+                                        "",
+                                        None,
+                                    );
+                                }
                                 for doc in &docs {
                                     let active = doc_id.as_deref() == Some(doc.id.as_str());
                                     let doc_initial = doc
@@ -271,19 +302,28 @@ impl KnowledgeModule {
                 true,
             ) {
                 if let Some(kb) = kb_id {
+                    let mut deleted = true;
                     if ctx.network {
-                        let _ = ctx.api.delete_base(&kb);
-                        self.bases.reset();
+                        match ctx.api.delete_base(&kb) {
+                            Ok(()) => self.bases.reset(),
+                            Err(error) => {
+                                ctx.toasts.danger(ctx.ctx, error.as_str());
+                                deleted = false;
+                            }
+                        }
                     } else if let Some(items) = self.bases.value().cloned() {
                         let kept: Vec<KnowledgeBase> =
                             items.into_iter().filter(|b| b.id != kb).collect();
                         self.bases.set(kept);
                     }
-                    self.kb = None;
-                    self.docs.reset();
-                    self.doc.reset();
-                    self.doc_id = None;
-                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+                    if deleted {
+                        self.kb = None;
+                        self.docs.reset();
+                        self.doc.reset();
+                        self.doc_id = None;
+                        self.editing = false;
+                        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+                    }
                 }
                 self.confirm_delete_base = false;
             } else if !open {
@@ -372,6 +412,20 @@ impl KnowledgeModule {
         }
         let Some(doc) = self.doc.value().cloned() else {
             detail_empty(ui, theme, Icon::FileText, crate::i18n::tr("选择或新建文档"));
+            if self.kb.is_some() {
+                ui.add_space(10.0);
+                ui.vertical_centered(|ui| {
+                    if Button::primary(crate::i18n::tr("新建文档"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.doc_id = None;
+                        self.editing = true;
+                        self.edit_title.clear();
+                        self.edit_content.clear();
+                    }
+                });
+            }
             return;
         };
         let mut edit = false;
@@ -527,18 +581,26 @@ impl KnowledgeModule {
                 crate::i18n::tr("确认删除"),
                 true,
             ) {
+                let mut deleted = true;
                 if ctx.network {
-                    let _ = ctx.api.delete_doc(&doc.id);
-                    self.docs.reset();
+                    match ctx.api.delete_doc(&doc.id) {
+                        Ok(()) => self.docs.reset(),
+                        Err(error) => {
+                            ctx.toasts.danger(ctx.ctx, error.as_str());
+                            deleted = false;
+                        }
+                    }
                 } else if let Some(items) = self.docs.value().cloned() {
                     let kept: Vec<KnowledgeDoc> =
                         items.into_iter().filter(|d| d.id != doc.id).collect();
                     self.docs.set(kept);
                 }
-                self.doc_id = None;
-                self.doc.reset();
+                if deleted {
+                    self.doc_id = None;
+                    self.doc.reset();
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+                }
                 self.confirm_delete_doc = false;
-                ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
             } else if !open {
                 self.confirm_delete_doc = false;
             }
@@ -564,20 +626,31 @@ impl KnowledgeModule {
         self.edit_title = title.clone();
         let kb = self.kb.clone().unwrap_or_default();
         let editing_id = self.doc_id.clone();
+        let creating = editing_id.is_none();
         if ctx.network {
             let result = match &editing_id {
-                Some(id) => ctx.api.update_doc(id, &title, &self.edit_content),
+                Some(id) => ctx
+                    .api
+                    .update_doc(id, &title, &self.edit_content)
+                    .map(|()| id.clone()),
                 None => ctx.api.create_doc(&kb, &title, &self.edit_content),
             };
-            if let Err(error) = result {
-                ctx.toasts.danger(ctx.ctx, error.as_str());
-                return false;
+            match result {
+                Ok(id) => {
+                    if creating && !id.is_empty() {
+                        self.doc_id = Some(id);
+                    }
+                }
+                Err(error) => {
+                    ctx.toasts.danger(ctx.ctx, error.as_str());
+                    return false;
+                }
             }
             self.docs.reset();
             self.bases.reset();
             self.doc.reset();
-        } else if let Some(items) = self.docs.value().cloned() {
-            let mut kept = items;
+        } else {
+            let mut kept = self.docs.value().cloned().unwrap_or_default();
             if let Some(doc) = kept
                 .iter_mut()
                 .find(|doc| Some(&doc.id) == editing_id.as_ref())
@@ -598,20 +671,40 @@ impl KnowledgeModule {
             self.docs.set(kept);
         }
         self.editing = false;
-        ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+        ctx.toasts.success(
+            ctx.ctx,
+            crate::i18n::tr(if creating { "已创建" } else { "已保存" }),
+        );
         true
     }
 
-    fn base_dialog(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
-        let Some((_id, name, description)) = self.base_editor.as_mut() else {
+    fn base_dialog(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) {
+        let Some((id, name, description)) = self.base_editor.as_mut() else {
             return;
         };
+        let editing = id.is_some();
+        let can_delete = self
+            .bases
+            .value()
+            .map(|bases| bases.len() > 1)
+            .unwrap_or(false);
         let egui_ctx = ui.ctx().clone();
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
+        let mut delete_clicked = false;
         let theme = ctx.theme;
-        danmo_ui::widgets::Dialog::new("native-kb-editor", crate::i18n::tr("知识库"))
+        let dialog_title = if editing {
+            crate::i18n::tr("知识库设置")
+        } else {
+            crate::i18n::tr("新建知识库")
+        };
+        let submit_label = if editing {
+            crate::i18n::tr("保存")
+        } else {
+            crate::i18n::tr("创建")
+        };
+        danmo_ui::widgets::Dialog::new("native-kb-editor", dialog_title)
             .width(440.0)
             .show(&egui_ctx, &mut open, |ui| {
                 field(ui, theme, crate::i18n::tr("名称"), "", |ui| {
@@ -626,8 +719,17 @@ impl KnowledgeModule {
                 });
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
+                    if editing
+                        && can_delete
+                        && Button::danger(crate::i18n::tr("删除"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                    {
+                        delete_clicked = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Button::primary(crate::i18n::tr("保存"))
+                        if Button::primary(submit_label)
                             .enabled(!name.trim().is_empty())
                             .show(ui)
                             .clicked()
@@ -642,20 +744,51 @@ impl KnowledgeModule {
             });
         if cancel || !open {
             self.base_editor = None;
+        } else if delete_clicked {
+            self.base_editor = None;
+            self.confirm_delete_base = true;
         } else if save {
             let (id, name, description) = self.base_editor.take().unwrap();
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                self.base_editor = Some((id, name, description));
+                return;
+            }
             if ctx.network {
                 match &id {
-                    Some(id) => {
-                        let _ = ctx.api.update_base(id, &name, &description);
-                    }
-                    None => {
-                        let _ = ctx.api.create_base(&name, &description);
-                    }
+                    Some(id) => match ctx.api.update_base(id, &name, &description) {
+                        Ok(()) => {
+                            self.bases.reset();
+                            ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+                        }
+                        Err(error) => {
+                            ctx.toasts.danger(ctx.ctx, error.as_str());
+                            self.base_editor = Some((Some(id.clone()), name, description));
+                        }
+                    },
+                    None => match ctx.api.create_base(&name, &description) {
+                        Ok(new_id) => {
+                            self.bases.reset();
+                            self.kb = if new_id.is_empty() {
+                                None
+                            } else {
+                                Some(new_id)
+                            };
+                            self.docs.reset();
+                            self.doc.reset();
+                            self.doc_id = None;
+                            self.editing = false;
+                            ctx.toasts.success(ctx.ctx, crate::i18n::tr("已创建"));
+                        }
+                        Err(error) => {
+                            ctx.toasts.danger(ctx.ctx, error.as_str());
+                            self.base_editor = Some((None, name, description));
+                        }
+                    },
                 }
-                self.bases.reset();
             } else if let Some(items) = self.bases.value().cloned() {
                 let mut kept = items;
+                let mut new_id = None;
                 match &id {
                     Some(id) => {
                         if let Some(base) = kept.iter_mut().find(|b| &b.id == id) {
@@ -664,8 +797,10 @@ impl KnowledgeModule {
                         }
                     }
                     None => {
+                        let id = format!("kb-demo-{}", kept.len() + 1);
+                        new_id = Some(id.clone());
                         kept.push(KnowledgeBase {
-                            id: format!("kb-demo-{}", kept.len() + 1),
+                            id,
                             name: name.clone(),
                             description: description.clone(),
                             ..Default::default()
@@ -673,6 +808,16 @@ impl KnowledgeModule {
                     }
                 }
                 self.bases.set(kept);
+                if let Some(new_id) = new_id {
+                    self.kb = Some(new_id);
+                    self.docs.set(Vec::new());
+                    self.doc.reset();
+                    self.doc_id = None;
+                    self.editing = false;
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已创建"));
+                } else {
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
+                }
             }
         }
     }

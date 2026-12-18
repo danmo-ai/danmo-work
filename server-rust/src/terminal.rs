@@ -677,10 +677,10 @@ mod tests {
             "shell done"
         );
         assert!(agent
-            .events(&turn.agent_run_id, 0)
+            .journal(&turn.agent_run_id, 0)
             .unwrap()
             .iter()
-            .any(|event| event.kind == "tool.completed"
+            .any(|event| event.kind == "tool_result"
                 && event.payload["name"] == "exec_shell"
                 && event.payload["output"] == "approved"));
     }

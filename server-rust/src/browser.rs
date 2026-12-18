@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
+use crate::json::Json;
 use agent_core::ToolContext;
 use agent_runtime::{RunError, ToolApprovalRequirement, ToolHandler, ToolResult};
 use async_trait::async_trait;
@@ -13,7 +14,6 @@ use axum::extract::ws::{CloseFrame, Message as WsMessage, Utf8Bytes, WebSocket, 
 use axum::extract::{FromRequestParts, Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use base64::Engine;
 use danmo_agent::{AgentError, EmbeddedAgent};
 use futures_util::stream::{SplitSink, SplitStream};
@@ -839,6 +839,23 @@ impl PageSession {
         result
     }
 
+    async fn wait_visible(&self, selector: &str) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let script = format!(
+            "(() => {{ const el = document.querySelector({}); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }})()",
+            json!(selector)
+        );
+        loop {
+            if matches!(self.evaluate(&script).await?, Value::Bool(true)) {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("context deadline exceeded".into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn evaluate(&self, expression: &str) -> Result<Value, String> {
         let result = self
             .call(
@@ -1042,6 +1059,9 @@ impl PageSession {
             "click" => {
                 let reference = Self::require_ref(reference)?;
                 let selector = Self::selector(&reference);
+                self.wait_visible(&selector)
+                    .await
+                    .map_err(|error| format!("click {reference} failed: {error}"))?;
                 let script = format!(
                     "(() => {{ const el = document.querySelector({}); if (!el) throw new Error('ref not found'); el.scrollIntoView({{block:'center', inline:'center'}}); const r = el.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) throw new Error('element is not visible'); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()",
                     json!(selector)
@@ -1064,6 +1084,9 @@ impl PageSession {
             "type" => {
                 let reference = Self::require_ref(reference)?;
                 let selector = Self::selector(&reference);
+                self.wait_visible(&selector)
+                    .await
+                    .map_err(|error| format!("type into {reference} failed: {error}"))?;
                 let script = format!(
                     "(() => {{ const el = document.querySelector({}); if (!el) throw new Error('ref not found'); const r = el.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) throw new Error('element is not visible'); if (el.tagName === 'INPUT') {{ el.setAttribute('value', ''); }} else if ('value' in el) {{ el.value = ''; }} else {{ el.textContent = ''; }} el.focus(); return true; }})()",
                     json!(selector)
@@ -1101,6 +1124,9 @@ impl PageSession {
                     return Err("value is required for select".into());
                 }
                 let selector = Self::selector(&reference);
+                self.wait_visible(&selector)
+                    .await
+                    .map_err(|error| format!("select {reference} failed: {error}"))?;
                 let script = format!(
                     "(() => {{ const el = document.querySelector({}); if (!el) throw new Error('ref not found'); const want = {}; let option = Array.from(el.options || []).find(o => o.value === want || (o.textContent || '').trim() === want); if (!option) throw new Error('option not found'); el.value = option.value; el.dispatchEvent(new Event('input', {{bubbles:true}})); el.dispatchEvent(new Event('change', {{bubbles:true}})); return true; }})()",
                     json!(selector),

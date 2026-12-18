@@ -47,7 +47,7 @@ pub struct TableQuery {
 pub enum TableStoreError {
     #[error("row not found")]
     NotFound(String, String),
-    #[error("invalid table request: {0}")]
+    #[error("{0}")]
     Invalid(String),
     #[error("table sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
@@ -102,9 +102,7 @@ impl TableStore {
     ) -> Result<TableRow, TableStoreError> {
         validate_scope(scope, scope_id)?;
         validate_table(table)?;
-        if key.trim().is_empty() {
-            return Err(TableStoreError::Invalid("key is required".into()));
-        }
+        validate_row_key(key)?;
         let existing = self.get(scope, scope_id, table, key).ok();
         let data = if merge {
             let mut merged = existing
@@ -139,6 +137,7 @@ impl TableStore {
         table: &str,
         key: &str,
     ) -> Result<TableRow, TableStoreError> {
+        validate_identity(scope, scope_id, table, key)?;
         let conn = self.conn.lock().expect("table store lock");
         conn.query_row(
             "SELECT scope, scope_id, table_name, row_key, data, created_at, updated_at FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3 AND row_key = ?4",
@@ -166,11 +165,16 @@ impl TableStore {
                 .iter()
                 .all(|(key, value)| row.data.get(key) == Some(value))
         });
-        match query.order.as_str() {
+        match query.order.trim().to_ascii_lowercase().as_str() {
+            "" | "updated_at_desc" => rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
             "updated_at_asc" => rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at)),
             "key_asc" => rows.sort_by(|a, b| a.key.cmp(&b.key)),
             "key_desc" => rows.sort_by(|a, b| b.key.cmp(&a.key)),
-            _ => rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
+            _ => {
+                return Err(TableStoreError::Invalid(
+                    "order must be updated_at_desc, updated_at_asc, key_asc, or key_desc".into(),
+                ))
+            }
         }
         let limit = query.limit.clamp(1, 200);
         Ok(rows.into_iter().skip(query.offset).take(limit).collect())
@@ -182,6 +186,7 @@ impl TableStore {
         table: &str,
         key: &str,
     ) -> Result<(), TableStoreError> {
+        validate_identity(scope, scope_id, table, key)?;
         let changed = self.conn.lock().expect("table store lock").execute(
             "DELETE FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3 AND row_key = ?4",
             params![scope, scope_id, table, key],
@@ -604,18 +609,60 @@ fn string_arg(arguments: &Value, key: &str) -> String {
         .into()
 }
 fn validate_scope(scope: &str, scope_id: &str) -> Result<(), TableStoreError> {
-    if !matches!(scope, "user" | "project" | "agent") || scope_id.is_empty() {
-        return Err(TableStoreError::Invalid("invalid table scope".into()));
+    if !matches!(scope, "user" | "project" | "agent") {
+        return Err(TableStoreError::Invalid(
+            "scope must be user, project, or agent".into(),
+        ));
+    }
+    if scope_id.trim().is_empty() {
+        return Err(TableStoreError::Invalid("scope_id is required".into()));
     }
     Ok(())
 }
 fn validate_table(table: &str) -> Result<(), TableStoreError> {
+    let table = table.trim();
+    if table.is_empty() {
+        return Err(TableStoreError::Invalid("table is required".into()));
+    }
+    if table.len() > 64 {
+        return Err(TableStoreError::Invalid(
+            "table name too long (max 64)".into(),
+        ));
+    }
     let mut bytes = table.bytes();
     if !bytes.next().is_some_and(|b| b.is_ascii_lowercase())
         || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     {
-        return Err(TableStoreError::Invalid("invalid table name".into()));
+        return Err(TableStoreError::Invalid(
+            "table must match [a-z][a-z0-9_]{0,63}".into(),
+        ));
     }
+    Ok(())
+}
+fn validate_row_key(key: &str) -> Result<(), TableStoreError> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(TableStoreError::Invalid("key is required".into()));
+    }
+    if key.len() > 256 {
+        return Err(TableStoreError::Invalid("key too long (max 256)".into()));
+    }
+    if key.contains(' ') {
+        return Err(TableStoreError::Invalid(
+            "key must not contain null bytes".into(),
+        ));
+    }
+    Ok(())
+}
+fn validate_identity(
+    scope: &str,
+    scope_id: &str,
+    table: &str,
+    key: &str,
+) -> Result<(), TableStoreError> {
+    validate_scope(scope, scope_id)?;
+    validate_table(table)?;
+    validate_row_key(key)?;
     Ok(())
 }
 fn tool_error(error: TableStoreError) -> RunError {
@@ -786,8 +833,8 @@ mod tests {
             store.get("project", "p1", "notes", "k1").unwrap().data["answer"],
             42
         );
-        let events = agent.events(&result.run_id, 0).unwrap();
-        assert!(events.iter().any(|event| event.kind == "tool.completed"
+        let events = agent.journal(&result.run_id, 0).unwrap();
+        assert!(events.iter().any(|event| event.kind == "tool_result"
             && event.payload["output"].to_string().contains("42")));
     }
 }

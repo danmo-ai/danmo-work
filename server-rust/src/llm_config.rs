@@ -4,10 +4,10 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use crate::json::Json;
 use agent_settings::{FileModelSettingsStore, ModelSettings, ModelSettingsStore, ProviderSettings};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -53,24 +53,34 @@ pub fn now_rfc3339() -> String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelConfig {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub model: String,
     #[serde(skip_serializing_if = "is_zero_i64")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub context_window: i64,
     #[serde(skip_serializing_if = "is_zero_i64")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub max_output: i64,
     #[serde(skip_serializing_if = "is_zero_f64")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub temperature: f64,
     #[serde(skip_serializing_if = "is_zero_f64")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub top_p: f64,
     #[serde(skip_serializing_if = "is_zero_f64")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub frequency_penalty: f64,
     #[serde(skip_serializing_if = "is_zero_f64")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub presence_penalty: f64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub stop: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub available_efforts: Vec<String>,
     #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub vision: bool,
 }
 
@@ -458,16 +468,23 @@ pub fn normalize_protocol(provider: &str) -> &str {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchConfig {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub provider: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub base_url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub api_key: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub timeout_ms: i64,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub max_results: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub proxy: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub user_agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub html_fallback: Option<bool>,
@@ -494,9 +511,12 @@ pub fn is_valid_search_provider(provider: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LlmModelRef {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub enabled: bool,
     #[serde(alias = "reasoningDialect", skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub protocol_dialect: String,
 }
 
@@ -521,12 +541,18 @@ pub struct LlmProviderConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpsertLlmProviderConfigRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub provider: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub api_key: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub base_url: String,
     #[serde(alias = "defaultDialect")]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     pub default_protocol_dialect: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     pub models: Vec<LlmModelRef>,
 }
 
@@ -706,14 +732,21 @@ fn default_llm_presets() -> Vec<LlmProviderPreset> {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct ProviderPresetRaw {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     name: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     provider: String,
     #[serde(alias = "baseUrl", alias = "baseurl")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     base_url: String,
     #[serde(alias = "defaultProtocolDialect")]
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_protocol_dialect: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     icon: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
     description: String,
 }
 
@@ -788,7 +821,11 @@ impl ConfigManager {
     }
 
     pub fn get_model_configs(&self) -> ModelConfigsResponse {
-        let models = self.registry.all();
+        let mut models = self.registry.all();
+        if models.is_empty() {
+            models = default_model_configs();
+            self.registry.replace(models.clone());
+        }
         ModelConfigsResponse {
             catalog_diverged: model_configs_diverged_from_builtin(&models),
             models,
@@ -1015,19 +1052,36 @@ impl ConfigManager {
 impl ConfigManager {
     pub fn get_config(&self) -> Result<Value, LlmConfigError> {
         let root = self.read_root()?;
-        let mut result = self.default_config_json();
+        let defaults = self.default_config_json();
+        let mut result = defaults.clone();
         let mut root_json = yaml_mapping_to_snake_camel(&root);
         if let Some(object) = root_json.as_object_mut() {
             object.remove("llm");
             object.remove("search");
         }
         merge_json(&mut result, &root_json);
+        apply_go_load_postprocessing(&mut result, &defaults);
         result["search"] = serde_json::to_value(self.get_search_config()?)?;
         let providers = serde_json::to_value(self.llm_presets()?)?;
-        let models = serde_json::to_value(self.registry.all())?;
+        let mut model_list = self.registry.all();
+        if model_list.is_empty() {
+            model_list = default_model_configs();
+            self.registry.replace(model_list.clone());
+        }
+        let models = serde_json::to_value(model_list)?;
         result["llm"] = json!({"providers":providers,"models":models});
         apply_env_overrides(&mut result);
         Ok(result)
+    }
+
+    pub(crate) fn zero_config_section(&self, section: &str) -> Option<Value> {
+        let mut value = self.default_config_json().get(section)?.clone();
+        zero_json_value(&mut value);
+        Some(value)
+    }
+
+    pub(crate) fn update_api_config(&self, patch: &Value) -> Result<Value, LlmConfigError> {
+        self.update_config_inner(patch, true)
     }
 
     pub fn runtime_config(&self) -> Result<Value, LlmConfigError> {
@@ -1039,6 +1093,14 @@ impl ConfigManager {
     }
 
     pub fn update_config(&self, patch: &Value) -> Result<Value, LlmConfigError> {
+        self.update_config_inner(patch, false)
+    }
+
+    fn update_config_inner(
+        &self,
+        patch: &Value,
+        replace_sections: bool,
+    ) -> Result<Value, LlmConfigError> {
         let patch = patch
             .as_object()
             .ok_or_else(|| LlmConfigError("config update must be an object".into()))?;
@@ -1118,6 +1180,28 @@ impl ConfigManager {
                     let converted = camel_to_snake_value(value.clone());
                     let yaml_value = serde_yaml::to_value(converted)?;
                     let section_key = serde_yaml::Value::String(section.to_string());
+                    if replace_sections {
+                        let mut replacement = yaml_value;
+                        if section == "runtime" {
+                            let provided_rules = value
+                                .get("permissionRules")
+                                .is_some_and(|rules| !rules.is_null());
+                            if !provided_rules {
+                                if let Some(existing_rules) = root
+                                    .get(&section_key)
+                                    .and_then(|item| item.as_mapping())
+                                    .and_then(|mapping| mapping.get("permission_rules"))
+                                    .cloned()
+                                {
+                                    if let Some(mapping) = replacement.as_mapping_mut() {
+                                        mapping.insert("permission_rules".into(), existing_rules);
+                                    }
+                                }
+                            }
+                        }
+                        root.insert(section_key, replacement);
+                        continue;
+                    }
                     if let (Some(existing), Some(patch_map)) = (
                         root.get(&section_key)
                             .and_then(|item| item.as_mapping().cloned()),
@@ -1261,6 +1345,98 @@ fn resolve_against_home(home: &Path, value: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         home.join(path)
+    }
+}
+
+fn zero_json_value(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                zero_json_value(item);
+            }
+        }
+        Value::Array(_) => *value = Value::Null,
+        Value::Bool(flag) => *flag = false,
+        Value::Number(_) => {
+            *value = json!(0);
+        }
+        Value::String(text) => text.clear(),
+        Value::Null => {}
+    }
+}
+
+fn apply_go_load_postprocessing(result: &mut Value, defaults: &Value) {
+    let home = default_work_home();
+    for key in ["dir", "database", "storeDatabase"] {
+        let current = result["data"][key].as_str().unwrap_or_default().to_string();
+        let resolved = if current.is_empty() {
+            defaults["data"][key]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            resolve_against_home(&home, &current)
+                .to_string_lossy()
+                .into_owned()
+        };
+        result["data"][key] = json!(resolved);
+    }
+    let history = result["data"]["historyDatabase"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if history.is_empty() {
+        let database = result["data"]["database"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let derived = Path::new(&database)
+            .parent()
+            .map(|parent| parent.join("history.db").to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                defaults["data"]["historyDatabase"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            });
+        result["data"]["historyDatabase"] = json!(derived);
+    } else {
+        result["data"]["historyDatabase"] = json!(resolve_against_home(&home, &history)
+            .to_string_lossy()
+            .into_owned());
+    }
+    let table_keys = [
+        "maxRowsPerUpsert",
+        "maxRowsPerTurn",
+        "maxRowsPerTable",
+        "maxRowBytes",
+        "maxTablesPerScope",
+        "queryDefaultLimit",
+        "queryMaxLimit",
+        "maxRowChars",
+    ];
+    if table_keys
+        .iter()
+        .all(|key| result["runtime"]["table"][*key].as_i64().unwrap_or(0) == 0)
+    {
+        result["runtime"]["table"] = defaults["runtime"]["table"].clone();
+    }
+    if result["runtime"]["memory"]["readTopK"]
+        .as_i64()
+        .unwrap_or(0)
+        <= 0
+    {
+        result["runtime"]["memory"]["readTopK"] = defaults["runtime"]["memory"]["readTopK"].clone();
+    }
+    if result["market"]["cacheTtlHours"].as_i64().unwrap_or(0) <= 0 {
+        result["market"]["cacheTtlHours"] = json!(6);
+    }
+    let sources_empty = result["market"]["sources"]
+        .as_array()
+        .map(|sources| sources.is_empty())
+        .unwrap_or(true);
+    if sources_empty {
+        result["market"]["sources"] = defaults["market"]["sources"].clone();
     }
 }
 
@@ -1581,7 +1757,7 @@ impl LlmConfigManager {
         conn.execute(
             "INSERT INTO llm_configs(id, provider, name, api_key, base_url, default_dialect, models, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, name = excluded.name, api_key = excluded.api_key, base_url = excluded.base_url, default_dialect = excluded.default_dialect, models = excluded.models, updated_at = excluded.updated_at",
+             ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, name = excluded.name, api_key = excluded.api_key, base_url = excluded.base_url, default_dialect = excluded.default_dialect, models = excluded.models, created_at = excluded.created_at, updated_at = excluded.updated_at",
             params![
                 config.id,
                 config.provider,
@@ -1599,6 +1775,27 @@ impl LlmConfigManager {
 
     pub fn get_all(&self) -> Result<Vec<LlmProviderConfig>, LlmConfigError> {
         self.load_all()
+    }
+
+    pub fn resolve_provider_model(
+        &self,
+        model_id: &str,
+    ) -> Result<(LlmProviderConfig, String), String> {
+        let parts: Vec<&str> = model_id.splitn(3, '/').collect();
+        if parts.len() < 2 {
+            return Err(format!(
+                "invalid model identifier: {model_id}, expected format: provider_name/model_name"
+            ));
+        }
+        let provider_name = parts[0];
+        let model_name = parts[1].to_string();
+        let config_id = format!("llm-{provider_name}");
+        let configs = self.get_all().map_err(|error| error.to_string())?;
+        let config = configs
+            .into_iter()
+            .find(|config| config.id == config_id && !config.id.is_empty())
+            .ok_or_else(|| format!("provider not found: {provider_name}"))?;
+        Ok((config, model_name))
     }
 
     pub async fn upsert(
@@ -1629,11 +1826,11 @@ impl LlmConfigManager {
                     model
                 })
                 .collect(),
-            created_at: existing
-                .as_ref()
-                .map(|config| config.created_at.clone())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| now.clone()),
+            created_at: if existing.is_some() {
+                String::new()
+            } else {
+                now.clone()
+            },
             updated_at: now,
         };
         self.save_config(&config)?;
@@ -1702,6 +1899,16 @@ impl LlmConfigManager {
                 protocol_dialect: String::new(),
             })
             .collect())
+    }
+
+    pub async fn sync_all_to_settings(&self) -> Result<(), LlmConfigError> {
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        for config in self.load_all()? {
+            self.sync_provider_to_settings(&config).await?;
+        }
+        Ok(())
     }
 
     pub async fn toggle_model(
@@ -1953,8 +2160,11 @@ pub(crate) async fn refresh_llm_models(
 }
 
 #[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
 pub(crate) struct ToggleLlmModelRequest {
     #[serde(default)]
+    #[serde(deserialize_with = "crate::json::null_to_default")]
     enabled: bool,
 }
 
@@ -2237,6 +2447,57 @@ mod tests {
             .iter()
             .any(|key| key.starts_with("deepseek/")));
         assert_eq!(json!({"status":"ok"})["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn sync_all_to_settings_hydrates_existing_work_db_configs() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("work.db");
+        let registry = || ModelConfigRegistry::new(default_model_configs());
+        let seed = LlmConfigManager::open(&db, registry(), None).unwrap();
+        seed.upsert(UpsertLlmProviderConfigRequest {
+            provider: "openai".into(),
+            name: "deepseek".into(),
+            api_key: "secret-key".into(),
+            base_url: "https://api.deepseek.com".into(),
+            default_protocol_dialect: "deepseek".into(),
+            models: vec![
+                LlmModelRef {
+                    name: "deepseek-flash".into(),
+                    enabled: true,
+                    protocol_dialect: String::new(),
+                },
+                LlmModelRef {
+                    name: "deepseek-v4-pro".into(),
+                    enabled: false,
+                    protocol_dialect: String::new(),
+                },
+            ],
+        })
+        .await
+        .unwrap();
+        let settings_store =
+            Arc::new(FileModelSettingsStore::new(temp.path().join("settings")).unwrap());
+        let reopened =
+            LlmConfigManager::open(&db, registry(), Some(settings_store.clone())).unwrap();
+        let before = settings_store.load("default").await.unwrap();
+        assert!(before.providers.is_empty());
+        reopened.sync_all_to_settings().await.unwrap();
+        let after = settings_store.load("default").await.unwrap();
+        assert_eq!(
+            after.providers["deepseek"].secret_ref.as_deref(),
+            Some("llm_config:llm-deepseek")
+        );
+        assert_eq!(
+            after.providers["deepseek"].base_url.as_deref(),
+            Some("https://api.deepseek.com")
+        );
+        assert_eq!(
+            after.providers["deepseek"].dialect.as_deref(),
+            Some("deepseek")
+        );
+        assert!(after.enabled_models.contains("deepseek/deepseek-flash"));
+        assert!(!after.enabled_models.contains("deepseek/deepseek-v4-pro"));
     }
 
     #[tokio::test]

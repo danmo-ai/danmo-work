@@ -16,7 +16,13 @@ pub struct McpModule {
     form: Option<McpServer>,
     market_tab: bool,
     market: Remote<crate::api::MarketCatalogDto>,
+    market_sources: Remote<Vec<crate::api::MarketSourceDto>>,
     market_selected: Option<String>,
+    market_ui: super::MarketUiState,
+    market_focus_codegraph: bool,
+    request_market: bool,
+    market_refresh: bool,
+    pending_view_installed: Option<String>,
     headers_text: String,
     header_secrets_text: String,
     access_token: String,
@@ -30,11 +36,41 @@ impl McpModule {
             if self.market.value().is_none() {
                 self.market.set(super::demo_market("connector"));
             }
+            if self.market_sources.value().is_none() {
+                self.market_sources.set(super::demo_market_sources());
+            }
         }
         let back = std::cell::Cell::new(false);
         ctx.load(&mut self.servers, |api| api.get_json("/mcp/servers"));
+        if self.market_tab {
+            let force_refresh = std::mem::take(&mut self.market_refresh);
+            ctx.load(&mut self.market, move |api| {
+                if force_refresh {
+                    api.market_catalog_refresh()
+                } else {
+                    api.market_catalog()
+                }
+            });
+            ctx.load(&mut self.market_sources, |api| api.market_sources());
+        }
         let mut servers = self.servers.value().cloned().unwrap_or_default();
         servers.sort_by_key(|server| server.name.to_lowercase());
+        if let Some(target) = self.pending_view_installed.clone() {
+            if let Some(server) = servers
+                .iter()
+                .find(|server| server.catalog_id == target || server.id == target)
+            {
+                self.selected = Some(server.id.clone());
+                self.form = Some(server.clone());
+                self.reset_secret_editors();
+                self.market_tab = false;
+                self.pending_view_installed = None;
+            } else if self.servers.value().is_some() {
+                self.pending_view_installed = None;
+                ctx.toasts
+                    .warning(ctx.ctx, crate::i18n::tr("未找到已安装的连接器"));
+            }
+        }
         if self.form.is_none() {
             let preferred = self
                 .selected
@@ -48,14 +84,28 @@ impl McpModule {
             }
         }
         let selected_id = self.selected.clone();
+        let market_loading = self.market.loading();
+        let market_error = self.market.error().cloned();
+        let market_catalog = self.market.value().cloned().unwrap_or_default();
+        let market_sources = self.market_sources.value().cloned().unwrap_or_default();
+        let market_warnings = market_catalog.warnings.clone();
+        let market_log = self.market_ui.log.clone();
+        if self.market_tab && self.market_focus_codegraph && !market_catalog.items.is_empty() {
+            if let Some(key) = super::market_codegraph_key(&market_catalog) {
+                self.market_selected = Some(key);
+            }
+            self.market_focus_codegraph = false;
+        }
         let market_items = if self.market_tab {
-            super::market_items(self.market.value(), "connector")
+            super::market_items(Some(&market_catalog), "connector")
         } else {
             Vec::new()
         };
         let mut market_selected = self.market_selected.clone();
         let right_market_selected = market_selected.clone();
         let mut market_action = None;
+        let mut market_refresh = false;
+        let mut focus_codegraph = false;
         let mut select: Option<String> = None;
         let mut new_request = false;
         let mut refresh_list = false;
@@ -100,7 +150,22 @@ impl McpModule {
                             .show(ui);
                         ui.add_space(10.0);
                         if market {
-                            super::market_rail(ui, theme, &market_items, &mut market_selected);
+                            let empty = market_error
+                                .clone()
+                                .filter(|error| !error.is_empty())
+                                .or_else(|| market_warnings.first().cloned())
+                                .unwrap_or_else(|| {
+                                    crate::i18n::tr("暂无市场条目（请检查 market.sources 或网络）")
+                                        .to_owned()
+                                });
+                            market_refresh |= super::market_rail(
+                                ui,
+                                theme,
+                                &market_items,
+                                &mut market_selected,
+                                market_loading,
+                                empty.as_str(),
+                            );
                         } else {
                             new_request |= list_header(
                                 ui,
@@ -161,6 +226,7 @@ impl McpModule {
                                             .clicked()
                                         {
                                             market = true;
+                                            focus_codegraph = true;
                                         }
                                     }
                                 });
@@ -173,7 +239,15 @@ impl McpModule {
                                     .iter()
                                     .find(|item| format!("{}:{}", item.source_id, item.id) == *key)
                             });
-                            market_action = super::market_detail(ui, theme, selected);
+                            market_action = super::market_detail(
+                                ui,
+                                theme,
+                                selected,
+                                "connector",
+                                &market_sources,
+                                &market_warnings,
+                                market_log.as_ref(),
+                            );
                         } else {
                             self.detail(ui, ctx);
                         }
@@ -181,41 +255,62 @@ impl McpModule {
                 );
             },
         );
-        self.market_tab = market;
-        self.market_selected = market_selected;
+        let requested_market = std::mem::take(&mut self.request_market);
+        self.market_tab = if requested_market { true } else { market };
+        if focus_codegraph {
+            self.market_focus_codegraph = true;
+        }
+        if self.market_selected != market_selected {
+            self.market_selected = market_selected;
+            self.market_ui.log = None;
+        }
+        if market_refresh {
+            self.market.reset();
+            self.market_refresh = true;
+        }
         if let Some(action) = market_action {
             match action {
                 super::MarketAction::Install {
                     source_id,
                     id,
+                    name,
                     overwrite,
                 } => {
-                    match ctx
-                        .api
-                        .install_market_overwrite(&source_id, "connector", &id, overwrite)
+                    if self
+                        .market_ui
+                        .install(ctx, "connector", &source_id, &id, &name, overwrite)
                     {
-                        Ok(()) => ctx.toasts.success(
-                            ctx.ctx,
-                            crate::i18n::tr(if overwrite {
-                                "已重新安装"
-                            } else {
-                                "已安装"
-                            }),
-                        ),
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+                        self.servers.reset();
+                        self.market.reset();
+                        self.market_refresh = true;
                     }
-                    self.servers.reset();
-                    self.market.reset();
                 }
-                super::MarketAction::Uninstall { id } => {
-                    match ctx.api.uninstall_market_item("connector", &id) {
-                        Ok(()) => ctx.toasts.success(ctx.ctx, crate::i18n::tr("已卸载")),
-                        Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
-                    }
-                    self.servers.reset();
-                    self.market.reset();
+                super::MarketAction::Uninstall {
+                    id,
+                    name,
+                    source_id,
+                    has_uninstall_deps,
+                } => {
+                    self.market_ui.request_uninstall(
+                        "connector",
+                        &id,
+                        &name,
+                        &source_id,
+                        has_uninstall_deps,
+                    );
                 }
+                super::MarketAction::ViewInstalled { id } => {
+                    self.market_tab = false;
+                    self.pending_view_installed = Some(id);
+                    self.market_ui.log = None;
+                }
+                super::MarketAction::CloseLog => self.market_ui.log = None,
             }
+        }
+        if self.market_ui.confirm_uninstall(ui, ctx) {
+            self.servers.reset();
+            self.market.reset();
+            self.market_refresh = true;
         }
         if refresh_list {
             self.form = None;
@@ -246,6 +341,24 @@ impl McpModule {
         let theme = ctx.theme;
         let Some(mut form) = self.form.clone() else {
             detail_empty(ui, theme, Icon::Terminal, crate::i18n::tr("选择连接器"));
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    let total = 320.0;
+                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if Button::new(crate::i18n::tr("市场")).show(ui).clicked() {
+                        self.request_market = true;
+                    }
+                    if Button::new(crate::i18n::tr("安装 CodeGraph"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.request_market = true;
+                        self.market_focus_codegraph = true;
+                    }
+                });
+            });
             return;
         };
         let mut save = false;
@@ -253,6 +366,8 @@ impl McpModule {
         let can_delete = self.selected.as_deref() == Some(form.id.as_str()) && !form.id.is_empty();
         let mut refresh = false;
         let mut save_token = false;
+        let mut toggle_enabled = false;
+        let mut cancel = false;
         let mut tool_toggles: Vec<(String, bool)> = Vec::new();
         let creating = self.selected.is_none();
         let title = if form.name.is_empty() {
@@ -522,16 +637,47 @@ impl McpModule {
             {
                 delete = true;
             }
+            if !creating
+                && !form.id.is_empty()
+                && Button::new(if form.enabled {
+                    crate::i18n::tr("禁用")
+                } else {
+                    crate::i18n::tr("启用")
+                })
+                .size(ControlSize::Small)
+                .show(ui)
+                .clicked()
+            {
+                toggle_enabled = true;
+            }
+            if creating
+                && Button::new(crate::i18n::tr("取消"))
+                    .size(ControlSize::Small)
+                    .show(ui)
+                    .clicked()
+            {
+                cancel = true;
+            }
         });
+        if cancel {
+            self.form = None;
+            self.selected = None;
+            return;
+        }
         let id = form.id.clone();
         self.form = Some(form.clone());
-        if save {
+        if toggle_enabled {
+            form.enabled = !form.enabled;
+            self.form = Some(form.clone());
+            self.save_current(ctx);
+        } else if save {
             self.save_current(ctx);
         }
         if save_token && ctx.network {
             match ctx.api.complete_mcp_oauth(&id, self.access_token.trim()) {
                 Ok(()) => {
                     self.access_token.clear();
+                    self.form = None;
                     self.servers.reset();
                     ctx.toasts.success(ctx.ctx, crate::i18n::tr("令牌已保存"));
                 }
@@ -539,15 +685,28 @@ impl McpModule {
             }
         }
         if refresh && ctx.network {
-            let _ = ctx.post(format!("/mcp/servers/{id}/refresh-tools"));
+            match ctx.post(format!("/mcp/servers/{id}/refresh-tools")) {
+                Ok(()) => {
+                    self.form = None;
+                    self.servers.reset();
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("动作已刷新"));
+                }
+                Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+            }
+        }
+        if !tool_toggles.is_empty() && ctx.network {
+            let mut failed = None;
+            for (tool, enabled) in tool_toggles {
+                if let Err(error) = ctx.api.toggle_mcp_tool(&id, &tool, enabled) {
+                    failed = Some(error);
+                    break;
+                }
+            }
+            if let Some(error) = failed {
+                ctx.toasts.danger(ctx.ctx, error.as_str());
+            }
             self.form = None;
             self.servers.reset();
-        }
-        for (tool, enabled) in tool_toggles {
-            if ctx.network {
-                let _ = ctx.api.toggle_mcp_tool(&id, &tool, enabled);
-                self.servers.reset();
-            }
         }
         if delete {
             self.confirm_delete = true;
@@ -568,17 +727,25 @@ impl McpModule {
                 crate::i18n::tr("确认删除"),
                 true,
             ) {
+                let mut deleted = true;
                 if ctx.network {
-                    let _ = ctx.api.delete_mcp_server(&id);
-                    self.servers.reset();
+                    match ctx.api.delete_mcp_server(&id) {
+                        Ok(()) => self.servers.reset(),
+                        Err(error) => {
+                            ctx.toasts.danger(ctx.ctx, error.as_str());
+                            deleted = false;
+                        }
+                    }
                 } else if let Some(items) = self.servers.value().cloned() {
                     let kept: Vec<McpServer> = items.into_iter().filter(|s| s.id != id).collect();
                     self.servers.set(kept);
                 }
-                self.form = None;
-                self.selected = None;
+                if deleted {
+                    self.form = None;
+                    self.selected = None;
+                    ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
+                }
                 self.confirm_delete = false;
-                ctx.toasts.success(ctx.ctx, crate::i18n::tr("已删除"));
             } else if !open {
                 self.confirm_delete = false;
             }
@@ -598,7 +765,7 @@ impl McpModule {
         form.name = form.name.trim().to_owned();
         form.headers = parse_secrets(&self.headers_text);
         let creating = self.selected.is_none();
-        let id = form.id.clone();
+        let mut id = form.id.clone();
         if ctx.network {
             let mut body = serde_json::to_value(&form).unwrap_or_default();
             let secrets = parse_secrets(&self.header_secrets_text);
@@ -612,9 +779,9 @@ impl McpModule {
             };
             match result {
                 Ok(saved_id) => {
-                    if creating && !saved_id.is_empty() {
-                        form.id = saved_id.clone();
-                        self.selected = Some(saved_id);
+                    if !saved_id.is_empty() {
+                        id = saved_id;
+                        form.id = id.clone();
                     }
                 }
                 Err(error) => {
@@ -625,14 +792,20 @@ impl McpModule {
             self.servers.reset();
         } else if let Some(items) = self.servers.value().cloned() {
             let mut kept = items;
-            if let Some(item) = kept.iter_mut().find(|s| s.id == id) {
+            if creating {
+                if id.is_empty() {
+                    id = format!("mcp-demo-{}", kept.len() + 1);
+                    form.id = id.clone();
+                }
+                kept.push(form.clone());
+            } else if let Some(item) = kept.iter_mut().find(|s| s.id == id) {
                 *item = form.clone();
             } else {
                 kept.push(form.clone());
             }
             self.servers.set(kept);
         }
-        self.selected = Some(id.clone());
+        self.selected = Some(id);
         self.form = Some(form);
         self.header_secrets_text.clear();
         ctx.toasts.success(ctx.ctx, crate::i18n::tr("已保存"));
@@ -669,11 +842,13 @@ impl McpModule {
             args: "mcp-for-blender".to_owned(),
             env: "BLENDER_HOST=127.0.0.1\nBLENDER_PORT=9876".to_owned(),
             enabled: true,
+            ambient_mount: true,
             status: "connected".to_owned(),
             discovered_tools: Some(vec![McpTool {
                 name: "get_scene_info".to_owned(),
                 description: "Facts about the scene as text.".to_owned(),
                 enabled: Some(true),
+                input_schema: None,
             }]),
             ..Default::default()
         }]);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dev: Go API only (for Go debugger or separate frontend)
+# Legacy Go API only (frozen reference / differential tests; Rust backend is start_rust_backend.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -40,7 +40,7 @@ impl ProjectManager {
         sub_path: &str,
     ) -> Result<Vec<FileNode>, ProductError> {
         let root = self.resolve_files_root(project_id)?;
-        let target = resolve_project_path(&root, sub_path, false)?;
+        let target = resolve_rest_project_path(&root, sub_path, false)?;
         let mut nodes = vec![];
         let entries = std::fs::read_dir(&target).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => ProductError::Invalid(format!(
@@ -84,7 +84,7 @@ impl ProjectManager {
         sub_path: &str,
     ) -> Result<(Vec<u8>, String), ProductError> {
         let root = self.resolve_files_root(project_id)?;
-        let target = resolve_project_path(&root, sub_path, false)?;
+        let target = resolve_rest_project_path(&root, sub_path, false)?;
         if target.is_dir() {
             return Err(ProductError::Invalid(
                 "cannot read directory as file".into(),
@@ -107,7 +107,7 @@ impl ProjectManager {
         sub_path: &str,
     ) -> Result<FileContent, ProductError> {
         let root = self.resolve_files_root(project_id)?;
-        let target = resolve_project_path(&root, sub_path, false)?;
+        let target = resolve_rest_project_path(&root, sub_path, false)?;
         let metadata = std::fs::metadata(&target)?;
         if metadata.is_dir() {
             return Err(ProductError::Invalid(
@@ -120,13 +120,7 @@ impl ProjectManager {
             .unwrap_or_default();
         let mut content_type = go_mime_type_by_extension(&ext);
         if content_type.is_empty() {
-            content_type = match ext.as_str() {
-                ".md" | ".markdown" => "text/markdown".into(),
-                ".txt" | ".log" | ".csv" | ".tsv" => "text/plain".into(),
-                ".xml" | ".rss" | ".atom" => "application/xml".into(),
-                ".yml" | ".yaml" => "text/yaml".into(),
-                _ => "application/octet-stream".into(),
-            };
+            content_type = "text/plain".into();
         }
         let binary = !(content_type.starts_with("text/")
             || matches!(
@@ -141,7 +135,10 @@ impl ProjectManager {
         let content = if binary {
             format!("data:{content_type};base64,{}", STANDARD.encode(data))
         } else {
-            let mut content = String::from_utf8_lossy(&data).into_owned();
+            let mut content = match decode_project_text_bytes(&data) {
+                Ok(text) => text,
+                Err(()) => String::from_utf8_lossy(&data).into_owned(),
+            };
             if truncated {
                 content.push_str("\n\n... (file truncated)");
             }
@@ -183,7 +180,7 @@ impl ProjectManager {
             .unwrap_or(content);
         let bytes = STANDARD
             .decode(encoded.trim())
-            .map_err(|error| ProductError::Invalid(format!("invalid base64 content: {error}")))?;
+            .map_err(|_| ProductError::Invalid("invalid base64 content".into()))?;
         self.write_file_bytes(project_id, sub_path, &bytes)
     }
 
@@ -196,8 +193,13 @@ impl ProjectManager {
         if sub_path.trim().is_empty() {
             return Err(ProductError::Invalid("path is required".into()));
         }
+        if sub_path.contains("..") {
+            return Err(ProductError::Invalid(
+                "path escapes project directory".into(),
+            ));
+        }
         let root = self.resolve_files_root(project_id)?;
-        let target = resolve_project_path(&root, sub_path, true)?;
+        let target = resolve_rest_project_path(&root, sub_path, true)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -247,6 +249,16 @@ impl ProjectManager {
         resolve_project_path(&root, sub_path, mutable)
     }
 
+    pub(crate) fn resolve_rest_file_path(
+        &self,
+        project_id: &str,
+        sub_path: &str,
+        mutable: bool,
+    ) -> Result<PathBuf, ProductError> {
+        let root = self.resolve_files_root(project_id)?;
+        resolve_rest_project_path(&root, sub_path, mutable)
+    }
+
     pub(crate) fn resolve_files_root(&self, project_id: &str) -> Result<PathBuf, ProductError> {
         let root = if project_id.is_empty() {
             (*self.data_dir).clone()
@@ -262,6 +274,26 @@ impl ProjectManager {
         std::fs::create_dir_all(&root)?;
         Ok(root)
     }
+}
+
+fn resolve_rest_project_path(
+    root: &Path,
+    sub_path: &str,
+    mutable: bool,
+) -> Result<PathBuf, ProductError> {
+    // Gin's ProjectManager joins REST paths with filepath.Join(root, subPath),
+    // where a leading slash is treated as project-relative.
+    let relative = sub_path.trim_start_matches('/');
+    let target = root.join(relative).clean();
+    if !target.starts_with(root) {
+        return Err(ProductError::Invalid(
+            "path escapes project directory".into(),
+        ));
+    }
+    if mutable {
+        ensure_no_symlink_escape(root, &target)?;
+    }
+    Ok(target)
 }
 
 fn resolve_project_path(
@@ -308,6 +340,63 @@ fn ensure_no_symlink_escape(root: &Path, target: &Path) -> Result<(), ProductErr
         }
         probe = parent;
     }
+}
+
+fn trim_trailing_incomplete_utf8(mut data: &[u8]) -> &[u8] {
+    if data.is_empty() || std::str::from_utf8(data).is_ok() {
+        return data;
+    }
+    for count in 1..=3usize {
+        if count > data.len() {
+            break;
+        }
+        let prefix = &data[..data.len() - count];
+        if std::str::from_utf8(prefix).is_ok() {
+            data = prefix;
+            break;
+        }
+    }
+    data
+}
+
+fn decode_utf16_project(data: &[u8], little_endian: bool) -> Result<String, ()> {
+    if !data.len().is_multiple_of(2) {
+        return Err(());
+    }
+    let units: Vec<u16> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            if little_endian {
+                u16::from_le_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_be_bytes([pair[0], pair[1]])
+            }
+        })
+        .collect();
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn decode_project_text_bytes(data: &[u8]) -> Result<String, ()> {
+    if data.len() >= 2 {
+        if data.starts_with(&[0xFF, 0xFE]) {
+            return decode_utf16_project(&data[2..], true);
+        }
+        if data.starts_with(&[0xFE, 0xFF]) {
+            return decode_utf16_project(&data[2..], false);
+        }
+    }
+    let mut data = data;
+    if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        data = &data[3..];
+    }
+    let data = trim_trailing_incomplete_utf8(data);
+    if let Ok(text) = std::str::from_utf8(data) {
+        return Ok(text.to_string());
+    }
+    let (decoded, _, _) = encoding_rs::GB18030.decode(data);
+    Ok(decoded.into_owned())
 }
 
 fn raw_content_type(path: &Path) -> String {
@@ -483,13 +572,18 @@ fn load_go_mime_types() -> std::collections::HashMap<String, String> {
 }
 
 fn sanitize_upload_filename(filename: &str) -> String {
-    let normalized = filename.trim().replace('\\', "/");
-    let mut name = normalized
-        .rsplit('/')
-        .next()
-        .unwrap_or("file")
-        .replace('\0', "")
-        .replace(['/', '\\'], "_");
+    let trimmed = filename.trim();
+    let base = if trimmed.is_empty() {
+        ".".to_string()
+    } else {
+        let stripped = trimmed.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/".to_string()
+        } else {
+            stripped.rsplit('/').next().unwrap_or(stripped).to_string()
+        }
+    };
+    let mut name = base.replace('\0', "").replace(['/', '\\'], "_");
     if name.is_empty() || name == "." || name == ".." {
         name = "file".into();
     }
@@ -692,7 +786,8 @@ mod tests {
             projects.read_file_content(&id, "note.txt").unwrap().content,
             "new\n"
         );
-        let events = agent.events(&turns[0].agent_run_id, 0).unwrap();
+        let events =
+            crate::product::run_presentation_events(&agent, &turns[0].agent_run_id).unwrap();
         assert!(events.iter().any(|event| {
             event.kind == "tool.completed" && event.payload["name"] == "read_file"
         }));

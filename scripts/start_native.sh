@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dev: Go API + native Rust UI (danmo-ui).
+# Dev: Rust API (server-rust) + native Rust UI (danmo-ui).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -15,13 +15,14 @@ if [[ ! -f "$UI_CRATE/Cargo.toml" ]]; then
   exit 1
 fi
 
-if ! curl -sf "http://127.0.0.1:${DQ_BACKEND_PORT}/api/v1/sessions" >/dev/null 2>&1; then
-  echo "==> Backend not reachable on :${DQ_BACKEND_PORT}; starting it"
-  "$SCRIPT_DIR/start_backend.sh"
+HEALTH="$(curl -sf "http://127.0.0.1:${DQ_BACKEND_PORT}/api/v1/health" 2>/dev/null || true)"
+if [[ "$HEALTH" != *'"backend":"rust"'* ]]; then
+  echo "==> Rust backend not serving on :${DQ_BACKEND_PORT}; starting it"
+  "$SCRIPT_DIR/start_rust_backend.sh"
 fi
 
 export DQ_BACKEND_URL="http://127.0.0.1:${DQ_BACKEND_PORT}/api/v1"
-echo "==> Starting native UI (read-only)"
+echo "==> Starting native UI"
 echo "    Backend: $DQ_BACKEND_URL"
 # rustup picks the toolchain from the current directory; native/ pins 1.100.1.
 cd "$NATIVE_DIR"

@@ -325,8 +325,13 @@ class E2E:
         server = self.go if side == "go" else self.rust
         sock = socket.create_connection(("127.0.0.1", server.port), timeout=timeout)
         sock.settimeout(timeout)
+        if side == "rust":
+            cursor = server.timeline_state["cursors"].get(since, 0)
+            path = f"/api/v2/sessions/{session_id}/timeline/stream?after={cursor}"
+        else:
+            path = f"/api/v1/sessions/{session_id}/events?since_seq={since}"
         request = (
-            f"GET /api/v1/sessions/{session_id}/events?since_seq={since} HTTP/1.0\r\n"
+            f"GET {path} HTTP/1.0\r\n"
             f"Host: 127.0.0.1:{server.port}\r\n"
             "Accept: text/event-stream\r\nConnection: close\r\n\r\n"
         )
@@ -357,7 +362,11 @@ class E2E:
                         except Exception:
                             parsed = raw_data
                         base_paths = server.base_paths + [f"127.0.0.1:{server.port}"]
-                        events.append({"event": name, "data": rd.normalize(parsed, base_paths)})
+                        if side == "rust" and name == "timeline" and isinstance(parsed, dict):
+                            for event in rd.timeline_item_events(parsed, server.timeline_state):
+                                events.append({"event": "message", "data": rd.normalize(event, base_paths)})
+                        else:
+                            events.append({"event": name, "data": rd.normalize(parsed, base_paths)})
         finally:
             sock.close()
         return events
@@ -381,6 +390,11 @@ class E2E:
                         for line in text.splitlines()
                         if line.strip()
                     ]
+                    if name == "events.jsonl":
+                        # v2 uses Journal cursors, not the Go global event sequence.
+                        # Compare the exported order and semantic payloads instead.
+                        for index, line in enumerate(lines):
+                            line["seq"] = index + 1
                     entries[key] = rd.normalize(lines, base_paths)
                 else:
                     try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS native desktop pack — Rust/egui shell (native/) + Go backend sidecar.
+# macOS native desktop pack — Rust/egui shell (native/) + Rust backend sidecar.
 #
 # Produces out/desktop/native/:
 #   Danmo Work.app                     (assembled bundle)

@@ -250,8 +250,7 @@ mod tests {
             .unwrap();
         let turn = store.list_turns(&session.id).unwrap().remove(0);
         for _ in 0..100 {
-            if store
-                .events(&session.id, 0)
+            if crate::product::session_presentation_events(&agent, &session.id)
                 .unwrap()
                 .iter()
                 .any(|event| event.kind == "ask_user.pending")
@@ -260,8 +259,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        let pending: Vec<_> = store
-            .events(&session.id, 0)
+        let pending: Vec<_> = crate::product::session_presentation_events(&agent, &session.id)
             .unwrap()
             .into_iter()
             .filter(|event| event.kind == "ask_user.pending")
@@ -276,10 +274,10 @@ mod tests {
         assert_eq!(result.status, "completed");
         assert_eq!(result.summary, "answered");
         assert!(agent
-            .events(&turn.agent_run_id, 0)
+            .journal(&turn.agent_run_id, 0)
             .unwrap()
             .iter()
-            .any(|event| event.kind == "tool.completed"
+            .any(|event| event.kind == "tool_result"
                 && event.payload["name"] == "ask_user"
                 && event.payload["output"] == "B"));
         assert!(manager.resolve_ask_user("ask-1", "again").is_err());
@@ -308,7 +306,7 @@ mod tests {
         let turn = store.list_turns(&session.id).unwrap().remove(0);
         for _ in 0..100 {
             if agent
-                .events(&turn.agent_run_id, 0)
+                .journal(&turn.agent_run_id, 0)
                 .unwrap()
                 .iter()
                 .any(|event| event.kind == "tool.running")

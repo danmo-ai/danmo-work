@@ -4,7 +4,6 @@ use agent_core::RunResolveContext;
 use agent_runtime::{ApprovalHandler, ApprovalOutcome};
 use async_trait::async_trait;
 use danmo_agent::{ApprovalFactory, WeakEmbeddedAgent};
-use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::product::{new_id, ProductApproval, ProductError, ProductManager, ProductStore};
@@ -55,11 +54,9 @@ impl ProductApprovalHandler {
             return;
         }
         if let Some(agent) = &self.agent {
-            if let Err(error) = agent.publish_event(
-                &self.run_id,
-                "permission.decided",
-                json!({"approvalId":approval_id,"approved":false,"scope":"once"}),
-            ) {
+            if let Err(error) =
+                agent.record_permission_decision(&self.run_id, approval_id, false, "once")
+            {
                 tracing::warn!(%error, %approval_id, "failed to publish expired approval decision");
             }
         }
@@ -152,10 +149,11 @@ impl ProductManager {
         let status = if approved { "approved" } else { "rejected" };
         self.store.set_approval_scope(approval_id, scope);
         self.store.update_approval_status(approval_id, status)?;
-        self.agent.publish_event(
+        self.agent.record_permission_decision(
             &approval.agent_run_id,
-            "permission.decided",
-            json!({"approvalId":approval_id,"approved":approved,"scope":scope}),
+            approval_id,
+            approved,
+            scope,
         )?;
         Ok(())
     }
@@ -166,20 +164,12 @@ impl ProductManager {
         let pending = self.store.pending_approvals()?;
         for approval in &pending {
             self.store.update_approval_status(&approval.id, "expired")?;
-            self.agent.publish_event(
+            self.agent.record_permission_decision(
                 &approval.agent_run_id,
-                "permission.decided",
-                json!({"approvalId":approval.id,"approved":false,"scope":"once"}),
+                &approval.id,
+                false,
+                "once",
             )?;
-            // Pending approvals can belong to turns recovered from the Go
-            // migration that are already terminal and therefore have no live
-            // projection subscriber. Project the decision synchronously so
-            // reloaded clients hide the stale approval buttons.
-            if let Ok(events) = self.agent.events(&approval.agent_run_id, 0) {
-                for event in events {
-                    let _ = crate::product::project_agent_event(&self.agent, &self.store, &event);
-                }
-            }
         }
         Ok(pending.len())
     }
