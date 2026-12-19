@@ -550,9 +550,6 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec96c6b78b712f949338d9f8625670571d2ec7a17dcc934ea7abd856ce949734"
 dependencies = [
- "betteroffice-fonts-cjk",
- "betteroffice-fonts-intl",
- "betteroffice-fonts-latin",
  "cc",
  "quick-xml",
  "ruzstd",
@@ -560,76 +557,6 @@ dependencies = [
  "serde_json",
  "wuff",
 ]
-
-[[package]]
-name = "betteroffice-fonts-cjk"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa99dc7a291a273048313abc23203605e407a925890fa7e492d165704c30549f"
-dependencies = [
- "betteroffice-fonts-cjk-jp",
- "betteroffice-fonts-cjk-kr",
- "betteroffice-fonts-cjk-sc",
- "betteroffice-fonts-cjk-serif-sc",
- "betteroffice-fonts-cjk-tc",
-]
-
-[[package]]
-name = "betteroffice-fonts-cjk-jp"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8d2086d9b3c2fb9f81ddf086238905ffbe853571c7aa30b855464bc9ed1ae01"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "betteroffice-fonts-cjk-kr"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1160d2a2e69fd2bb22a19b64addadcc0901c49b356f9e2b76c45a4645128eeaa"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "betteroffice-fonts-cjk-sc"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1bab07712c1f3c536329f75e8672e4dc417b131a72356d4db55e5c63211eda9"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "betteroffice-fonts-cjk-serif-sc"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c49df6885a6d3b64de132c6b47f276fb7b44f2798f07cd5bab02edc73a1bd415"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "betteroffice-fonts-cjk-tc"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dba963866b6535a8e4fa135871a8bd214b55c228de82a7d1319d4db0cbbdf8ac"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "betteroffice-fonts-intl"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5cd0bb31ff7ef5a8086cba1c18c5f40d8442a8c63826e1858fbfb981a889e1c"
-
-[[package]]
-name = "betteroffice-fonts-latin"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a2c416ffc7374dbd2869cbe923a459a71ed6462a34ab3237a2b7e2c7d86873c"
 
 [[package]]
 name = "betteroffice-metafile"
@@ -1257,6 +1184,7 @@ dependencies = [
 name = "danmo-document-core"
 version = "0.17.0"
 dependencies = [
+ "betteroffice-fonts",
  "danmo-ui-core",
  "egui",
 ]
