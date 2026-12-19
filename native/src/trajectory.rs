@@ -1,6 +1,6 @@
 //! Trajectory rows derived from buffered stream events.
 //!
-//! The Web UI builds its trajectory table on the client from the same SSE
+//! The native UI builds its trajectory table on the client from the same SSE
 //! events, so native does the same: no extra endpoint, no engine change.
 
 use std::collections::HashMap;

@@ -720,6 +720,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }

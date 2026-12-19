@@ -318,7 +318,7 @@ OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义�
 | `AgentManager` | Agent CRUD + 内置模板 |
 | `SkillManager` | Skill 与 Skill 文件 |
 | `ApprovalManager` | 审批记录 |
-| `LLMConfigManager` | 模型配置 |
+| `ModelSettingsManager`（Rust） | models.dev v2 与 Provider/模型设置 |
 | `MCPManager` | MCP Server 配置 |
 | `KnowledgeManager` | 知识库（MD SoT + 章级 FTS） |
 | `ConfigManager` | YAML 配置 |

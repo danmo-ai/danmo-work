@@ -18,10 +18,10 @@ APP_DISPLAY="Danmo Work"
 NATIVE_BIN_NAME="danmo-work-native"
 BACKEND_BIN_NAME="danmo-work-backend"
 
-# Icon source (brand assets shared with the Web/Tauri build).
-ICON_ICNS="$DQ_ROOT/desktop/src-tauri/icons/icon.icns"
-ICON_ICO="$DQ_ROOT/desktop/src-tauri/icons/icon.ico"
-ICON_PNG="$DQ_ROOT/desktop/src-tauri/icons/128x128@2x.png"
+# Icon source used by the native desktop packs.
+ICON_ICNS="$DQ_ROOT/native/packaging/icons/icon.icns"
+ICON_ICO="$DQ_ROOT/native/packaging/icons/icon.ico"
+ICON_PNG="$DQ_ROOT/native/packaging/icons/128x128@2x.png"
 
 native_ensure_layout() {
   mkdir -p "$DQ_NATIVE_STAGE" "$DQ_NATIVE_CARGO" "$DQ_NATIVE_BUNDLE"
@@ -60,7 +60,7 @@ native_build_backend() {
     local input="$DQ_NATIVE_STAGE/dq-darwin-input"
     echo "==> Building native macOS input helper"
     xcrun clang -O2 -Wall -Wextra -Werror \
-      -o "$input" "$DQ_ROOT/core/runtime/computer/native/darwin_input.c" \
+      -o "$input" "$DQ_ROOT/native/packaging/computer/darwin_input.c" \
       -framework ApplicationServices -framework CoreFoundation -framework Carbon
     chmod +x "$input"
     mkdir -p "$HOME/.danmo-work/bin"
@@ -103,23 +103,16 @@ native_stage_assets() {
 
   if [[ "$platform" == "windows" ]]; then
     echo "==> Fetching bundled Microsoft Coreutils for Windows"
-    "$DQ_ROOT/scripts/fetch_windows_coreutils.sh"
-    local cu="$DQ_ROOT/desktop/src-tauri/resources/coreutils/coreutils.exe"
-    if [[ ! -f "$cu" ]]; then
-      echo "ERROR: Windows Coreutils missing: $cu" >&2
-      exit 1
-    fi
-    mkdir -p "$DQ_NATIVE_STAGE/coreutils"
-    cp -f "$cu" "$DQ_NATIVE_STAGE/coreutils/coreutils.exe"
+    "$DQ_ROOT/scripts/fetch_windows_coreutils.sh" "$DQ_NATIVE_STAGE/coreutils"
   fi
 }
 
-# Updater (minisign) key shared with the Tauri release: CI exports the key through
-# scripts/ci_prepare_tauri_signing_key.sh, local runs fall back to desktop keys.
+# Updater (minisign) key: CI exports the key through
+# scripts/ci_prepare_tauri_signing_key.sh, local runs fall back to native/packaging/keys/updater.key.
 native_load_signing_key() {
   if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -z "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" \
-    && -f "$DQ_ROOT/desktop/src-tauri/keys/updater.key" ]]; then
-    export TAURI_SIGNING_PRIVATE_KEY_PATH="$DQ_ROOT/desktop/src-tauri/keys/updater.key"
+    && -f "$DQ_ROOT/native/packaging/keys/updater.key" ]]; then
+    export TAURI_SIGNING_PRIVATE_KEY_PATH="$DQ_ROOT/native/packaging/keys/updater.key"
   fi
   if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" \
     && -f "${TAURI_SIGNING_PRIVATE_KEY_PATH}" ]]; then

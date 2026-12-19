@@ -468,7 +468,7 @@ pub fn register_exec_shell_tool(agent: &EmbeddedAgent) -> Result<(), AgentError>
 
 pub fn register_exec_shell_tool_with_config(
     agent: &EmbeddedAgent,
-    config: Option<crate::llm_config::ConfigManager>,
+    config: Option<crate::product_config::ConfigManager>,
 ) -> Result<(), AgentError> {
     register_exec_shell_tool_with_sandbox(agent, config.map(crate::sandbox::SandboxRuntime::new))
 }
@@ -611,6 +611,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -683,5 +685,80 @@ mod tests {
             .any(|event| event.kind == "tool_result"
                 && event.payload["name"] == "exec_shell"
                 && event.payload["output"] == "approved"));
+    }
+
+    #[tokio::test]
+    async fn cancelling_approval_expires_it_and_prevents_late_decision() {
+        let (_temp, projects, id) = projects();
+        let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
+            vec![llm_client::ChatResponse {
+                tool_calls: vec![llm_client::ToolCall::new(
+                    "shell-cancelled",
+                    "exec_shell",
+                    json!({"command":"printf should-not-run"}),
+                )],
+                ..Default::default()
+            }],
+        ));
+        let agent = EmbeddedAgent::with_config(
+            Arc::new(agent_store::SqliteRunStore::in_memory().unwrap()),
+            Arc::new(Factory { provider }),
+            Arc::new(agent_tool_registry::ToolCatalog::default()),
+            agent_runtime::RunConfig {
+                interactive_permissions: true,
+                ..Default::default()
+            },
+        );
+        let store = Arc::new(ProductStore::in_memory().unwrap());
+        agent.set_approval_factory(Arc::new(
+            crate::approvals::ProductApprovalFactory::new(store.clone()).with_agent(&agent),
+        ));
+        agent.set_workspace_resolver(Arc::new(WorkWorkspaceResolver::new(projects)));
+        register_exec_shell_tool(&agent).unwrap();
+        let manager = crate::product::ProductManager::new(store.clone(), agent.clone())
+            .with_tool_grants(vec![exec_shell_tool_id()]);
+        let session = manager
+            .create_session(crate::product::CreateSessionRequest {
+                content: "run shell then cancel".into(),
+                project_id: id,
+                agent_id: "agent-1".into(),
+                model_id: "mock/model".into(),
+                skip_auto_title: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let turn = store.list_turns(&session.id).unwrap().remove(0);
+        for _ in 0..100 {
+            if !store.pending_approvals().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pending = store.pending_approvals().unwrap();
+        assert_eq!(pending.len(), 1);
+        manager.cancel_turn(&session.id, &turn.id).unwrap();
+        assert_eq!(
+            agent.wait_result(&turn.agent_run_id).await.unwrap().status,
+            "cancelled"
+        );
+        assert_eq!(store.approval(&pending[0].id).unwrap().status, "expired");
+        assert!(agent
+            .journal(&turn.agent_run_id, 0)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == "permission.decided"
+                && event.payload["approvalId"] == pending[0].id
+                && event.payload["approved"] == false));
+        assert!(!agent
+            .journal(&turn.agent_run_id, 0)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == "tool_result"
+                && event.payload["output"]
+                    .as_str()
+                    .is_some_and(|output| output.contains("should-not-run"))));
+        manager.decide_approval(&pending[0].id, true).unwrap();
+        assert_eq!(store.approval(&pending[0].id).unwrap().status, "expired");
     }
 }

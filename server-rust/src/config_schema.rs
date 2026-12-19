@@ -45,10 +45,6 @@ fn fields(schema: &str) -> &'static [Field] {
             ),
         },
         Field {
-            name: "llm",
-            kind: Kind::Struct("ConfigLLMSection", "domain.ConfigLLMSection"),
-        },
-        Field {
             name: "market",
             kind: Kind::Struct("ConfigMarketSection", "domain.ConfigMarketSection"),
         },
@@ -464,88 +460,6 @@ fn fields(schema: &str) -> &'static [Field] {
             kind: Kind::Bool,
         },
     ];
-    const LLM: &[Field] = &[
-        Field {
-            name: "providers",
-            kind: Kind::SliceStruct("LLMProviderPreset", "domain.LLMProviderPreset"),
-        },
-        Field {
-            name: "models",
-            kind: Kind::SliceStruct("ModelConfig", "domain.ModelConfig"),
-        },
-    ];
-    const LLM_PROVIDER_PRESET: &[Field] = &[
-        Field {
-            name: "id",
-            kind: Kind::Str,
-        },
-        Field {
-            name: "name",
-            kind: Kind::Str,
-        },
-        Field {
-            name: "provider",
-            kind: Kind::NamedStr("domain.LLMProviderType"),
-        },
-        Field {
-            name: "baseUrl",
-            kind: Kind::Str,
-        },
-        Field {
-            name: "defaultProtocolDialect",
-            kind: Kind::Str,
-        },
-        Field {
-            name: "icon",
-            kind: Kind::Str,
-        },
-        Field {
-            name: "description",
-            kind: Kind::Str,
-        },
-    ];
-    const MODEL_CONFIG: &[Field] = &[
-        Field {
-            name: "model",
-            kind: Kind::Str,
-        },
-        Field {
-            name: "context_window",
-            kind: Kind::Int,
-        },
-        Field {
-            name: "max_output",
-            kind: Kind::Int,
-        },
-        Field {
-            name: "temperature",
-            kind: Kind::Float,
-        },
-        Field {
-            name: "top_p",
-            kind: Kind::Float,
-        },
-        Field {
-            name: "frequency_penalty",
-            kind: Kind::Float,
-        },
-        Field {
-            name: "presence_penalty",
-            kind: Kind::Float,
-        },
-        Field {
-            name: "stop",
-            kind: Kind::SliceStr,
-        },
-        Field {
-            name: "available_efforts",
-            kind: Kind::SliceStr,
-        },
-        Field {
-            name: "vision",
-            kind: Kind::Bool,
-        },
-    ];
     const MARKET: &[Field] = &[
         Field {
             name: "cacheTtlHours",
@@ -794,9 +708,6 @@ fn fields(schema: &str) -> &'static [Field] {
         "ConfigCompactionSection" => COMPACTION,
         "ConfigRetentionSection" => RETENTION,
         "UpsertSearchConfigRequest" => SEARCH,
-        "ConfigLLMSection" => LLM,
-        "LLMProviderPreset" => LLM_PROVIDER_PRESET,
-        "ModelConfig" => MODEL_CONFIG,
         "ConfigMarketSection" => MARKET,
         "MarketSource" => MARKET_SOURCE,
         "ConfigChannelsSection" => CHANNELS,

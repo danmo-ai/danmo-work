@@ -1,6 +1,6 @@
 //! Chat message bubbles for the native workflow.
 
-use egui::{Align, CornerRadius, Layout, Margin, Response, Stroke, Ui};
+use egui::{Align, CornerRadius, Layout, Margin, Response, Ui};
 
 use danmo_ui::core::TextRole;
 use danmo_ui::widgets::{rich_text, ThemeExt};
@@ -68,14 +68,13 @@ impl<'a> MessageBubble<'a> {
                 let inner = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     egui::Frame::new()
                         .fill(palette.user_bubble)
-                        .stroke(Stroke::new(1.0, palette.border_subtle))
                         .corner_radius(CornerRadius {
-                            nw: 14,
-                            ne: 14,
-                            sw: 4,
-                            se: 14,
+                            nw: 10,
+                            ne: 10,
+                            sw: 10,
+                            se: 4,
                         })
-                        .inner_margin(Margin::symmetric(14, 10))
+                        .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_max_width(width);
                             header(ui, self.author, self.time, true);

@@ -5,7 +5,7 @@
 #   Danmo.Work_<version>_x64-setup.exe    (NSIS, per-user install, no UAC)
 #   Danmo.Work_<version>_x64-portable.zip (unzip and run)
 #
-# Needs makensis (choco install nsis) and the Go/Rust toolchains.
+# Needs makensis (choco install nsis), the Rust toolchain and sibling danmo-ui repo.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

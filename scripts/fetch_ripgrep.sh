@@ -5,7 +5,7 @@
 # without requiring a system rg install.
 #
 # Usage: fetch_ripgrep.sh [STAGE_DIR]
-#   STAGE_DIR: optional extra destination (e.g. desktop/src-tauri/resources/rg)
+#   STAGE_DIR: optional extra destination (e.g. out/native/staging/rg)
 #
 # Overrides:
 #   RG_VERSION   ripgrep release tag (default 15.2.0)

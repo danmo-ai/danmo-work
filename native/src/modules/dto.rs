@@ -17,7 +17,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Boolean fields whose server/Go default is true.
+/// Boolean fields whose server default is true.
 fn null_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,

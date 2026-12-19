@@ -12,11 +12,11 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - New session: draft composer with agent/model pickers, creates via `POST /sessions` (first message starts turn 1)
 - New project dialog: name + optional directory, creates via `POST /projects`
 - Collapsible left rail (48px strip: new session, expand, search)
-- Settings page (read-only): LLM providers/models from `/llm/configs` (keys never leave the backend), agent catalog, theme + runtime info
+- Settings: Provider connection/model enablement, full search/runtime forms, live channel routing and credentials (Weixin/Feishu/Wecom/QQ), Hub pairing, editable market sources, appearance and signed updates. Phase-one Provider auth is API Key only. Secrets are masked and stay in the backend; editable pages share validation, pending state and ⌘S. Uses the `/model-*`, `/channels/*`, `/remote/*`, `/config` and `/search/config` APIs
 - Image attachments: add by path or drag-and-drop into the window, inline base64 sent with `/sessions` and `/turns`
 - Turns: `GET /api/v1/sessions/:id/turns`
 - Live events: SSE `GET /api/v1/sessions/:id/events?since_seq=…` (backfill + live)
-- Composer: `POST /api/v1/sessions/:id/turns` with the same payload as the Web UI
+- Composer: `POST /api/v1/sessions/:id/turns` for session turns
 - Approvals: `permission.ask` events render approve-once / approve-session / reject actions (`POST /approvals/:id/decide`)
 - Ask user: `ask_user.pending` renders options, free text and form hints (`POST /asks/:id/resolve`)
 - Pending queue: list / enqueue / steer / delete / clear (`/sessions/:id/pending`); Composer has a queue action
@@ -24,7 +24,7 @@ in `src/widgets/`, while layout, controls, Markdown and tokens come from
 - File tab: browse project directories (`/projects/:id/files`) and preview Markdown / code / text files read-only
 - Changes tab: git branch / ahead / behind, file status list, unified patch viewer (`/git-changes`, `/git-diff`)
 - Trajectory tab: per-turn event log derived client-side from buffered events (tool calls merged by `callId`, filter, fold tools)
-- Right workspace icon tabs mirror the Web UI: plan / files / memory / tables / changes / terminal / trajectory / inspector
+- Right workspace icon tabs: plan / files / memory / tables / changes / terminal / trajectory / inspector
 - Memory tab: `/memories` list with scope badges and delete confirmation
 - Tables tab: `/tables` + `/tables/:table/rows` browsing
 - Product modules: Workers, Knowledge, Skills, Plugins, MCP, Automations, Usage (`/usage/*` charts via danmo-ui `egui_plot` components)
@@ -40,11 +40,12 @@ rich `ask_user` form widgets.
 
 ## Run
 
-Needs the sibling `danmo-ui` repository (path dependency
-`../../danmo-ui/crates/danmo-ui`). From the repo root:
+Needs the sibling `danmo-ui` and `danmo-agent` repositories (path
+dependencies `../../danmo-ui/crates/danmo-ui`, `../../danmo-agent/crates/llm-types`).
+From the repo root:
 
 ```bash
-make dev-native   # starts backend on :7801 if needed, then the native window
+make dev          # starts backend on :7801 if needed, then the native window
 ```
 
 Or run the backend separately and start the shell:
@@ -64,5 +65,4 @@ cargo test                      # headless UI smoke tests (demo data)
 cargo test -- --ignored         # live read + SSE against a running backend
 ```
 
-The Web UI (Vue + Tauri) remains the default entry point; native is an optional
-parallel client.
+Native is the product UI; the Rust REST backend lives in `server-rust/`.

@@ -134,6 +134,25 @@ fn titlebar_toggles_left_panel_and_shows_window_buttons() {
 }
 
 #[test]
+fn narrow_session_header_hides_usage_instead_of_overlapping_title() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1000.0, 640.0])
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+
+    assert!(harness.query_all_by_label("重构方案讨论").next().is_some());
+    assert!(
+        harness.query_by_label("会话用量").is_none(),
+        "compact header leaves room for the title and status"
+    );
+}
+
+#[test]
 fn right_panel_toggles() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
@@ -149,6 +168,59 @@ fn right_panel_toggles() {
         .click();
     harness.run_steps(3);
     assert!(app.borrow().as_ref().unwrap().inspector_open());
+}
+
+#[test]
+fn right_panel_maximizes_and_restores() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+    assert!(!app.borrow().as_ref().unwrap().right_maximized());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "最大化面板")
+        .click();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().right_maximized());
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+    assert!(harness.query_all_by_label("还原面板").next().is_some());
+
+    // Escape leaves maximize first and keeps the panel open.
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(3);
+    assert!(!app.borrow().as_ref().unwrap().right_maximized());
+    assert!(app.borrow().as_ref().unwrap().inspector_open());
+    assert!(harness.query_all_by_label("最大化面板").next().is_some());
+
+    // The restore button returns to the normal split layout.
+    harness
+        .get_by_role_and_label(egui::Role::Button, "最大化面板")
+        .click();
+    harness.run_steps(2);
+    assert!(app.borrow().as_ref().unwrap().right_maximized());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "还原面板")
+        .click();
+    harness.run_steps(2);
+    assert!(!app.borrow().as_ref().unwrap().right_maximized());
+
+    // Closing the panel clears maximize so reopening never boots full-width.
+    harness
+        .get_by_role_and_label(egui::Role::Button, "最大化面板")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "收起右面板")
+        .click();
+    harness.run_steps(2);
+    assert!(!app.borrow().as_ref().unwrap().inspector_open());
+    assert!(!app.borrow().as_ref().unwrap().right_maximized());
 }
 
 #[test]
@@ -626,7 +698,9 @@ fn files_panel_splitter_resizes_centre() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    harness.event(press(egui::pos2(720.0, 430.0), true));
+    // Files opens at its 480pt wide-tab floor on a 1280px window, so the
+    // centre/right splitter sits at x ≈ 800.
+    harness.event(press(egui::pos2(800.0, 430.0), true));
     harness.run_steps(1);
     harness.event(egui::Event::PointerMoved(egui::pos2(600.0, 430.0)));
     harness.run_steps(1);
@@ -678,7 +752,7 @@ fn composer_follows_restored_session_model() {
         .next()
         .is_some());
     assert!(harness
-        .query_all_by_role_and_label(egui::Role::ComboBox, "off")
+        .query_all_by_role_and_label(egui::Role::ComboBox, "关闭")
         .next()
         .is_some());
     harness
@@ -692,7 +766,7 @@ fn composer_follows_restored_session_model() {
         .next()
         .is_some());
     assert!(harness
-        .query_all_by_role_and_label(egui::Role::ComboBox, "high")
+        .query_all_by_role_and_label(egui::Role::ComboBox, "高")
         .next()
         .is_some());
 }
@@ -710,7 +784,51 @@ fn plan_panel_renders_plan_and_todos() {
         .query_all_by_label("Native 迁移计划")
         .next()
         .is_some());
-    assert!(harness.query_all_by_label("填入输入框").next().is_some());
+    assert!(harness.query_all_by_label("计划详情").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("计划待办 · 4")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("进行中 · 1")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("未开始 · 1")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label_contains("完成 native 壳")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("复制计划").next().is_some());
+    // A live turn offers progress, not a second Execute action.
+    assert!(harness.query_all_by_label("执行计划").next().is_none());
+    assert!(harness
+        .query_all_by_label_contains("Agent 运行中")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn plan_panel_executes_when_idle() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "执行计划")
+        .click_accesskit();
+    harness.run_steps(3);
+    let draft = app.borrow().as_ref().unwrap().draft().to_owned();
+    assert!(draft.contains("请按以下计划执行"), "draft: {draft}");
+    assert!(draft.contains("# Native 迁移计划"), "draft: {draft}");
+    assert!(draft.contains("- [ ] 接入 Plan 面板"), "draft: {draft}");
+    assert!(harness
+        .query_all_by_label_contains("计划已填入输入框")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -722,29 +840,24 @@ fn plan_panel_groups_finished_and_copies() {
         .next()
         .is_some());
     assert!(harness
-        .query_all_by_label_contains("已完成 / 已取消 · 2")
+        .query_all_by_label_contains("已完成 · 2")
         .next()
         .is_some());
     assert!(harness
         .query_all_by_label_contains("接入会话流")
         .next()
         .is_none());
+    assert!(harness
+        .query_all_by_label_contains("完成 native 壳")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("展开全部").next().is_none());
     harness
-        .get_by_label_contains("已完成 / 已取消 · 2")
+        .get_by_label_contains("已完成 · 2")
         .click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label_contains("接入会话流")
-        .next()
-        .is_some());
-    assert!(harness
-        .query_all_by_label_contains("完成 native 壳")
-        .next()
-        .is_none());
-    harness.get_by_label("计划详情").click_accesskit();
-    harness.run_steps(3);
-    assert!(harness
-        .query_all_by_label_contains("完成 native 壳")
         .next()
         .is_some());
     harness.get_by_label("复制计划").click_accesskit();
@@ -753,6 +866,34 @@ fn plan_panel_groups_finished_and_copies() {
         .query_all_by_label_contains("已复制计划")
         .next()
         .is_some());
+}
+
+#[test]
+fn plan_panel_collapses_overflowing_content() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    let long_plan = "## 实施步骤\n\n".to_owned() + &"- 细节说明\n".repeat(48);
+    app.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .seed_demo_event(danmo_work_native::api::EventDto {
+            seq: 120,
+            kind: "tool.completed".to_owned(),
+            payload: serde_json::json!({
+                "name": "update_plan",
+                "input": { "plan": long_plan }
+            }),
+            ..Default::default()
+        });
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("展开全部").next().is_some());
+    harness.get_by_label("展开全部").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("收起").next().is_some());
+    assert!(harness.query_all_by_label("展开全部").next().is_none());
+    harness.get_by_label("收起").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("展开全部").next().is_some());
 }
 
 #[test]
@@ -1234,15 +1375,20 @@ fn settings_refresh_models_and_edit_preserve_the_list() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("anthropic-new").next().is_some());
 
-    // Editing a provider keeps its models (the form sends the model list).
-    harness.get_all_by_label("编辑").next().unwrap().click();
+    // Editing a provider keeps its models through connection and model steps.
+    harness.get_all_by_label("连接设置").next().unwrap().click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("编辑模型服务").next().is_some());
+    assert!(harness
+        .query_all_by_label("连接 Anthropic")
+        .next()
+        .is_some());
+    harness.get_by_label("连接").click();
+    harness.run_steps(3);
     assert!(harness
         .query_all_by_label("claude-haiku-4.5")
         .next()
         .is_some());
-    harness.get_by_label("保存").click_accesskit();
+    harness.get_by_label("完成").click();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label("claude-haiku-4.5")
@@ -1583,15 +1729,15 @@ fn terminal_direct_input_and_copy() {
 }
 
 #[test]
-fn session_header_cancels_running_turn() {
+fn running_turn_can_be_stopped_from_composer() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
 
-    harness.get_by_label("取消运行").scroll_to_me();
+    harness.get_by_label("停止").scroll_to_me();
     harness.run_steps(2);
-    harness.get_by_label("取消运行").click_accesskit();
+    harness.get_by_label("停止").click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("取消运行").next().is_none());
+    assert!(harness.query_all_by_label("停止").next().is_none());
 }
 
 #[test]
@@ -1688,6 +1834,102 @@ fn expert_card_drills_into_child_turn() {
 }
 
 #[test]
+fn settings_channel_forms_save_and_weixin_account_flow() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+
+    harness.get_by_label("飞书").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("飞书应用").next().is_some());
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "App ID")
+        .set_text_value_accesskit("cli-demo");
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "App Secret")
+        .set_text_value_accesskit("secret-demo");
+    harness
+        .get_by_role_and_label(egui::Role::Switch, "启用渠道")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("保存").click();
+    harness.run_steps(4);
+    assert!(harness
+        .query_all_by_label("渠道配置已保存（演示数据）")
+        .next()
+        .is_some());
+
+    for (tab, marker) in [("企业微信", "企业微信机器人"), ("QQ", "QQ 机器人")] {
+        harness.get_by_label(tab).click();
+        harness.run_steps(3);
+        assert!(harness.query_all_by_label(marker).next().is_some());
+        assert!(harness.query_all_by_label("默认模型").next().is_some());
+    }
+
+    harness.get_by_label("Hub").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Hub 连接").next().is_some());
+    assert!(harness.query_all_by_label("设备与配对").next().is_some());
+    harness
+        .get_by_role_and_label(egui::Role::Switch, "跳过 TLS 证书校验")
+        .click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label("TLS 校验已关闭")
+        .next()
+        .is_some());
+
+    harness.get_by_label("微信").click();
+    harness.run_steps(3);
+    harness.get_by_label("添加微信账号").click();
+    harness.run_steps(3);
+    harness.get_by_label("开始扫码登录").click();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("demo").next().is_some());
+}
+
+#[test]
+fn settings_market_add_validate_and_save_source() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    harness.get_by_label("市场").click();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("Danmo 精选").next().is_some());
+    assert!(harness
+        .query_all_by_label("缓存时间（小时）")
+        .next()
+        .is_some());
+
+    harness.get_by_label("添加来源").click();
+    harness.run_steps(2);
+    harness.get_by_label("保存").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label("市场配置操作失败")
+        .next()
+        .is_some());
+
+    harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "仓库 / 包 / 地址")
+        .last()
+        .unwrap()
+        .set_text_value_accesskit("https://github.com/example/catalog");
+    harness.run_steps(2);
+    harness.get_by_label("保存").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("市场配置已保存（演示数据）")
+        .next()
+        .is_some());
+}
+#[test]
 fn settings_provider_create_dialog() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
@@ -1699,22 +1941,87 @@ fn settings_provider_create_dialog() {
     harness.get_by_label("添加提供商").click();
     harness.run_steps(3);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "名称")
-        .focus();
-    harness.run_steps(1);
-    harness
-        .get_by_role_and_label(egui::Role::TextInput, "名称")
-        .type_text("Demo Provider");
+        .get_by_role_and_label(egui::Role::TextInput, "搜索 Provider")
+        .type_text("deepseek");
     harness.run_steps(2);
     harness
-        .query_all_by_label("刷新模型")
+        .get_by_role_and_label(egui::Role::Button, "DeepSeek")
+        .click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "显示名称")
+        .focus();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "显示名称")
+        .set_text_value_accesskit("Demo Provider");
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "API Key")
+        .focus();
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "API Key")
+        .type_text("demo-secret");
+    harness.run_steps(2);
+    harness.get_by_label("连接").click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "搜索模型")
+        .type_text("deepseek-new");
+    harness.run_steps(2);
+    harness
+        .query_all_by_role_and_label(egui::Role::Switch, "deepseek-new")
         .last()
         .unwrap()
         .click();
     harness.run_steps(2);
-    harness.get_by_label("创建").click();
-    harness.run_steps(3);
+    harness.get_by_label("完成").click();
+    harness.run_steps(12);
     assert!(harness.query_all_by_label("Demo Provider").next().is_some());
+    assert!(harness.query_all_by_label("添加提供商").next().is_some());
+}
+
+#[test]
+fn settings_provider_api_key_page_is_focused() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    harness.get_by_label("添加提供商").click();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "DeepSeek")
+        .click();
+    harness.run_steps(3);
+
+    assert!(harness
+        .query_all_by_label("使用 API Key 连接")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "显示名称")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "API Key")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("选择认证方式").next().is_none());
+    assert!(harness
+        .query_all_by_label("使用环境变量（未设置）")
+        .next()
+        .is_none());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "Base URL（可选）")
+        .next()
+        .is_none());
+
+    harness.get_by_label("高级设置").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "Base URL（可选）")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -2100,6 +2407,107 @@ fn locale_switch_translates_chrome() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("New session").next().is_some());
     danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
+}
+
+#[test]
+fn english_locale_buttons_are_translated() {
+    let (mut harness, app) = harness();
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::En);
+    harness.run_steps(4);
+    for label in [
+        "New session",
+        "Stop",
+        "Allow once",
+        "Allow for session",
+        "Reject",
+    ] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "missing English button: {label}"
+        );
+    }
+    for label in ["新会话", "停止", "允许一次", "本会话允许", "拒绝"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_none(),
+            "Chinese button leaked into English locale: {label}"
+        );
+    }
+    app.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .open_module(danmo_work_native::modules::Module::Settings);
+    harness.run_steps(4);
+    for label in ["Back to sessions", "Refresh", "Add provider"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "missing English settings button: {label}"
+        );
+    }
+    assert!(harness.query_all_by_label("添加提供商").next().is_none());
+    app.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .open_module(danmo_work_native::modules::Module::Skills);
+    harness.run_steps(4);
+    for label in ["Back to sessions", "Refresh", "New skill"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "missing English module button: {label}"
+        );
+    }
+    assert!(harness.query_all_by_label("新建技能").next().is_none());
+    danmo_work_native::i18n::set_locale(danmo_work_native::i18n::Locale::Zh);
+}
+
+#[test]
+fn theme_picker_supports_keyboard() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    app.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .open_module(danmo_work_native::modules::Module::Settings);
+    harness.run_steps(4);
+    harness.get_by_label("外观").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "主题")
+        .focus();
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("搜索主题").next().is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("搜索主题").next().is_none());
+}
+
+#[test]
+fn provider_delete_asks_for_confirmation() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    app.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .open_module(danmo_work_native::modules::Module::Settings);
+    harness.run_steps(4);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "删除")
+        .next()
+        .expect("provider delete")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(
+        harness.query_all_by_label("确认删除").next().is_some(),
+        "provider delete should open a confirmation dialog"
+    );
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "取消")
+        .next()
+        .expect("cancel confirm")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("确认删除").next().is_none());
 }
 
 #[test]

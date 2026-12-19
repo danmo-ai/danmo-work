@@ -1,13 +1,16 @@
 use std::{path::PathBuf, sync::Arc};
 
-use agent_catalog::Catalog;
-use agent_provider::CatalogRunProviderFactory;
-use agent_settings::{FileModelSettingsStore, ModelSettingsManager};
 use agent_store::SqliteRunStore;
 use agent_tool_registry::ToolCatalog;
 use danmo_agent::EmbeddedAgent;
 
-use crate::{secrets::WorkSecretResolver, skills::WorkSkillProvider};
+use crate::{
+    model_catalog::ModelCatalog,
+    model_provider::{SecretResolver, WorkRunProviderFactory},
+    model_settings::{FileModelSettingsStore, ModelSettingsManager},
+    secrets::WorkSecretResolver,
+    skills::WorkSkillProvider,
+};
 
 pub struct CompositionConfig {
     pub data_dir: PathBuf,
@@ -33,13 +36,13 @@ impl CompositionConfig {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| crate::llm_config::default_work_home().join("store.db"));
+            .unwrap_or_else(|| crate::product_config::default_work_home().join("store.db"));
         Self {
             data_dir: data_dir.clone(),
-            bundled_catalog: std::env::var("AGENT_BUNDLED_CATALOG")
+            bundled_catalog: std::env::var("WORK_BUNDLED_MODEL_CATALOG")
                 .ok()
                 .map(PathBuf::from),
-            models_dev_base_url: std::env::var("MODELS_DEV_BASE_URL").ok(),
+            models_dev_base_url: std::env::var("WORK_MODELS_DEV_BASE_URL").ok(),
             work_db_path,
             product_db_path,
             store_db_path,
@@ -49,9 +52,8 @@ impl CompositionConfig {
 
 pub struct EmbeddedComposition {
     pub agent: EmbeddedAgent,
-    pub catalog: Arc<Catalog>,
+    pub catalog: Arc<ModelCatalog>,
     pub settings: Arc<ModelSettingsManager>,
-    pub secrets: Arc<dyn agent_provider::SecretResolver>,
 }
 
 pub fn build_embedded_agent(
@@ -64,27 +66,25 @@ pub fn build_embedded_composition(
     config: &CompositionConfig,
 ) -> Result<EmbeddedComposition, Box<dyn std::error::Error>> {
     let catalog = match &config.models_dev_base_url {
-        Some(base) => Catalog::with_base_url(
-            config.data_dir.join("catalog"),
+        Some(base) => ModelCatalog::with_base_url(
+            config.data_dir.join("model-catalog"),
             config.bundled_catalog.clone(),
             base,
         )?,
-        None => Catalog::new(
-            config.data_dir.join("catalog"),
+        None => ModelCatalog::new(
+            config.data_dir.join("model-catalog"),
             config.bundled_catalog.clone(),
         )?,
     };
     let catalog = Arc::new(catalog);
     let settings = Arc::new(ModelSettingsManager::new(
         Arc::new(FileModelSettingsStore::new(
-            config.data_dir.join("settings"),
+            config.data_dir.join("model-settings"),
         )?),
         catalog.clone(),
     ));
-    let secrets: Arc<dyn agent_provider::SecretResolver> =
-        Arc::new(WorkSecretResolver::new(&config.work_db_path));
-    let providers = Arc::new(CatalogRunProviderFactory::new(
-        catalog.clone(),
+    let secrets: Arc<dyn SecretResolver> = Arc::new(WorkSecretResolver::new(&config.work_db_path));
+    let providers = Arc::new(WorkRunProviderFactory::new(
         settings.clone(),
         secrets.clone(),
     ));
@@ -104,23 +104,23 @@ pub fn build_embedded_composition(
         .with_skill_provider(skills),
         catalog,
         settings,
-        secrets,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_core::SubmitRun;
-    use agent_settings::ConnectionPatch;
+    use crate::model_settings::{ModelSetting, ProviderConnection, ProviderSettings};
+    use crate::secrets::WorkSecretStore;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use wiremock::{
         matchers::{header, method, path},
         Mock, MockServer, ResponseTemplate,
     };
 
     #[tokio::test]
-    async fn default_composition_runs_with_file_settings_and_work_secret() {
+    async fn default_composition_uses_work_catalog_settings_and_provider() {
         let server = MockServer::start().await;
         let provider = json!({"id":"deepseek","name":"DeepSeek","env":[],"models":{"deepseek-chat":{
             "id":"deepseek-chat","name":"DeepSeek Chat","release_date":"2025-01-01",
@@ -142,50 +142,49 @@ mod tests {
             .await;
         let temp = tempfile::tempdir().unwrap();
         let data_dir = temp.path().join("data");
-        let work_db_path = data_dir.join("work.db");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        let conn = rusqlite::Connection::open(&work_db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE llm_configs (id TEXT PRIMARY KEY, api_key TEXT NOT NULL);\nINSERT INTO llm_configs VALUES ('llm-deepseek', 'composition-secret');",
-        )
+        WorkSecretStore::new(data_dir.join("work.db"))
+            .put("model_provider:default:deepseek", "composition-secret")
+            .unwrap();
+        let composition = build_embedded_composition(&CompositionConfig {
+            data_dir: data_dir.clone(),
+            bundled_catalog: None,
+            models_dev_base_url: Some(server.uri()),
+            work_db_path: data_dir.join("work.db"),
+            product_db_path: data_dir.join("product.db"),
+            store_db_path: data_dir.join("store.db"),
+        })
         .unwrap();
-        drop(conn);
-        let catalog = Arc::new(
-            Catalog::with_base_url(data_dir.join("catalog"), None, &server.uri()).unwrap(),
-        );
-        let settings = ModelSettingsManager::new(
-            Arc::new(FileModelSettingsStore::new(data_dir.join("settings")).unwrap()),
-            catalog,
-        );
-        settings
-            .configure_provider(
+        composition
+            .settings
+            .upsert_provider(
                 "default",
                 "deepseek",
-                ConnectionPatch {
-                    secret_ref: Some("llm_config:llm-deepseek".into()),
+                ProviderSettings {
+                    catalog_provider_id: "deepseek".into(),
+                    connection: ProviderConnection {
+                        secret_ref: Some("model_provider:default:deepseek".into()),
+                        ..Default::default()
+                    },
+                    models: BTreeMap::from([(
+                        "deepseek-chat".into(),
+                        ModelSetting {
+                            enabled: true,
+                            ..Default::default()
+                        },
+                    )]),
                     ..Default::default()
                 },
             )
             .await
             .unwrap();
-        let agent = build_embedded_agent(&CompositionConfig {
-            data_dir: data_dir.clone(),
-            bundled_catalog: None,
-            models_dev_base_url: Some(server.uri()),
-            work_db_path,
-            product_db_path: data_dir.join("product.db"),
-            store_db_path: data_dir.join("store.db"),
-        })
-        .unwrap();
-        assert_eq!(agent.recover_running().await.unwrap(), 0);
-        let result = agent
-            .submit_and_wait(SubmitRun {
+        let result = composition
+            .agent
+            .submit_and_wait(agent_core::SubmitRun {
                 command_id: "composition-command".into(),
                 external_session_id: "session-1".into(),
                 external_turn_id: "turn-1".into(),
                 agent_id: "agent-1".into(),
-                provider_id: "deepseek".into(),
-                model_id: "deepseek-chat".into(),
+                model: agent_core::ModelSelection::new("deepseek", "deepseek-chat"),
                 goal: "hello".into(),
                 max_steps: 5,
                 ..Default::default()

@@ -43,8 +43,8 @@ fi
 
 echo "Publishing updater latest.json for app ${TAG} → Gitee release tag ${UPDATER_TAG}"
 
-# The native shell ships no Tauri updater, so releases may have no latest.json.
-# That is expected: leave the previous rolling manifest untouched and skip.
+# Releases without a signing key have no latest.json; leave the previous
+# rolling manifest untouched and skip in that case.
 HTTP="$(curl -sSL --connect-timeout 20 --max-time 60 \
   -H "Authorization: Bearer ${GH_TOKEN}" \
   -H "Accept: application/vnd.github+json" \

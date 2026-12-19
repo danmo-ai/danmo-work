@@ -65,6 +65,10 @@ impl ProductApprovalHandler {
 
 #[async_trait]
 impl ApprovalHandler for ProductApprovalHandler {
+    fn abandon_approval(&self, approval_id: &str) {
+        self.expire_pending_approval(approval_id);
+    }
+
     async fn create_approval(
         &self,
         tool: &str,

@@ -31,13 +31,11 @@ VERSION="$(native_release_version)"
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
   x86_64)
-    GOARCH=amd64
     DEB_ARCH=amd64
     ASSET_ARCH=amd64
     TOOL_ARCH=x86_64
     ;;
   aarch64 | arm64)
-    GOARCH=arm64
     DEB_ARCH=arm64
     ASSET_ARCH=arm64
     TOOL_ARCH=aarch64
@@ -48,7 +46,7 @@ case "$HOST_ARCH" in
     ;;
 esac
 
-native_build_backend linux "$GOARCH"
+native_build_backend linux "$ASSET_ARCH"
 native_build_app
 native_stage_assets linux
 

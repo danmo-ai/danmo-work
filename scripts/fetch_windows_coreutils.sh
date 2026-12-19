@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fetch Microsoft Coreutils for Windows (multi-call binary) into the desktop resources tree.
-# Used by pack_desktop_windows.sh so Windows builds ship POSIX utilities without Git Bash.
+# Fetch Microsoft Coreutils for Windows (multi-call binary) into the native staging tree.
+# Used by native_stage_assets so Windows builds ship POSIX utilities without Git Bash.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -9,7 +9,7 @@ source "$SCRIPT_DIR/out_paths.sh"
 
 VERSION="${DQ_COREUTILS_VERSION:-2026.6.16}"
 ARCH="${DQ_COREUTILS_ARCH:-x64}" # x64 | arm64
-DEST_DIR="${1:-$DQ_ROOT/desktop/src-tauri/resources/coreutils}"
+DEST_DIR="${1:-$DQ_OUT/native/staging/coreutils}"
 URL="${DQ_COREUTILS_URL:-https://github.com/microsoft/coreutils/releases/download/v${VERSION}/coreutils-${VERSION}-${ARCH}.zip}"
 
 mkdir -p "$DEST_DIR"
@@ -59,8 +59,8 @@ Version: ${VERSION}
 Source: https://github.com/microsoft/coreutils/releases/tag/v${VERSION}
 License: MIT (see repository NOTICE.md / LICENSE)
 
-**Default-installed** with the Windows desktop NSIS package:
-1. \`pack-windows-desktop\` downloads \`coreutils.exe\` into this folder (required).
+**Default-installed** with the Windows native NSIS package:
+1. \`make pack-native-windows\` downloads \`coreutils.exe\` into the staging folder (required).
 2. The installer copies it to \`%USERPROFILE%\\.danmo-work\\bin\\coreutils\\\` and runs
    \`coreutils-manager refresh\` to create applet hardlinks (\`ls.exe\`, \`cat.exe\`, …).
 3. Desktop / backend prepend that \`bin\\\` directory to \`exec_shell\` PATH.

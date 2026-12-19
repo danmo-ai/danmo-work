@@ -242,8 +242,7 @@ fn picker_frame(
                         .color(theme.palette.label_primary),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if IconButton::new(Icon::Close, crate::i18n::tr("关闭"))
-                        .size(ControlSize::Small)
+                    if crate::widgets::row_action(Icon::Close, crate::i18n::tr("关闭"))
                         .show(ui)
                         .clicked()
                     {

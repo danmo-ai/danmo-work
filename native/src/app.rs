@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use danmo_ui::code_view::{CodeView, Language};
 use danmo_ui::document::DocumentKind;
-use danmo_ui::egui::{self, Align, Context, Layout, Margin, RichText, ScrollArea, Stroke};
+use danmo_ui::egui::{
+    self, Align, Context, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Vec2,
+};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 use danmo_ui::widgets::Spinner;
@@ -22,9 +24,8 @@ use danmo_ui::{Command, CommandRegistry};
 use crate::api::{
     payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
     FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitCredentialsDto, GitDiffDto,
-    GitFileChangeDto, GitRemotesDto, LLMConfigDto, MemoryDto, ModelConfigsDto, ModelDto,
-    PendingDto, ProjectDto, SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto,
-    UsageRow, UsageSummary,
+    GitFileChangeDto, GitRemotesDto, MemoryDto, ModelDto, ModelProviderDto, PendingDto, ProjectDto,
+    SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto, UsageRow, UsageSummary,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
@@ -46,10 +47,54 @@ const TAB_TRAJECTORY: usize = 6;
 const TAB_INSPECTOR: usize = 7;
 const TAB_BROWSER: usize = 8;
 
+/// Centre column outer width that keeps the 696pt reading column (744pt
+/// container) and the 720pt composer dock at full width. The centre panel adds
+/// 20pt of inner horizontal padding to the 744pt container.
+const CENTER_PANEL_TARGET_W: f32 = 764.0;
+/// Narrowest centre column after dragging (matches opencode-rune's 400pt
+/// session floor).
+const CENTER_PANEL_MIN_W: f32 = 400.0;
+/// Default right-panel floor for regular tabs.
+const RIGHT_PANEL_MIN_W: f32 = 420.0;
+/// Default right-panel floor for wide tabs (files, trajectory, browser).
+const RIGHT_PANEL_WIDE_MIN_W: f32 = 480.0;
+
+/// Right-panel (default, min, max) widths for the space left beside the
+/// centre column. The centre column keeps its comfortable target width and the
+/// right panel takes the remainder, growing with the window instead of the
+/// centre (matching opencode-rune's three-column split, adapted to our wider
+/// reading container). Narrow windows share the row proportionally so neither
+/// pane collapses.
+fn right_panel_widths(available: f32, tab: usize) -> (f32, f32, f32) {
+    let panel_min = match tab {
+        TAB_BROWSER | TAB_FILES | TAB_TRAJECTORY => RIGHT_PANEL_WIDE_MIN_W,
+        _ => RIGHT_PANEL_MIN_W,
+    };
+    if !available.is_finite() || available <= 0.0 {
+        return (panel_min, panel_min, panel_min);
+    }
+    let min_total = CENTER_PANEL_MIN_W + panel_min;
+    if available < min_total {
+        let share = available * (panel_min / min_total);
+        return (share, share, share);
+    }
+    let max = (available - CENTER_PANEL_MIN_W).max(panel_min);
+    let default = (available - CENTER_PANEL_TARGET_W).clamp(panel_min, max);
+    (default, panel_min, max)
+}
+
 /// Stable popup id for Settings › 外观 › 主题.
 const THEME_PICKER_ID: &str = "native-settings-theme-picker";
 /// Stable popup id for the session usage popover.
 const USAGE_POPUP_ID: &str = "native-session-usage-popover";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ProviderStage {
+    #[default]
+    Catalog,
+    Connect,
+    Models,
+}
 
 /// Reference desktop zoom levels, as whole percentages.
 const ZOOM_OPTIONS: [(u32, &str); 11] = [
@@ -400,15 +445,42 @@ enum Loaded {
         message: String,
     },
     Settings {
-        configs: Vec<LLMConfigDto>,
+        configs: Vec<ModelProviderDto>,
+    },
+    ModelCatalog {
+        catalog: Vec<crate::api::CatalogProviderDto>,
     },
     ProviderModels {
-        models: Vec<crate::api::LLMConfigModelDto>,
+        config_id: String,
+        models: Vec<crate::api::ProviderModelDto>,
+        base_url: String,
     },
     ProviderRefreshDone {
+        config_id: String,
         error: Option<String>,
     },
+    ProviderConnected {
+        id: String,
+        models: Vec<crate::api::ProviderModelDto>,
+        base_url: String,
+        configs: Vec<ModelProviderDto>,
+    },
+    ProviderSaved {
+        id: String,
+        configs: Vec<ModelProviderDto>,
+    },
+    ProviderActionFailed {
+        id: String,
+        error: String,
+    },
     RuntimeDownloadDone,
+    SearchSaveDone {
+        result: Result<(), String>,
+        saved_key: String,
+    },
+    RuntimeSaveDone {
+        result: Result<serde_json::Value, String>,
+    },
     SettingsFailed {
         error: String,
     },
@@ -478,15 +550,22 @@ pub struct NativeApp {
     search_form: crate::api::SearchConfigDto,
     search_existing_key: String,
     app_cfg: Remote<serde_json::Value>,
-    model_configs: Remote<ModelConfigsDto>,
+    provider_catalog: Vec<crate::api::CatalogProviderDto>,
     runtime_json: serde_json::Value,
     runtime_loaded: bool,
     runtime_status: Remote<serde_json::Value>,
     runtime_downloading: Option<String>,
-    channels_cfg: Remote<serde_json::Value>,
-    market_sources: Remote<serde_json::Value>,
+    channels_module: crate::settings::channels::ChannelsModule,
+    market_module: crate::settings::market::MarketModule,
     provider_form: (String, String, String, String),
-    provider_models: Vec<crate::api::LLMConfigModelDto>,
+    provider_stage: ProviderStage,
+    provider_config_id: String,
+    provider_auth_busy: bool,
+    provider_error: Option<String>,
+    provider_models: Vec<crate::api::ProviderModelDto>,
+    provider_search: String,
+    provider_model_filter: String,
+    provider_suggested_base_url: String,
     provider_existing_key: String,
     provider_default_dialect: String,
     provider_models_busy: bool,
@@ -506,7 +585,9 @@ pub struct NativeApp {
     settings_tab: usize,
     settings_loading: bool,
     settings_error: Option<String>,
-    llm_configs: Vec<LLMConfigDto>,
+    search_saving: bool,
+    runtime_saving: bool,
+    model_providers: Vec<ModelProviderDto>,
     session_usage: Remote<SessionUsageDto>,
     file_changes: Remote<Vec<FileChangeDto>>,
     turn_busy: bool,
@@ -625,6 +706,7 @@ pub struct NativeApp {
     /// Row under the pointer and when hovering started, for the 180 ms
     /// live-preview warmup.
     theme_hover: Option<(&'static str, f64)>,
+    theme_cursor: usize,
     /// Theme painted while hovering the picker, without committing it.
     theme_preview: Option<&'static str>,
     /// Shared style last installed into `ctx`; avoids re-applying every frame.
@@ -632,6 +714,8 @@ pub struct NativeApp {
     zoom_percent: u32,
     reduce_motion: crate::prefs::ReduceMotion,
     inspector_open: bool,
+    /// The right panel fills the centre + right row (left rail stays visible).
+    right_maximized: bool,
     right_tab: usize,
     right_tabs: Vec<usize>,
     web: Option<danmo_webview::WebViewPanel>,
@@ -733,20 +817,27 @@ impl NativeApp {
             search_form: crate::api::SearchConfigDto::default(),
             search_existing_key: String::new(),
             app_cfg: Remote::new(),
-            model_configs: Remote::new(),
+            provider_catalog: Vec::new(),
             runtime_json: serde_json::Value::Null,
             runtime_loaded: false,
             runtime_status: Remote::new(),
             runtime_downloading: None,
-            channels_cfg: Remote::new(),
-            market_sources: Remote::new(),
+            channels_module: crate::settings::channels::ChannelsModule::default(),
+            market_module: crate::settings::market::MarketModule::default(),
             provider_form: (
                 "openai".to_owned(),
                 String::new(),
                 String::new(),
                 String::new(),
             ),
+            provider_stage: ProviderStage::Catalog,
+            provider_config_id: String::new(),
+            provider_auth_busy: false,
+            provider_error: None,
             provider_models: Vec::new(),
+            provider_search: String::new(),
+            provider_model_filter: String::new(),
+            provider_suggested_base_url: String::new(),
             provider_existing_key: String::new(),
             provider_default_dialect: String::new(),
             provider_models_busy: false,
@@ -766,7 +857,9 @@ impl NativeApp {
             settings_tab: 0,
             settings_loading: false,
             settings_error: None,
-            llm_configs: Vec::new(),
+            search_saving: false,
+            runtime_saving: false,
+            model_providers: Vec::new(),
             session_usage: Remote::new(),
             file_changes: Remote::new(),
             turn_busy: false,
@@ -881,11 +974,13 @@ impl NativeApp {
             theme_picker_open: false,
             theme_query: String::new(),
             theme_hover: None,
+            theme_cursor: 0,
             theme_preview: None,
             theme_applied: None,
             zoom_percent: 100,
             reduce_motion: crate::prefs::ReduceMotion::System,
             inspector_open: true,
+            right_maximized: false,
             right_tab: TAB_PLAN,
             right_tabs: vec![TAB_PLAN],
             web: None,
@@ -923,6 +1018,33 @@ impl NativeApp {
     /// Preview/test seam: append a stream event to the offline demo session.
     pub fn seed_demo_event(&mut self, event: crate::api::EventDto) {
         self.events.push(event);
+    }
+
+    /// Preview/test seam: switch the offline demo between dark and light
+    /// graphite-blue so visual previews can cover both appearances.
+    pub fn seed_demo_theme(&mut self, dark: bool) {
+        self.theme_scheme = if dark {
+            crate::prefs::ColorScheme::Dark
+        } else {
+            crate::prefs::ColorScheme::Light
+        };
+        self.set_theme(DEFAULT_THEME, dark);
+    }
+
+    /// Preview/test seam: settle the offline demo's live turn so idle states
+    /// (like the Plan panel's Execute action) can be rendered directly.
+    pub fn seed_demo_idle(&mut self) {
+        if let Some(id) = self.selected.clone() {
+            if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+                session.status = "idle".to_owned();
+            }
+            self.activity.remove(&id);
+            for turn in &mut self.turns {
+                if turn.status == "running" {
+                    turn.status = "cancelled".to_owned();
+                }
+            }
+        }
     }
 
     /// Seeded state for previews and interaction tests (no network).
@@ -1017,6 +1139,8 @@ impl NativeApp {
                 id: "claude-sonnet-4.6".to_owned(),
                 name: "claude-sonnet-4.6".to_owned(),
                 available_efforts: vec!["off".to_owned(), "high".to_owned(), "max".to_owned()],
+                context_window: 1_000_000,
+                ..Default::default()
             },
             ModelDto {
                 id: "deepseek/deepseek-flash".to_owned(),
@@ -1027,6 +1151,8 @@ impl NativeApp {
                     "medium".to_owned(),
                     "high".to_owned(),
                 ],
+                context_window: 1_000_000,
+                ..Default::default()
             },
         ];
         app.activity.insert(
@@ -1092,25 +1218,28 @@ impl NativeApp {
 
     fn build_commands(&mut self) {
         self.commands
-            .register(Command::new("native.refresh", "刷新会话").category("连接"))
-            .register(Command::new("updater.check", "检查更新").category("连接"))
-            .register(Command::new("native.inspector", "切换检查器").category("视图"))
-            .register(Command::new("native.web", "打开 Web UI").category("视图"))
-            .register(Command::new("theme.toggle", "切换深色 / 浅色主题").category("外观"))
-            .register(Command::new("theme.default-dark", "主题：石墨蓝 · 深色").category("外观"))
-            .register(Command::new("theme.default-light", "主题：石墨蓝 · 浅色").category("外观"))
-            .register(Command::new("theme.fog-teal", "主题：雾灰青").category("外观"))
-            .register(Command::new("theme.night-blue", "主题：夜蓝").category("外观"))
-            .register(Command::new("theme.mist-violet", "主题：雾紫蓝").category("外观"))
-            .register(Command::new("module.sessions", "模块：会话").category("模块"))
-            .register(Command::new("module.workers", "模块：Workers").category("模块"))
-            .register(Command::new("module.knowledge", "模块：知识库").category("模块"))
-            .register(Command::new("module.skills", "模块：技能").category("模块"))
-            .register(Command::new("module.plugins", "模块：插件").category("模块"))
-            .register(Command::new("module.mcp", "模块：MCP").category("模块"))
-            .register(Command::new("module.automations", "模块：自动化").category("模块"))
-            .register(Command::new("module.usage", "模块：用量").category("模块"))
-            .register(Command::new("module.settings", "模块：设置").category("模块"));
+            .register(Command::new("native.refresh", t!("刷新会话")).category(t!("连接")))
+            .register(Command::new("updater.check", t!("检查更新")).category(t!("连接")))
+            .register(Command::new("native.inspector", t!("切换检查器")).category(t!("视图")))
+            .register(Command::new("theme.toggle", t!("切换深色 / 浅色主题")).category(t!("外观")))
+            .register(
+                Command::new("theme.default-dark", t!("主题：石墨蓝 · 深色")).category(t!("外观")),
+            )
+            .register(
+                Command::new("theme.default-light", t!("主题：石墨蓝 · 浅色")).category(t!("外观")),
+            )
+            .register(Command::new("theme.fog-teal", t!("主题：雾灰青")).category(t!("外观")))
+            .register(Command::new("theme.night-blue", t!("主题：夜蓝")).category(t!("外观")))
+            .register(Command::new("theme.mist-violet", t!("主题：雾紫蓝")).category(t!("外观")))
+            .register(Command::new("module.sessions", t!("模块：会话")).category(t!("模块")))
+            .register(Command::new("module.workers", t!("模块：专家团")).category(t!("模块")))
+            .register(Command::new("module.knowledge", t!("模块：知识库")).category(t!("模块")))
+            .register(Command::new("module.skills", t!("模块：技能")).category(t!("模块")))
+            .register(Command::new("module.plugins", t!("模块：插件")).category(t!("模块")))
+            .register(Command::new("module.mcp", t!("模块：MCP")).category(t!("模块")))
+            .register(Command::new("module.automations", t!("模块：自动化")).category(t!("模块")))
+            .register(Command::new("module.usage", t!("模块：用量")).category(t!("模块")))
+            .register(Command::new("module.settings", t!("模块：设置")).category(t!("模块")));
     }
 
     pub fn selected_id(&self) -> Option<&str> {
@@ -1165,6 +1294,10 @@ impl NativeApp {
 
     pub fn inspector_open(&self) -> bool {
         self.inspector_open
+    }
+
+    pub fn right_maximized(&self) -> bool {
+        self.right_maximized
     }
 
     pub fn event_count(&self) -> usize {
@@ -1291,7 +1424,10 @@ impl NativeApp {
             .activity
             .get(self.selected.as_deref().unwrap_or_default())
             .is_some_and(|activity| activity.running_turn_id.is_some())
-            || self.turns.iter().any(|turn| turn.status == "running");
+            || self
+                .turns
+                .iter()
+                .any(|turn| !turn.nested && turn.status == "running");
         let waiting = self.events.iter().any(|event| {
             (event.kind == "permission.ask" && !self.approval_closed(event))
                 || (event.kind == "ask_user.pending" && !self.ask_closed(event))
@@ -1330,7 +1466,7 @@ impl NativeApp {
     /// the file's directory and the file is selected.
     fn reveal_file(&mut self, path: &str) {
         let Some(project_id) = self.current_project() else {
-            self.toasts.warning(&self.ctx, "当前会话没有关联项目");
+            self.toasts.warning(&self.ctx, t!("当前会话没有关联项目"));
             return;
         };
         let directory = self
@@ -1359,7 +1495,12 @@ impl NativeApp {
             other.kind == "delegate.started" && payload_str(other, "childTurnId") == turn
         })?;
         let agent = payload_str(delegate, "agentId");
-        (!agent.is_empty()).then(|| format!("{agent} · 专家"))
+        (!agent.is_empty()).then(|| {
+            crate::i18n::fill(
+                crate::i18n::tr("{agent} · 专家"),
+                &[("agent", agent.to_owned())],
+            )
+        })
     }
 
     /// The dock's face for the oldest waiting request, and the reply chosen
@@ -1381,7 +1522,7 @@ impl NativeApp {
         let question = {
             let value = payload_str(event, "question");
             if value.is_empty() {
-                payload_text(&event.payload).unwrap_or_else(|| "需要确认".to_owned())
+                payload_text(&event.payload).unwrap_or_else(|| t!("需要确认").to_owned())
             } else {
                 value
             }
@@ -1390,7 +1531,10 @@ impl NativeApp {
         let form_note = if labels.is_empty() {
             String::new()
         } else {
-            format!("表单：{}；按 「字段: 值」 逐行回答", labels.join(" / "))
+            crate::i18n::fill(
+                crate::i18n::tr("表单：{}；按 「字段: 值」 逐行回答"),
+                &[("", labels.join(" / "))],
+            )
         };
         let subject = if permission {
             payload_str(event, "tool")
@@ -1486,7 +1630,7 @@ impl NativeApp {
 
     fn session_title(session: &SessionDto) -> &str {
         if session.title.trim().is_empty() {
-            "未命名会话"
+            t!("未命名会话")
         } else {
             &session.title
         }
@@ -1795,7 +1939,7 @@ impl NativeApp {
         let Some(project_id) = self.current_project() else {
             self.files.clear();
             self.files_path.clear();
-            self.files_error = Some("当前会话没有关联项目".to_owned());
+            self.files_error = Some(t!("当前会话没有关联项目").to_owned());
             return;
         };
         self.files_path = path.clone();
@@ -1859,7 +2003,7 @@ impl NativeApp {
     fn load_changes(&mut self) {
         let Some(project_id) = self.current_project() else {
             self.changes = None;
-            self.changes_error = Some("当前会话没有关联项目".to_owned());
+            self.changes_error = Some(t!("当前会话没有关联项目").to_owned());
             return;
         };
         self.changes_error = None;
@@ -1937,7 +2081,7 @@ impl NativeApp {
                             change.staged = staged;
                         }
                     }
-                    self.toasts.success(&self.ctx, "已更新暂存（演示数据）");
+                    self.toasts.success(&self.ctx, t!("已更新暂存（演示数据）"));
                     return;
                 }
                 let Some(project) = self.current_project() else {
@@ -1985,7 +2129,8 @@ impl NativeApp {
                             }
                         }
                     }
-                    self.toasts.success(&self.ctx, "已更新暂存区（演示数据）");
+                    self.toasts
+                        .success(&self.ctx, t!("已更新暂存区（演示数据）"));
                     return;
                 }
                 let api = self.api.clone();
@@ -2012,7 +2157,7 @@ impl NativeApp {
                     if let Some(changes) = self.changes.as_mut() {
                         changes.branch = branch;
                     }
-                    self.toasts.success(&self.ctx, "已切换分支（演示数据）");
+                    self.toasts.success(&self.ctx, t!("已切换分支（演示数据）"));
                     return;
                 }
                 let Some(project) = self.current_project() else {
@@ -2040,8 +2185,13 @@ impl NativeApp {
                     if let Some(changes) = self.changes.as_mut() {
                         changes.changes.retain(|c| !c.staged);
                     }
-                    self.toasts
-                        .success(&self.ctx, format!("已提交（演示数据）：{message}"));
+                    self.toasts.success(
+                        &self.ctx,
+                        crate::i18n::fill(
+                            t!("已提交（演示数据）：{message}"),
+                            &[("message", message.to_owned())],
+                        ),
+                    );
                     return;
                 }
                 let Some(project) = self.current_project() else {
@@ -2056,7 +2206,7 @@ impl NativeApp {
                         Ok(()) => {
                             let _ = tx.send(Loaded::Toast {
                                 success: true,
-                                message: "已提交".to_owned(),
+                                message: t!("已提交").to_owned(),
                             });
                         }
                         Err(error) => {
@@ -2127,7 +2277,7 @@ impl NativeApp {
                 status: "queued".to_owned(),
                 ..Default::default()
             });
-            self.toasts.success(&self.ctx, "已加入队列（演示数据）");
+            self.toasts.success(&self.ctx, t!("已加入队列（演示数据）"));
             return;
         }
         self.pending_busy.insert("enqueue".to_owned());
@@ -2266,7 +2416,7 @@ impl NativeApp {
                 if !self.network {
                     self.decided_approvals.insert(id.clone());
                     self.approval_results.insert(id, (approved, scope));
-                    self.toasts.success(&self.ctx, "审批已提交（演示数据）");
+                    self.toasts.success(&self.ctx, t!("审批已提交（演示数据）"));
                     return;
                 }
                 self.busy_actions.insert(id.clone());
@@ -2288,7 +2438,7 @@ impl NativeApp {
             }
             UiAction::DismissAsk { id } => {
                 self.dismissed_asks.insert(id);
-                self.toasts.success(&self.ctx, "已忽略该问题");
+                self.toasts.success(&self.ctx, t!("已忽略该问题"));
             }
             UiAction::Ask { id, answer } => {
                 if self.busy_actions.contains(&id) {
@@ -2297,7 +2447,7 @@ impl NativeApp {
                 if !self.network {
                     self.answered_asks.insert(id.clone());
                     self.answers.insert(id, answer);
-                    self.toasts.success(&self.ctx, "回答已提交（演示数据）");
+                    self.toasts.success(&self.ctx, t!("回答已提交（演示数据）"));
                     return;
                 }
                 self.busy_actions.insert(id.clone());
@@ -2540,7 +2690,7 @@ impl NativeApp {
                 },
             );
             self.compose_project = None;
-            self.toasts.success(&self.ctx, "会话已创建（演示数据）");
+            self.toasts.success(&self.ctx, t!("会话已创建（演示数据）"));
             self.select_session(id);
             return;
         }
@@ -2592,7 +2742,7 @@ impl NativeApp {
                 ..Default::default()
             });
             self.last_seq += 1;
-            self.toasts.success(&self.ctx, "已发送（演示数据）");
+            self.toasts.success(&self.ctx, t!("已发送（演示数据）"));
             return;
         }
         self.sending = true;
@@ -2628,9 +2778,7 @@ impl NativeApp {
                     if !agents.is_empty() {
                         self.agents = agents;
                     }
-                    if !models.is_empty() {
-                        self.models = models;
-                    }
+                    self.models = models;
                     self.ensure_compose_defaults();
                     self.sync_model_selection();
                     if self.expanded_projects.is_empty() {
@@ -2667,7 +2815,7 @@ impl NativeApp {
                     {
                         self.sessions.insert(0, session);
                     }
-                    self.toasts.success(&self.ctx, "会话已创建");
+                    self.toasts.success(&self.ctx, t!("会话已创建"));
                     self.select_session(id);
                     self.refresh_sessions();
                 }
@@ -2675,29 +2823,109 @@ impl NativeApp {
                     self.project_busy = false;
                     self.project_open = false;
                     self.expanded_projects.insert(project.id.clone());
-                    self.toasts
-                        .success(&self.ctx, format!("已创建项目「{}」", project.name));
+                    self.toasts.success(
+                        &self.ctx,
+                        t!("已创建项目「{}」").replace("{}", &project.name),
+                    );
                     self.refresh_sessions();
                 }
                 Loaded::Settings { configs } => {
                     self.settings_loading = false;
                     self.model_busy.clear();
-                    self.llm_configs = configs;
+                    self.model_providers = configs;
                     self.settings_error = None;
+                    self.refresh_sessions();
+                }
+                Loaded::ModelCatalog { catalog } => {
+                    self.provider_catalog = catalog;
                 }
                 Loaded::SettingsFailed { error } => {
                     self.settings_loading = false;
                     self.settings_error = Some(error);
                 }
-                Loaded::ProviderModels { models } => {
-                    self.provider_models_busy = false;
-                    self.provider_models = merge_provider_models(models, &self.provider_models);
+                Loaded::ProviderModels {
+                    config_id,
+                    models,
+                    base_url,
+                } => {
+                    if self.provider_open && self.provider_config_id == config_id {
+                        self.provider_models = merge_provider_models(models, &self.provider_models);
+                        self.provider_suggested_base_url = base_url;
+                    }
                 }
-                Loaded::ProviderRefreshDone { error } => {
-                    self.provider_models_busy = false;
+                Loaded::ProviderRefreshDone { config_id, error } => {
+                    if self.provider_open && self.provider_config_id == config_id {
+                        self.provider_models_busy = false;
+                        if let Some(error) = error.clone() {
+                            self.provider_error = Some(error);
+                        }
+                    }
                     self.provider_refreshing = None;
-                    if let Some(error) = error {
+                    if let Some(error) = error.filter(|_| !self.provider_open) {
                         self.toasts.danger(&self.ctx, error);
+                    }
+                }
+                Loaded::ProviderConnected {
+                    id,
+                    models,
+                    base_url,
+                    configs,
+                } => {
+                    self.model_providers = configs;
+                    if self.provider_open && self.provider_config_id == id {
+                        self.provider_auth_busy = false;
+                        self.provider_models_busy = false;
+                        self.provider_edit = Some(id.clone());
+                        self.provider_form.3.clear();
+                        self.provider_existing_key = "present".into();
+                        self.provider_models = models;
+                        self.provider_suggested_base_url = base_url;
+                        self.provider_stage = ProviderStage::Models;
+                        self.provider_error = None;
+                        self.toasts
+                            .success(&self.ctx, t!("提供商已连接，请选择要启用的模型"));
+                    }
+                }
+                Loaded::ProviderSaved { id, configs } => {
+                    self.model_providers = configs;
+                    self.refresh_sessions();
+                    if self.provider_open && self.provider_config_id == id {
+                        self.provider_auth_busy = false;
+                        self.provider_open = false;
+                        self.reset_provider_wizard();
+                        self.toasts.success(&self.ctx, t!("模型选择已保存"));
+                    }
+                }
+                Loaded::ProviderActionFailed { id, error } => {
+                    if self.provider_open && self.provider_config_id == id {
+                        self.provider_auth_busy = false;
+                        self.provider_models_busy = false;
+                        self.provider_error = Some(error);
+                    } else {
+                        self.toasts.danger(&self.ctx, error);
+                    }
+                }
+                Loaded::SearchSaveDone { result, saved_key } => {
+                    self.search_saving = false;
+                    match result {
+                        Ok(()) => {
+                            self.search_existing_key = saved_key;
+                            self.search_form.api_key.clear();
+                            self.toasts.success(&self.ctx, t!("搜索配置已保存"));
+                        }
+                        Err(error) => self.toasts.danger(&self.ctx, error),
+                    }
+                }
+                Loaded::RuntimeSaveDone { result } => {
+                    self.runtime_saving = false;
+                    match result {
+                        Ok(config) => {
+                            self.runtime_json = config.get("runtime").cloned().unwrap_or_default();
+                            self.runtime_loaded = true;
+                            self.runtime_status.reset();
+                            self.toasts.success(&self.ctx, t!("运行时配置已保存"));
+                        }
+                        Err(error) => self.toasts.danger(&self.ctx, error),
                     }
                 }
                 Loaded::RuntimeDownloadDone => {
@@ -2707,7 +2935,13 @@ impl NativeApp {
                 Loaded::UpdateChecked(Ok(Some(update))) => {
                     let version = update.version.clone();
                     self.update = crate::updater::State::Available(update);
-                    self.toasts.info(&self.ctx, format!("发现新版本 {version}"));
+                    self.toasts.info(
+                        &self.ctx,
+                        crate::i18n::fill(
+                            t!("发现新版本 {version}"),
+                            &[("version", version.to_owned())],
+                        ),
+                    );
                 }
                 Loaded::UpdateChecked(Ok(None)) => {
                     self.update = crate::updater::State::UpToDate;
@@ -2785,36 +3019,67 @@ impl NativeApp {
                     let payload_status = payload_str(&event, "status");
                     if self.selected.as_deref() == Some(id.as_str()) {
                         match event_kind.as_str() {
-                            "turn.started" => {
-                                if let Some(session) =
-                                    self.sessions.iter_mut().find(|session| session.id == id)
-                                {
-                                    session.status = "running".to_owned();
-                                }
-                                if let Some(turn_id) = event_turn.clone() {
+                            "delegate.started" => {
+                                self.record_child_turn_from_delegate(&id, &event);
+                            }
+                            "delegate.completed" => {
+                                let child = payload_str(&event, "childTurnId");
+                                let status = payload_str(&event, "status");
+                                if !child.is_empty() && !status.is_empty() {
                                     if let Some(turn) =
+                                        self.turns.iter_mut().find(|turn| turn.id == child)
+                                    {
+                                        if turn.nested && turn.status == "running" {
+                                            turn.status = status;
+                                        }
+                                    }
+                                }
+                            }
+                            "turn.started" => {
+                                if let Some(turn_id) = event_turn.clone() {
+                                    let agent = payload_str(&event, "agentId");
+                                    let goal = payload_str(&event, "goal");
+                                    let nested = if let Some(turn) =
                                         self.turns.iter_mut().find(|turn| turn.id == turn_id)
                                     {
                                         turn.status = "running".to_owned();
+                                        if turn.agent_id.is_empty() {
+                                            turn.agent_id = agent;
+                                        }
+                                        if turn.goal.is_empty() {
+                                            turn.goal = goal;
+                                        }
+                                        turn.nested
                                     } else {
+                                        let nested = self.is_child_turn_id(&turn_id);
                                         self.turns.push(TurnDto {
                                             id: turn_id.clone(),
                                             session_id: id.clone(),
                                             status: "running".to_owned(),
-                                            agent_id: payload_str(&event, "agentId"),
-                                            goal: payload_str(&event, "goal"),
-                                            ..Default::default()
+                                            agent_id: agent,
+                                            goal,
+                                            nested,
                                         });
+                                        nested
+                                    };
+                                    if !nested {
+                                        if let Some(session) = self
+                                            .sessions
+                                            .iter_mut()
+                                            .find(|session| session.id == id)
+                                        {
+                                            session.status = "running".to_owned();
+                                        }
+                                        self.activity.insert(
+                                            id.clone(),
+                                            ActivityDto {
+                                                session_id: id.clone(),
+                                                state: "running".to_owned(),
+                                                running_turn_id: Some(turn_id),
+                                                pending_approval_count: 0,
+                                            },
+                                        );
                                     }
-                                    self.activity.insert(
-                                        id.clone(),
-                                        ActivityDto {
-                                            session_id: id.clone(),
-                                            state: "running".to_owned(),
-                                            running_turn_id: Some(turn_id),
-                                            pending_approval_count: 0,
-                                        },
-                                    );
                                 }
                             }
                             "turn.ended" | "turn.failed" | "turn.cancelled" => {
@@ -2827,28 +3092,35 @@ impl NativeApp {
                                 } else {
                                     payload_status
                                 };
-                                if let Some(turn_id) = event_turn {
-                                    if let Some(turn) =
-                                        self.turns.iter_mut().find(|turn| turn.id == turn_id)
+                                let nested = if let Some(turn_id) = event_turn {
+                                    let known =
+                                        self.turns.iter_mut().find(|turn| turn.id == turn_id).map(
+                                            |turn| {
+                                                turn.status = status.clone();
+                                                turn.nested
+                                            },
+                                        );
+                                    known.unwrap_or_else(|| self.is_child_turn_id(&turn_id))
+                                } else {
+                                    false
+                                };
+                                if !nested {
+                                    if let Some(session) =
+                                        self.sessions.iter_mut().find(|session| session.id == id)
                                     {
-                                        turn.status = status.clone();
+                                        session.status = if status == "failed" {
+                                            "failed".to_owned()
+                                        } else if status == "cancelled" || status == "canceled" {
+                                            "cancelled".to_owned()
+                                        } else {
+                                            "completed".to_owned()
+                                        };
                                     }
-                                }
-                                if let Some(session) =
-                                    self.sessions.iter_mut().find(|session| session.id == id)
-                                {
-                                    session.status = if status == "failed" {
-                                        "failed".to_owned()
-                                    } else if status == "cancelled" || status == "canceled" {
-                                        "cancelled".to_owned()
-                                    } else {
-                                        "completed".to_owned()
-                                    };
-                                }
-                                self.activity.remove(&id);
-                                self.session_usage.reset();
-                                if event_kind != "turn.ended" {
-                                    self.refresh_sessions();
+                                    self.activity.remove(&id);
+                                    self.session_usage.reset();
+                                    if event_kind != "turn.ended" {
+                                        self.refresh_sessions();
+                                    }
                                 }
                             }
                             "session.completed" => {
@@ -3002,13 +3274,13 @@ impl NativeApp {
                     self.busy_actions.remove(&id);
                     self.decided_approvals.insert(id.clone());
                     self.approval_results.insert(id, (approved, scope));
-                    self.toasts.success(&self.ctx, "审批已提交");
+                    self.toasts.success(&self.ctx, t!("审批已提交"));
                 }
                 Loaded::AskDone { id, answer } => {
                     self.busy_actions.remove(&id);
                     self.answered_asks.insert(id.clone());
                     self.answers.insert(id, answer);
-                    self.toasts.success(&self.ctx, "回答已提交");
+                    self.toasts.success(&self.ctx, t!("回答已提交"));
                 }
                 Loaded::ActionFailed { id, error } => {
                     self.busy_actions.remove(&id);
@@ -3017,7 +3289,7 @@ impl NativeApp {
                 Loaded::Sent => {
                     self.sending = false;
                     self.attachments.clear();
-                    self.toasts.success(&self.ctx, "已发送，等待实时事件");
+                    self.toasts.success(&self.ctx, t!("已发送，等待实时事件"));
                 }
                 Loaded::SendFailed { text, error } => {
                     self.sending = false;
@@ -3044,13 +3316,10 @@ impl NativeApp {
             "native.inspector" => {
                 if self.inspector_open && self.right_tab == TAB_INSPECTOR {
                     self.inspector_open = false;
+                    self.right_maximized = false;
                 } else {
                     self.open_right_tab(TAB_INSPECTOR);
                 }
-            }
-            "native.web" => {
-                self.ctx
-                    .open_url(egui::OpenUrl::new_tab("http://127.0.0.1:5801/app/"));
             }
             "theme.toggle" => {
                 let scheme = if self.theme_dark {
@@ -3096,7 +3365,7 @@ impl NativeApp {
                     self.select_session(first);
                 }
             }
-            self.toasts.success(&self.ctx, "会话已归档（演示数据）");
+            self.toasts.success(&self.ctx, t!("会话已归档（演示数据）"));
             return;
         }
         self.sidebar_busy.insert(id.clone());
@@ -3106,7 +3375,7 @@ impl NativeApp {
         std::thread::spawn(move || {
             let message = match api.archive_session(&id) {
                 Ok(()) => Loaded::SidebarChanged {
-                    message: "会话已归档".to_owned(),
+                    message: t!("会话已归档").to_owned(),
                 },
                 Err(error) => Loaded::SidebarFailed { id, error },
             };
@@ -3127,7 +3396,7 @@ impl NativeApp {
                     self.select_session(first);
                 }
             }
-            self.toasts.success(&self.ctx, "会话已删除（演示数据）");
+            self.toasts.success(&self.ctx, t!("会话已删除（演示数据）"));
             return;
         }
         self.sidebar_busy.insert(id.clone());
@@ -3137,7 +3406,7 @@ impl NativeApp {
         std::thread::spawn(move || {
             let message = match api.delete_session(&id) {
                 Ok(()) => Loaded::SidebarChanged {
-                    message: "会话已删除".to_owned(),
+                    message: t!("会话已删除").to_owned(),
                 },
                 Err(error) => Loaded::SidebarFailed { id, error },
             };
@@ -3154,7 +3423,8 @@ impl NativeApp {
             if let Some(project) = self.projects.iter_mut().find(|project| project.id == id) {
                 project.name = name;
             }
-            self.toasts.success(&self.ctx, "项目已重命名（演示数据）");
+            self.toasts
+                .success(&self.ctx, t!("项目已重命名（演示数据）"));
             return;
         }
         self.sidebar_busy.insert(id.clone());
@@ -3164,7 +3434,7 @@ impl NativeApp {
         std::thread::spawn(move || {
             let message = match api.rename_project(&id, &name) {
                 Ok(()) => Loaded::SidebarChanged {
-                    message: "项目已重命名".to_owned(),
+                    message: t!("项目已重命名").to_owned(),
                 },
                 Err(error) => Loaded::SidebarFailed { id, error },
             };
@@ -3191,7 +3461,7 @@ impl NativeApp {
                     self.select_session(first);
                 }
             }
-            self.toasts.success(&self.ctx, "项目已删除（演示数据）");
+            self.toasts.success(&self.ctx, t!("项目已删除（演示数据）"));
             return;
         }
         self.sidebar_busy.insert(id.clone());
@@ -3201,7 +3471,7 @@ impl NativeApp {
         std::thread::spawn(move || {
             let message = match api.delete_project(&id) {
                 Ok(()) => Loaded::SidebarChanged {
-                    message: "项目已删除".to_owned(),
+                    message: t!("项目已删除").to_owned(),
                 },
                 Err(error) => Loaded::SidebarFailed { id, error },
             };
@@ -3236,7 +3506,10 @@ impl NativeApp {
                         }
                     })
                     .unwrap_or_else(|| id.clone());
-                lines.push(format!("使用「{name}」技能完成以下任务。"));
+                lines.push(crate::i18n::fill(
+                    t!("使用「{name}」技能完成以下任务。"),
+                    &[("name", name.to_owned())],
+                ));
             }
             prefix.push_str(&format!(
                 "{}\n请先 read_skill 加载该技能说明，再执行。\n\n",
@@ -3332,11 +3605,11 @@ impl NativeApp {
                     existing.name == attachment.name && existing.data == attachment.data
                 });
                 if duplicate {
-                    self.attach_error = Some(format!("「{}」已经添加", attachment.name));
+                    self.attach_error = Some(t!("「{}」已经添加").replace("{}", &attachment.name));
                     return;
                 }
                 self.toasts
-                    .success(&self.ctx, format!("已添加 {}", attachment.name));
+                    .success(&self.ctx, t!("已添加 {}").replace("{}", &attachment.name));
                 self.attachments.push(attachment);
                 self.attach_error = None;
                 self.attach_open = false;
@@ -3352,7 +3625,25 @@ impl NativeApp {
         }
         self.settings_error = None;
         if !self.network {
-            self.llm_configs = demo_llm_configs();
+            self.model_providers = demo_model_providers();
+            let catalog = self
+                .model_providers
+                .iter()
+                .map(|provider| crate::api::CatalogProviderDto {
+                    id: provider.catalog_provider_id.clone(),
+                    name: provider.name.clone(),
+                    model_count: provider.models.len(),
+                    auth_methods: vec![crate::api::ProviderAuthMethodDto {
+                        id: "api-key".into(),
+                        kind: "api_key".into(),
+                        label: "API Key".into(),
+                        description: t!("密钥仅加密保存在 Work 后端。").into(),
+                        available: true,
+                        ..Default::default()
+                    }],
+                })
+                .collect::<Vec<_>>();
+            self.provider_catalog = catalog;
             self.settings_loading = false;
             return;
         }
@@ -3361,11 +3652,19 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.llm_configs() {
+            let message = match api.model_providers() {
                 Ok(configs) => Loaded::Settings { configs },
                 Err(error) => Loaded::SettingsFailed { error },
             };
             let _ = tx.send(message);
+            match api.model_catalog() {
+                Ok(catalog) => {
+                    let _ = tx.send(Loaded::ModelCatalog { catalog });
+                }
+                Err(error) => {
+                    let _ = tx.send(Loaded::SettingsFailed { error });
+                }
+            }
             ctx.request_repaint();
         });
     }
@@ -3393,7 +3692,7 @@ impl NativeApp {
             self.project_busy = false;
             self.project_open = false;
             self.expanded_projects.insert(project.id.clone());
-            self.toasts.success(&self.ctx, "已创建项目（演示数据）");
+            self.toasts.success(&self.ctx, t!("已创建项目（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -3415,23 +3714,23 @@ impl NativeApp {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            danmo_ui::widgets::Dialog::new("native-session-rename", "重命名会话")
+            danmo_ui::widgets::Dialog::new("native-session-rename", t!("重命名会话"))
                 .width(380.0)
                 .show(ctx, &mut open, |ui| {
                     TextInput::new(name).label(t!("名称")).show(ui);
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                        if Button::primary(t!("保存"))
-                            .enabled(!name.trim().is_empty())
-                            .show(ui)
-                            .clicked()
-                        {
-                            save = true;
-                        }
-                    });
+                    match crate::widgets::dialog_footer(
+                        ui,
+                        t!("取消"),
+                        t!("保存"),
+                        !name.trim().is_empty(),
+                        false,
+                        false,
+                    ) {
+                        crate::widgets::DialogAction::Cancel => cancel = true,
+                        crate::widgets::DialogAction::Confirm => save = true,
+                        crate::widgets::DialogAction::None => {}
+                    }
                 });
             if cancel || !open {
                 self.session_rename = None;
@@ -3449,7 +3748,7 @@ impl NativeApp {
                         let message = match result {
                             Ok(()) => Loaded::Toast {
                                 success: true,
-                                message: "已重命名".to_owned(),
+                                message: t!("已重命名").to_owned(),
                             },
                             Err(error) => Loaded::Toast {
                                 success: false,
@@ -3460,7 +3759,7 @@ impl NativeApp {
                         ctx.request_repaint();
                     });
                 } else {
-                    self.toasts.success(&self.ctx, "已重命名（演示数据）");
+                    self.toasts.success(&self.ctx, t!("已重命名（演示数据）"));
                 }
             }
         }
@@ -3468,11 +3767,11 @@ impl NativeApp {
             let mut open = self.attach_open;
             let mut add = false;
             let mut cancel = false;
-            danmo_ui::widgets::Dialog::new("native-add-attachment", "添加图片附件")
+            danmo_ui::widgets::Dialog::new("native-add-attachment", t!("添加图片附件"))
                 .width(460.0)
                 .show(ctx, &mut open, |ui| {
                     ui.label(
-                        RichText::new("图片路径")
+                        RichText::new(t!("图片路径"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_secondary),
                     );
@@ -3482,15 +3781,12 @@ impl NativeApp {
                         ui,
                         |ui| {
                             TextInput::new(&mut self.attach_path)
-                                .accessible_name("图片路径")
+                                .accessible_name(t!("图片路径"))
                                 .hint("/Users/me/Pictures/screenshot.png")
                                 .show(ui)
                         },
                         |ui| {
-                            pick = Button::new(t!("选择文件…"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked();
+                            pick = Button::new(t!("选择文件…")).show(ui).clicked();
                         },
                     );
                     if pick {
@@ -3509,23 +3805,25 @@ impl NativeApp {
                     }
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("支持 png / jpg / webp / gif；也可以直接把图片拖进窗口。")
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(ctx.danmo_theme().palette.label_tertiary),
+                        RichText::new(t!(
+                            "支持 png / jpg / webp / gif；也可以直接把图片拖进窗口。"
+                        ))
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(ctx.danmo_theme().palette.label_tertiary),
                     );
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                        if Button::primary("添加")
-                            .enabled(!self.attach_path.trim().is_empty())
-                            .show(ui)
-                            .clicked()
-                        {
-                            add = true;
-                        }
-                    });
+                    match crate::widgets::dialog_footer(
+                        ui,
+                        t!("取消"),
+                        t!("添加"),
+                        !self.attach_path.trim().is_empty(),
+                        false,
+                        false,
+                    ) {
+                        crate::widgets::DialogAction::Cancel => cancel = true,
+                        crate::widgets::DialogAction::Confirm => add = true,
+                        crate::widgets::DialogAction::None => {}
+                    }
                 });
             if cancel || !open {
                 self.attach_open = false;
@@ -3540,16 +3838,16 @@ impl NativeApp {
             let mut open = self.project_open;
             let mut create = false;
             let mut cancel = false;
-            danmo_ui::widgets::Dialog::new("native-new-project", "新建项目")
+            danmo_ui::widgets::Dialog::new("native-new-project", t!("新建项目"))
                 .width(420.0)
                 .show(ctx, &mut open, |ui| {
                     TextInput::new(&mut self.project_name)
-                        .label("项目名称")
-                        .hint("例如 danmo-work")
+                        .label(t!("项目名称"))
+                        .hint(t!("例如 danmo-work"))
                         .show(ui);
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("项目目录")
+                        RichText::new(t!("项目目录"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_secondary),
                     );
@@ -3559,15 +3857,12 @@ impl NativeApp {
                         ui,
                         |ui| {
                             TextInput::new(&mut self.project_directory)
-                                .accessible_name("项目目录")
-                                .hint("留空则使用应用数据目录")
+                                .accessible_name(t!("项目目录"))
+                                .hint(t!("留空则使用应用数据目录"))
                                 .show(ui)
                         },
                         |ui| {
-                            browse = Button::new(t!("浏览…"))
-                                .size(ControlSize::Small)
-                                .show(ui)
-                                .clicked();
+                            browse = Button::new(t!("浏览…")).show(ui).clicked();
                         },
                     );
                     if browse {
@@ -3577,27 +3872,23 @@ impl NativeApp {
                     }
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("目录必须可读写；留空时由后端创建默认目录。")
+                        RichText::new(t!("目录必须可读写；留空时由后端创建默认目录。"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_tertiary),
                     );
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let response = Button::primary(t!("创建"))
-                                .enabled(!self.project_name.trim().is_empty() && !self.project_busy)
-                                .show(ui);
-                            if response.clicked() {
-                                create = true;
-                            }
-                            if Button::new(t!("取消")).show(ui).clicked() {
-                                cancel = true;
-                            }
-                            if self.project_busy {
-                                Spinner::new().show(ui);
-                            }
-                        });
-                    });
+                    match crate::widgets::dialog_footer(
+                        ui,
+                        t!("取消"),
+                        t!("创建"),
+                        !self.project_name.trim().is_empty() && !self.project_busy,
+                        false,
+                        self.project_busy,
+                    ) {
+                        crate::widgets::DialogAction::Cancel => cancel = true,
+                        crate::widgets::DialogAction::Confirm => create = true,
+                        crate::widgets::DialogAction::None => {}
+                    }
                 });
             if create {
                 self.create_project();
@@ -3611,25 +3902,25 @@ impl NativeApp {
             let mut open = self.rename_open;
             let mut save = false;
             let mut cancel = false;
-            danmo_ui::widgets::Dialog::new("native-rename-project", "重命名项目")
+            danmo_ui::widgets::Dialog::new("native-rename-project", t!("重命名项目"))
                 .width(360.0)
                 .show(ctx, &mut open, |ui| {
                     TextInput::new(&mut self.rename_name)
-                        .label("项目名称")
+                        .label(t!("项目名称"))
                         .show(ui);
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                        if Button::primary(t!("保存"))
-                            .enabled(!self.rename_name.trim().is_empty())
-                            .show(ui)
-                            .clicked()
-                        {
-                            save = true;
-                        }
-                    });
+                    match crate::widgets::dialog_footer(
+                        ui,
+                        t!("取消"),
+                        t!("保存"),
+                        !self.rename_name.trim().is_empty(),
+                        false,
+                        false,
+                    ) {
+                        crate::widgets::DialogAction::Cancel => cancel = true,
+                        crate::widgets::DialogAction::Confirm => save = true,
+                        crate::widgets::DialogAction::None => {}
+                    }
                 });
             if save {
                 let name = self.rename_name.trim().to_owned();
@@ -3646,13 +3937,20 @@ impl NativeApp {
         if self.delete_open {
             let (title, message) = match &self.delete_target {
                 Some(DeleteTarget::Project { name, .. }) => (
-                    "删除项目",
-                    format!("删除项目「{name}」及其会话？此操作不可恢复。"),
+                    t!("删除项目"),
+                    crate::i18n::fill(
+                        t!("删除项目「{name}」及其会话？此操作不可恢复。"),
+                        &[("name", name.to_owned())],
+                    ),
                 ),
-                Some(DeleteTarget::Session { title, .. }) => {
-                    ("删除会话", format!("删除会话「{title}」？此操作不可恢复。"))
-                }
-                None => ("删除", String::new()),
+                Some(DeleteTarget::Session { title, .. }) => (
+                    t!("删除会话"),
+                    crate::i18n::fill(
+                        t!("删除会话「{title}」？此操作不可恢复。"),
+                        &[("title", title.to_owned())],
+                    ),
+                ),
+                None => (t!("删除"), String::new()),
             };
             let mut open = self.delete_open;
             let confirmed = danmo_ui::widgets::confirm(
@@ -3661,7 +3959,8 @@ impl NativeApp {
                 &mut open,
                 title,
                 message.as_str(),
-                "删除",
+                t!("删除"),
+                crate::i18n::tr("取消"),
                 true,
             );
             if confirmed {
@@ -3815,6 +4114,7 @@ impl NativeApp {
                 });
             if IconButton::new(Icon::Plus, t!("新会话"))
                 .size(ControlSize::Medium)
+                .shortcut(Keybinding::key(egui::Key::N).command())
                 .show(ui)
                 .clicked()
             {
@@ -3875,6 +4175,14 @@ impl NativeApp {
                         6.0
                     });
                 }
+                if IconButton::new(Icon::Command, t!("命令面板"))
+                    .size(ControlSize::Medium)
+                    .shortcut(Keybinding::key(egui::Key::K).command())
+                    .show(ui)
+                    .clicked()
+                {
+                    self.palette.toggle();
+                }
                 if IconButton::new(
                     Icon::PanelRight,
                     if self.inspector_open {
@@ -3899,6 +4207,9 @@ impl NativeApp {
         }
         if toggle_panel {
             self.inspector_open = !self.inspector_open;
+            if !self.inspector_open {
+                self.right_maximized = false;
+            }
         }
         if close_compose {
             self.cancel_compose();
@@ -4069,10 +4380,26 @@ impl NativeApp {
         if ctx.input_mut(|input| {
             input.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::M,
+            )
+        }) {
+            if self.inspector_open {
+                self.right_maximized = !self.right_maximized;
+            } else {
+                self.inspector_open = true;
+                self.right_maximized = true;
+            }
+        }
+        if ctx.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                 egui::Key::B,
             )
         }) {
             self.inspector_open = !self.inspector_open;
+            if !self.inspector_open {
+                self.right_maximized = false;
+            }
         } else if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
             self.rail_collapsed = !self.rail_collapsed;
         }
@@ -4092,7 +4419,11 @@ impl NativeApp {
             && !self.popup_open_last_frame
             && !self.slash_picker_open()
         {
-            self.inspector_open = false;
+            if self.right_maximized {
+                self.right_maximized = false;
+            } else {
+                self.inspector_open = false;
+            }
         }
 
         if self.theme_scheme == crate::prefs::ColorScheme::System {
@@ -4170,8 +4501,9 @@ impl NativeApp {
                     .id_salt("native-sidebar-search")
                     .placeholder(t!("搜索会话或项目"))
                     .icon(Icon::Search)
+                    .quiet(true)
                     .clearable(true)
-                    .accessible_name("搜索会话或项目")
+                    .accessible_name(t!("搜索会话或项目"))
                     .show(ui)
                     .id;
                 self.sidebar_search_id = Some(search_id);
@@ -4180,14 +4512,14 @@ impl NativeApp {
                     let mut mode = self.session_view;
                     let options = [(0usize, t!("列表")), (1usize, t!("看板"))];
                     if Segmented::new("native-session-view", &mut mode, &options)
+                        .quiet(true)
                         .show(ui)
                         .changed()
                     {
                         self.session_view = mode;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::Plus, t!("新建项目"))
-                            .size(ControlSize::Small)
+                        if crate::widgets::row_action(Icon::Plus, t!("新建项目"))
                             .show(ui)
                             .clicked()
                         {
@@ -4217,9 +4549,9 @@ impl NativeApp {
                             self.session_board(ui);
                         } else if self.sessions.is_empty() {
                             Notice::warning(t!("还没有会话"))
-                                .body(t!("启动后端后点击刷新，或先在 Web UI 创建会话。"))
+                                .body(t!("启动后端后点击刷新，或先创建会话。"))
                                 .show(ui);
-                            if Button::primary("刷新").show(ui).clicked() {
+                            if Button::primary(t!("刷新")).show(ui).clicked() {
                                 self.refresh_sessions();
                             }
                         } else {
@@ -4297,7 +4629,7 @@ impl NativeApp {
                                     );
                                 }
                                 let header_icon_color = if row_hovered {
-                                    palette.accent
+                                    palette.label_primary
                                 } else {
                                     palette.label_tertiary
                                 };
@@ -4310,7 +4642,7 @@ impl NativeApp {
                                     header_icon_color,
                                 );
                                 let name_color = if row_hovered {
-                                    palette.accent
+                                    palette.label_primary
                                 } else {
                                     palette.label_secondary
                                 };
@@ -4341,7 +4673,7 @@ impl NativeApp {
                                         egui::Vec2::splat(12.0),
                                     ),
                                     if row_hovered {
-                                        palette.accent
+                                        palette.label_secondary
                                     } else {
                                         palette.label_quaternary
                                     },
@@ -4367,9 +4699,11 @@ impl NativeApp {
                                     .constrain_to(ui.clip_rect())
                                     .fade_in(false)
                                     .show(ui.ctx(), |ui| {
-                                        IconButton::new(Icon::Plus, "在此项目新建会话")
-                                            .size(ControlSize::Small)
-                                            .show(ui)
+                                        crate::widgets::row_action(
+                                            Icon::Plus,
+                                            t!("在此项目新建会话"),
+                                        )
+                                        .show(ui)
                                     })
                                     .inner
                                     .clicked();
@@ -4396,7 +4730,7 @@ impl NativeApp {
                                 let project_id = group.id.clone();
                                 let project_name = group.name.clone();
                                 response.context_menu(|ui| {
-                                    if menu_item(ui, "新建会话", Some(Icon::Plus), None, true)
+                                    if menu_item(ui, t!("新建会话"), Some(Icon::Plus), None, true)
                                         .clicked()
                                     {
                                         new_session_request = Some(if group.id == "__none__" {
@@ -4405,8 +4739,14 @@ impl NativeApp {
                                             Some(group.id.clone())
                                         });
                                     }
-                                    if menu_item(ui, "重命名项目", Some(Icon::TextBox), None, true)
-                                        .clicked()
+                                    if menu_item(
+                                        ui,
+                                        t!("重命名项目"),
+                                        Some(Icon::TextBox),
+                                        None,
+                                        true,
+                                    )
+                                    .clicked()
                                     {
                                         rename_request =
                                             Some((project_id.clone(), project_name.clone()));
@@ -4414,7 +4754,7 @@ impl NativeApp {
                                     menu_separator(ui);
                                     if menu_item_danger(
                                         ui,
-                                        "删除项目",
+                                        t!("删除项目"),
                                         Some(Icon::Trash),
                                         None,
                                         true,
@@ -4451,7 +4791,8 @@ impl NativeApp {
                                                         .dot(tone)
                                                         .live(tone == Tone::Accent)
                                                         .trailing(time.as_str())
-                                                        .selected(selected);
+                                                        .selected(selected)
+                                                        .neutral_selected(true);
                                                 let response = row
                                                     .show(ui)
                                                     .on_hover_text(Self::session_title(session));
@@ -4472,7 +4813,7 @@ impl NativeApp {
                                                 response.context_menu(|ui| {
                                                     if menu_item(
                                                         ui,
-                                                        "重命名会话",
+                                                        t!("重命名会话"),
                                                         Some(Icon::TextBox),
                                                         None,
                                                         true,
@@ -4486,7 +4827,7 @@ impl NativeApp {
                                                     }
                                                     if menu_item(
                                                         ui,
-                                                        "归档会话",
+                                                        t!("归档会话"),
                                                         Some(Icon::Folder),
                                                         None,
                                                         true,
@@ -4498,7 +4839,7 @@ impl NativeApp {
                                                     menu_separator(ui);
                                                     if menu_item_danger(
                                                         ui,
-                                                        "删除会话",
+                                                        t!("删除会话"),
                                                         Some(Icon::Trash),
                                                         None,
                                                         true,
@@ -4514,12 +4855,12 @@ impl NativeApp {
                                             }
                                             if group.sessions.len() > 4 {
                                                 let (label, icon) = if show_all {
-                                                    ("收起".to_owned(), Icon::ChevronUp)
+                                                    (t!("收起").to_owned(), Icon::ChevronUp)
                                                 } else {
                                                     (
-                                                        format!(
-                                                            "显示更多（{}）",
-                                                            group.sessions.len() - 4
+                                                        t!("显示更多（{}）").replace(
+                                                            "{}",
+                                                            &(group.sessions.len() - 4).to_string(),
                                                         ),
                                                         Icon::ChevronDown,
                                                     )
@@ -4712,43 +5053,42 @@ impl NativeApp {
         self.rail_collapsed = !rail_expanded;
 
         if self.module == Module::Sessions {
-            if self.network {
-                let api = self.api.clone();
-                let ctx = self.ctx.clone();
-                self.model_configs.ensure(&ctx, move || api.model_configs());
-            } else if self.model_configs.value().is_none() {
-                self.model_configs.set(demo_model_configs());
-            }
             self.load_session_extras();
             // Every tab stays draggable; exact_size would disable the splitter
-            // (the Files panel used to freeze the centre/right ratio).
-            let (panel_width, panel_min, panel_max) = match self.right_tab {
-                TAB_BROWSER => (640.0, 420.0, 1200.0),
-                TAB_FILES => (560.0, 380.0, 1200.0),
-                TAB_TRAJECTORY => (640.0, 420.0, 1200.0),
-                TAB_CHANGES => (420.0, 340.0, 1040.0),
-                _ => (400.0, 340.0, 1040.0),
+            // (the Files panel used to freeze the centre/right ratio). The
+            // centre keeps its reading width and the right panel takes the rest.
+            let available_width = root.available_rect_before_wrap().width();
+            let panel_maximized = self.right_maximized && self.inspector_open;
+            let (panel_width, panel_min, panel_max) = if panel_maximized {
+                (available_width, available_width, available_width)
+            } else {
+                right_panel_widths(available_width, self.right_tab)
             };
             let mut panel_open = self.inspector_open;
             // Per-tab panel ids keep each tab's dragged width and default separate.
-            let right_panel =
-                egui::Panel::right(root.make_persistent_id(("native-right-panel", self.right_tab)))
-                    .show_separator_line(false)
-                    .drag_to_open(false)
-                    .resizable(true)
-                    .default_size(panel_width)
-                    .min_size(panel_min)
-                    .max_size(panel_max)
-                    .frame(WorkspacePane::new().margin(4, 8).frame(&theme));
+            // Maximizing uses its own id so the normal width survives the round trip.
+            let right_panel = egui::Panel::right(root.make_persistent_id((
+                "native-right-panel",
+                self.right_tab,
+                panel_maximized,
+            )))
+            .show_separator_line(false)
+            .drag_to_open(false)
+            .resizable(!panel_maximized)
+            .default_size(panel_width)
+            .min_size(panel_min)
+            .max_size(panel_max)
+            .frame(WorkspacePane::new().margin(4, 8).frame(&theme));
             right_panel.show_collapsible(root, &mut panel_open, |ui| {
                 let mut activate = None;
                 let mut close = None;
                 let mut add = None;
+                let mut toggle_maximize = false;
                 ui.horizontal(|ui| {
                     let open = self.right_tabs.clone();
                     // Scrolls only when the open tabs exceed the strip; + and
-                    // collapse stay pinned right.
-                    let tabs_max = (ui.available_width() - 76.0).max(120.0);
+                    // maximize stay pinned right.
+                    let tabs_max = (ui.available_width() - 112.0).max(120.0);
                     ScrollArea::horizontal()
                         .id_salt("native-right-tabs")
                         .max_width(tabs_max)
@@ -4820,6 +5160,26 @@ impl NativeApp {
                                 }
                             }
                         });
+                    if IconButton::new(
+                        if self.right_maximized {
+                            Icon::FitWindow
+                        } else {
+                            Icon::ActualSize
+                        },
+                        if self.right_maximized {
+                            t!("还原面板")
+                        } else {
+                            t!("最大化面板")
+                        },
+                    )
+                    .size(ControlSize::Medium)
+                    .selected(self.right_maximized)
+                    .shortcut(Keybinding::key(egui::Key::M).command().shift())
+                    .show(ui)
+                    .clicked()
+                    {
+                        toggle_maximize = true;
+                    }
                 });
                 if let Some(tab) = activate {
                     self.open_right_tab(tab);
@@ -4830,9 +5190,12 @@ impl NativeApp {
                 if let Some(tab) = add {
                     self.open_right_tab(tab);
                 }
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
+                if toggle_maximize {
+                    self.right_maximized = !self.right_maximized;
+                }
+                ui.add_space(6.0);
+                horizontal_hairline(ui, palette.border_hairline);
+                ui.add_space(8.0);
                 if !self.right_tabs.contains(&self.right_tab) {
                     EmptyState::new(Icon::PanelRight, t!("还没有打开的面板"))
                         .description(t!("点击 + 添加面板"))
@@ -4943,8 +5306,7 @@ impl NativeApp {
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::Refresh, t!("重连"))
-                            .size(ControlSize::Small)
+                        if crate::widgets::row_action(Icon::Refresh, t!("重连"))
                             .show(ui)
                             .clicked()
                         {
@@ -4990,7 +5352,8 @@ impl NativeApp {
         }
         if let Some(text) = plan_prefill {
             self.draft = text;
-            self.toasts.success(&self.ctx, "计划已填入输入框");
+            self.toasts
+                .success(&self.ctx, t!("计划已填入输入框，按 Enter 开始执行"));
         }
         if let Some(action) = file_action {
             self.handle_file_action(action);
@@ -5071,9 +5434,15 @@ impl NativeApp {
                                     ui.add_space(18.0);
                                     for (agent, child, waiting) in &experts {
                                         let label = if *waiting {
-                                            format!("{agent} · 等待处理")
+                                            crate::i18n::fill(
+                                                t!("{agent} · 等待处理"),
+                                                &[("agent", agent.to_owned())],
+                                            )
                                         } else {
-                                            format!("{agent} · 专家回合")
+                                            crate::i18n::fill(
+                                                t!("{agent} · 专家回合"),
+                                                &[("agent", agent.to_owned())],
+                                            )
                                         };
                                         if Button::new(label.as_str())
                                             .icon(Icon::ArrowRight)
@@ -5124,10 +5493,12 @@ impl NativeApp {
                                             Badge::new(attachment.size_label())
                                                 .bordered(false)
                                                 .show(ui);
-                                            if IconButton::new(Icon::Close, "移除附件")
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
+                                            if crate::widgets::row_action(
+                                                Icon::Close,
+                                                t!("移除附件"),
+                                            )
+                                            .show(ui)
+                                            .clicked()
                                             {
                                                 remove_attachment = Some(index);
                                             }
@@ -5147,7 +5518,7 @@ impl NativeApp {
                             self.turns
                                 .iter()
                                 .rev()
-                                .find(|turn| turn.status == "running")
+                                .find(|turn| !turn.nested && turn.status == "running")
                                 .map(|turn| turn.id.clone())
                         });
                     let turn_running = !self.compose_open && running_turn.is_some();
@@ -5204,9 +5575,9 @@ impl NativeApp {
                                     let label = if self.show_all_requests {
                                         t!("收起待处理项").to_owned()
                                     } else {
-                                        format!(
-                                            "展开其余 {} 项",
-                                            pending.len().saturating_sub(visible)
+                                        t!("展开其余 {} 项").replace(
+                                            "{}",
+                                            &pending.len().saturating_sub(visible).to_string(),
                                         )
                                     };
                                     if Button::new(label.as_str())
@@ -5557,15 +5928,12 @@ impl NativeApp {
                                                                 ))
                                                                 .show(ui, |ui| {
                                                                     ui.horizontal(|ui| {
-                                                                        let (slot, _) = ui
-                                                                            .allocate_exact_size(
-                                                                                egui::Vec2::splat(
-                                                                                    14.0,
-                                                                                ),
-                                                                                egui::Sense::hover(
-                                                                                ),
-                                                                            );
-                                                                        Icon::Star.paint(
+                                                                let (slot, _) = ui
+                                                                    .allocate_exact_size(
+                                                                        egui::Vec2::splat(14.0),
+                                                                        egui::Sense::hover(),
+                                                                    );
+                                                                Icon::Star.paint(
                                                                     ui.painter(),
                                                                     egui::Rect::from_center_size(
                                                                         slot.center(),
@@ -5573,8 +5941,8 @@ impl NativeApp {
                                                                     ),
                                                                     palette.accent,
                                                                 );
-                                                                        ui.add_space(6.0);
-                                                                        ui.label(
+                                                                ui.add_space(6.0);
+                                                                ui.label(
                                                                     RichText::new(format!(
                                                                         "/{token}"
                                                                     ))
@@ -5586,18 +5954,17 @@ impl NativeApp {
                                                                     )
                                                                     .color(palette.accent),
                                                                 );
-                                                                        if IconButton::new(
-                                                                            Icon::Close,
-                                                                            "移除技能",
-                                                                        )
-                                                                        .size(ControlSize::Small)
-                                                                        .show(ui)
-                                                                        .clicked()
-                                                                        {
-                                                                            remove_skill =
-                                                                                Some(token.clone());
-                                                                        }
-                                                                    });
+                                                                if crate::widgets::row_action(
+                                                                    Icon::Close,
+                                                                    t!("移除技能"),
+                                                                )
+                                                                .show(ui)
+                                                                .clicked()
+                                                                {
+                                                                    remove_skill =
+                                                                        Some(token.clone());
+                                                                }
+                                                            });
                                                                 });
                                                         }
                                                         for (id, name) in &experts {
@@ -5611,15 +5978,12 @@ impl NativeApp {
                                                                 ))
                                                                 .show(ui, |ui| {
                                                                     ui.horizontal(|ui| {
-                                                                        let (slot, _) = ui
-                                                                            .allocate_exact_size(
-                                                                                egui::Vec2::splat(
-                                                                                    14.0,
-                                                                                ),
-                                                                                egui::Sense::hover(
-                                                                                ),
-                                                                            );
-                                                                        Icon::Users.paint(
+                                                                let (slot, _) = ui
+                                                                    .allocate_exact_size(
+                                                                        egui::Vec2::splat(14.0),
+                                                                        egui::Sense::hover(),
+                                                                    );
+                                                                Icon::Users.paint(
                                                                     ui.painter(),
                                                                     egui::Rect::from_center_size(
                                                                         slot.center(),
@@ -5627,8 +5991,8 @@ impl NativeApp {
                                                                     ),
                                                                     palette.accent,
                                                                 );
-                                                                        ui.add_space(6.0);
-                                                                        ui.label(
+                                                                ui.add_space(6.0);
+                                                                ui.label(
                                                                     RichText::new(name)
                                                                         .font(
                                                                             danmo_ui::theme(
@@ -5640,20 +6004,20 @@ impl NativeApp {
                                                                         )
                                                                         .color(palette.accent),
                                                                 );
-                                                                        if IconButton::new(
-                                                                            Icon::Close,
-                                                                            &format!(
-                                                                                "移除专家 {name}"
-                                                                            ),
-                                                                        )
-                                                                        .size(ControlSize::Small)
-                                                                        .show(ui)
-                                                                        .clicked()
-                                                                        {
-                                                                            remove_expert =
-                                                                                Some(id.clone());
-                                                                        }
-                                                                    });
+                                                                if crate::widgets::row_action(
+                                                                    Icon::Close,
+                                                                    &format!(
+                                                                        "{} {name}",
+                                                                        t!("移除专家")
+                                                                    ),
+                                                                )
+                                                                .show(ui)
+                                                                .clicked()
+                                                                {
+                                                                    remove_expert =
+                                                                        Some(id.clone());
+                                                                }
+                                                            });
                                                                 });
                                                         }
                                                     });
@@ -5661,7 +6025,7 @@ impl NativeApp {
                                         }
                                     })
                                     .toolbar_left(|ui| {
-                                        if IconButton::new(Icon::Plus, "添加附件")
+                                        if IconButton::new(Icon::Plus, t!("添加附件"))
                                             .size(ControlSize::Large)
                                             .show(ui)
                                             .clicked()
@@ -5669,11 +6033,12 @@ impl NativeApp {
                                             self.attach_open = true;
                                             self.attach_error = None;
                                         }
-                                        let skill_button = IconButton::new(Icon::Star, "选择技能")
-                                            .size(ControlSize::Large)
-                                            .selected(self.show_skills || has_skill_chips)
-                                            .enabled(!turn_running && !dock_open)
-                                            .show(ui);
+                                        let skill_button =
+                                            IconButton::new(Icon::Command, t!("选择技能"))
+                                                .size(ControlSize::Large)
+                                                .selected(self.show_skills || has_skill_chips)
+                                                .enabled(!turn_running && !dock_open)
+                                                .show(ui);
                                         skill_anchor = Some(skill_button.rect);
                                         if skill_button.clicked() {
                                             self.show_skills = !self.show_skills;
@@ -5681,7 +6046,7 @@ impl NativeApp {
                                             self.skill_query.clear();
                                         }
                                         let expert_button =
-                                            IconButton::new(Icon::Users, "选择专家")
+                                            IconButton::new(Icon::Users, t!("选择专家"))
                                                 .size(ControlSize::Large)
                                                 .selected(self.show_experts || has_expert_chips)
                                                 .enabled(
@@ -5698,7 +6063,9 @@ impl NativeApp {
                                     .toolbar_right(|ui| {
                                         let effort_options: Vec<(String, &str)> = efforts
                                             .iter()
-                                            .map(|effort| (effort.clone(), effort.as_str()))
+                                            .map(|effort| {
+                                                (effort.clone(), effort_label(effort.as_str()))
+                                            })
                                             .collect();
                                         if Select::new(
                                             "native-effort",
@@ -6215,7 +6582,7 @@ impl NativeApp {
                                                 }
                                                 ui.add_space(2.0);
                                                 ui.label(
-                                                    RichText::new("↑↓ 选择 · Enter 插入")
+                                                    RichText::new(t!("↑↓ 选择 · Enter 插入"))
                                                         .font(
                                                             danmo_ui::theme(ui.ctx())
                                                                 .font_id(TextRole::Caption),
@@ -6291,6 +6658,9 @@ impl NativeApp {
                     self.module_view(ui, &theme);
                     return;
                 }
+                if self.right_maximized && self.inspector_open {
+                    return;
+                }
                 if self.compose_open {
                     self.compose_workspace(ui, &theme);
                     return;
@@ -6359,7 +6729,7 @@ impl NativeApp {
             let mut apply_selected = false;
             let mut apply_all = false;
             let hunks = split_hunks(&diff.patch);
-            danmo_ui::widgets::Dialog::new("native-ai-diff", "AI 审查 diff")
+            danmo_ui::widgets::Dialog::new("native-ai-diff", t!("AI 审查 diff"))
                 .width(720.0)
                 .show(&ctx, &mut open, |ui| {
                     ui.label(
@@ -6405,10 +6775,10 @@ impl NativeApp {
                         });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if Button::primary("接受所选").show(ui).clicked() {
+                        if Button::primary(t!("接受所选")).show(ui).clicked() {
                             apply_selected = true;
                         }
-                        if Button::new("全部接受").show(ui).clicked() {
+                        if Button::new(t!("全部接受")).show(ui).clicked() {
                             apply_all = true;
                         }
                     });
@@ -6706,7 +7076,7 @@ impl NativeApp {
             return;
         };
         if !self.network {
-            self.toasts.success(&self.ctx, "已还原（演示数据）");
+            self.toasts.success(&self.ctx, t!("已还原（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -6716,7 +7086,7 @@ impl NativeApp {
             let message = match api.ai_review_revert(&session, &turn_id, &path) {
                 Ok(()) => Loaded::Toast {
                     success: true,
-                    message: format!("已还原 {path}"),
+                    message: crate::i18n::fill(t!("已还原 {path}"), &[("path", path.to_owned())]),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -6744,7 +7114,7 @@ impl NativeApp {
             .or_else(|| self.turns.last().map(|turn| turn.id.clone()))
             .unwrap_or_default();
         if !self.network {
-            self.toasts.success(&self.ctx, "已接受（演示数据）");
+            self.toasts.success(&self.ctx, t!("已接受（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -6755,7 +7125,7 @@ impl NativeApp {
             {
                 Ok(()) => Loaded::Toast {
                     success: true,
-                    message: format!("已接受 {path}"),
+                    message: crate::i18n::fill(t!("已接受 {path}"), &[("path", path.to_owned())]),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -6772,7 +7142,7 @@ impl NativeApp {
             return;
         };
         if !self.network {
-            self.toasts.success(&self.ctx, "已接受（演示数据）");
+            self.toasts.success(&self.ctx, t!("已接受（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -6796,7 +7166,7 @@ impl NativeApp {
 
     fn download_turn_log(&mut self) {
         let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
-            self.toasts.danger(&self.ctx, "没有可下载的回合");
+            self.toasts.danger(&self.ctx, t!("没有可下载的回合"));
             return;
         };
         self.download_turn_log_for(turn);
@@ -6807,7 +7177,7 @@ impl NativeApp {
             return;
         };
         if !self.network {
-            self.toasts.success(&self.ctx, "已下载日志（演示数据）");
+            self.toasts.success(&self.ctx, t!("已下载日志（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -6821,11 +7191,14 @@ impl NativeApp {
                     match std::fs::write(&path, bytes) {
                         Ok(()) => Loaded::Toast {
                             success: true,
-                            message: format!("已保存 {}", path.display()),
+                            message: t!("已保存 {}").replace("{}", &path.display().to_string()),
                         },
                         Err(error) => Loaded::Toast {
                             success: false,
-                            message: format!("写入失败：{error}"),
+                            message: crate::i18n::fill(
+                                t!("写入失败：{error}"),
+                                &[("error", error.to_string())],
+                            ),
                         },
                     }
                 }
@@ -6844,7 +7217,7 @@ impl NativeApp {
             return;
         };
         let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
-            self.toasts.danger(&self.ctx, "没有可快照的回合");
+            self.toasts.danger(&self.ctx, t!("没有可快照的回合"));
             return;
         };
         let paths: Vec<String> = self
@@ -6853,11 +7226,11 @@ impl NativeApp {
             .map(|changes| changes.iter().map(|c| c.path.clone()).collect())
             .unwrap_or_default();
         if paths.is_empty() {
-            self.toasts.danger(&self.ctx, "本回合没有文件变更");
+            self.toasts.danger(&self.ctx, t!("本回合没有文件变更"));
             return;
         }
         if !self.network {
-            self.toasts.success(&self.ctx, "已创建快照（演示数据）");
+            self.toasts.success(&self.ctx, t!("已创建快照（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -6867,7 +7240,7 @@ impl NativeApp {
             let message = match api.create_snapshots(&session, &turn, &paths) {
                 Ok(()) => Loaded::Toast {
                     success: true,
-                    message: format!("已快照 {} 个文件", paths.len()),
+                    message: t!("已快照 {} 个文件").replace("{}", &paths.len().to_string()),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -6907,6 +7280,9 @@ impl NativeApp {
             return;
         };
         self.right_tabs.remove(index);
+        if self.right_tabs.is_empty() {
+            self.right_maximized = false;
+        }
         if self.right_tab == tab {
             let next = index.min(self.right_tabs.len().saturating_sub(1));
             self.right_tab = self.right_tabs.get(next).copied().unwrap_or(TAB_PLAN);
@@ -7079,7 +7455,8 @@ impl NativeApp {
                     .dot(tone)
                     .live(tone == Tone::Accent)
                     .trailing(time.as_str())
-                    .selected(selected);
+                    .selected(selected)
+                    .neutral_selected(true);
                 if !state_label.is_empty() {
                     row = row.badge(state_label, tone);
                 }
@@ -7147,16 +7524,15 @@ impl NativeApp {
         };
         let lower_full = base.to_lowercase();
         let lower_bare = bare.to_lowercase();
-        self.model_configs
-            .value()
-            .and_then(|configs| {
-                configs.models.iter().find_map(|model| {
-                    let lower = model.model.to_lowercase();
-                    if lower != lower_full && lower != lower_bare {
-                        return None;
-                    }
-                    Some(model.context_window).filter(|value| *value > 0)
-                })
+        self.models
+            .iter()
+            .find_map(|model| {
+                let id = model.id.to_lowercase();
+                let name = model.name.to_lowercase();
+                if id != lower_full && id != lower_bare && name != lower_bare {
+                    return None;
+                }
+                Some(model.context_window).filter(|value| *value > 0)
             })
             .unwrap_or(128_000)
     }
@@ -7344,6 +7720,23 @@ impl NativeApp {
         }
     }
 
+    /// The newest non-nested turn owns the session lifecycle; nested child
+    /// turns never drive the header status or resume affordance.
+    fn latest_root_turn(&self) -> Option<&TurnDto> {
+        self.turns.iter().rev().find(|turn| !turn.nested)
+    }
+
+    fn resumable_turn_id(&self) -> Option<String> {
+        self.latest_root_turn()
+            .filter(|turn| {
+                matches!(
+                    turn.status.as_str(),
+                    "failed" | "cancelled" | "canceled" | "error"
+                )
+            })
+            .map(|turn| turn.id.clone())
+    }
+
     fn session_header(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let Some(session) = self.current().cloned() else {
             return;
@@ -7356,28 +7749,28 @@ impl NativeApp {
                 self.turns
                     .iter()
                     .rev()
-                    .find(|turn| turn.status == "running")
+                    .find(|turn| !turn.nested && turn.status == "running")
                     .map(|turn| turn.id.clone())
             });
-        let resumable = self
-            .turns
-            .iter()
-            .rev()
-            .find(|turn| {
-                matches!(
-                    turn.status.as_str(),
-                    "failed" | "cancelled" | "canceled" | "error"
-                )
-            })
-            .map(|turn| turn.id.clone());
-        let mut cancel = None;
+        let resumable = self.resumable_turn_id();
         let mut resume = None;
         // One compact header row like the Web original: title + status on the
         // left, the turn action and session actions on the right. Model / agent
         // / raw ID live in the inspector and composer tray, not here.
         ui.horizontal(|ui| {
             let full_title = Self::session_title(&session);
-            let title_max = (ui.available_width() - 440.0).max(120.0);
+            let compact = ui.available_width() < 560.0;
+            let show_resume = running_turn.is_none() && resumable.is_some();
+            let reserved = if compact {
+                if show_resume {
+                    210.0
+                } else {
+                    100.0
+                }
+            } else {
+                440.0
+            };
+            let title_max = (ui.available_width() - reserved).max(72.0);
             let shown_title =
                 clamp_text_width(ui, full_title, &theme.font_id(TextRole::Title), title_max);
             ui.add(egui::Label::new(
@@ -7390,40 +7783,32 @@ impl NativeApp {
             let header_status = if running_turn.is_some() {
                 "running"
             } else {
-                self.turns
-                    .last()
+                self.latest_root_turn()
                     .map(|turn| turn.status.as_str())
                     .unwrap_or(session.status.as_str())
             };
             Badge::new(status_label(header_status))
                 .tone(status_tone(header_status))
+                .bordered(false)
                 .show(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.turn_busy {
                     Spinner::new().show(ui);
                 }
-                if let Some(turn) = running_turn.clone() {
-                    if Button::danger(t!("取消运行"))
-                        .icon(Icon::Stop)
-                        .size(ControlSize::Small)
-                        .enabled(!self.turn_busy)
-                        .show(ui)
-                        .clicked()
-                    {
-                        cancel = Some(turn);
-                    }
-                } else if let Some(turn) = resumable.clone() {
-                    if Button::primary(t!("继续运行"))
-                        .icon(Icon::Play)
-                        .size(ControlSize::Small)
-                        .enabled(!self.turn_busy)
-                        .show(ui)
-                        .clicked()
-                    {
-                        resume = Some(turn);
+                if running_turn.is_none() {
+                    if let Some(turn) = resumable.clone() {
+                        if Button::primary(t!("继续运行"))
+                            .icon(Icon::Play)
+                            .size(ControlSize::Small)
+                            .enabled(!self.turn_busy)
+                            .show(ui)
+                            .clicked()
+                        {
+                            resume = Some(turn);
+                        }
                     }
                 }
-                if running_turn.is_some() || resumable.is_some() {
+                if show_resume {
                     let (rule, _) =
                         ui.allocate_exact_size(egui::Vec2::new(9.0, 16.0), egui::Sense::hover());
                     ui.painter().rect_filled(
@@ -7438,7 +7823,7 @@ impl NativeApp {
                         if menu_item(ui, t!("复制会话 ID"), Some(Icon::Copy), None, true).clicked()
                         {
                             self.ctx.copy_text(session.id.clone());
-                            self.toasts.success(&self.ctx, "已复制会话 ID");
+                            self.toasts.success(&self.ctx, t!("已复制会话 ID"));
                         }
                         if menu_item(ui, t!("下载回合日志"), Some(Icon::Download), None, true)
                             .clicked()
@@ -7451,17 +7836,65 @@ impl NativeApp {
                             self.create_snapshots();
                         }
                     });
-                self.session_usage_chip(ui, theme);
+                if !compact {
+                    self.session_usage_chip(ui, theme);
+                }
             });
         });
-        ui.add_space(16.0);
-        if let Some(turn) = cancel {
-            self.cancel_running_turn(turn);
-        }
+        ui.add_space(20.0);
         if let Some(turn) = resume {
             self.resume_turn(turn);
         }
     }
+    /// A child turn is identified either by the turns snapshot or by the
+    /// live `delegate.started` event, whichever arrives first.
+    fn is_child_turn_id(&self, turn_id: &str) -> bool {
+        self.turns
+            .iter()
+            .any(|turn| turn.id == turn_id && turn.nested)
+            || self.events.iter().any(|event| {
+                event.kind == "delegate.started" && payload_str(event, "childTurnId") == turn_id
+            })
+    }
+
+    fn timeline_nested_ids(&self, child_links: &HashMap<String, String>) -> HashSet<String> {
+        let mut nested: HashSet<String> = self
+            .turns
+            .iter()
+            .filter(|turn| turn.nested)
+            .map(|turn| turn.id.clone())
+            .collect();
+        nested.extend(child_links.values().cloned());
+        nested
+    }
+
+    fn record_child_turn_from_delegate(&mut self, session_id: &str, event: &EventDto) {
+        let child = payload_str(event, "childTurnId");
+        if child.is_empty() {
+            return;
+        }
+        let agent = payload_str(event, "agentId");
+        let goal = payload_str(event, "goal");
+        if let Some(turn) = self.turns.iter_mut().find(|turn| turn.id == child) {
+            turn.nested = true;
+            if turn.agent_id.is_empty() {
+                turn.agent_id = agent;
+            }
+            if turn.goal.is_empty() {
+                turn.goal = goal;
+            }
+        } else {
+            self.turns.push(TurnDto {
+                id: child,
+                session_id: session_id.to_owned(),
+                status: "running".to_owned(),
+                agent_id: agent,
+                goal,
+                nested: true,
+            });
+        }
+    }
+
     /// Rebuild expensive event grouping only when the stream changes. In
     /// particular, do not deep-clone large tool output payloads on hover frames.
     fn ensure_timeline_cache(&mut self) {
@@ -7549,7 +7982,7 @@ impl NativeApp {
         if self.events.is_empty() {
             if !self.turns.is_empty() {
                 ui.label(
-                    RichText::new("该会话没有缓冲事件，以下为 Turn 记录：")
+                    RichText::new(t!("该会话没有缓冲事件，以下为 Turn 记录："))
                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(theme.palette.label_tertiary),
                 );
@@ -7584,12 +8017,9 @@ impl NativeApp {
         // Take the cached groups while rendering because event rows can mutate
         // product UI state. The complete, unfiltered cache is restored below.
         let groups = std::mem::take(&mut self.timeline_cache.groups);
-        let nested: HashSet<String> = self
-            .turns
-            .iter()
-            .filter(|turn| turn.nested)
-            .map(|turn| turn.id.clone())
-            .collect();
+        // The live delegate link is authoritative even before turns metadata
+        // catches up, so a child turn can never leak into the root timeline.
+        let nested = self.timeline_nested_ids(&child_links);
         let mut attention: HashSet<String> = HashSet::new();
         for event in &self.events {
             match event.kind.as_str() {
@@ -7724,7 +8154,7 @@ impl NativeApp {
                 &attention,
                 actions,
             );
-            ui.add_space(16.0);
+            ui.add_space(32.0);
         }
         self.timeline_cache.groups = groups;
     }
@@ -7899,7 +8329,7 @@ impl NativeApp {
                 paths.push((path, op.to_owned()));
             }
         }
-        let title = format!("文件变更 · {} 个文件", paths.len());
+        let title = t!("文件变更 · {} 个文件").replace("{}", &paths.len().to_string());
         egui::Frame::new()
             .fill(theme.palette.bg_base)
             .stroke(Stroke::new(1.0, theme.palette.border_subtle))
@@ -7952,9 +8382,9 @@ impl NativeApp {
                     let joined = patches.join("\n");
                     let (add, del) = diff_counts(&joined);
                     let op_label = match op.as_str() {
-                        "create" => "新建",
-                        "delete" => "删除",
-                        _ => "修改",
+                        "create" => t!("新建"),
+                        "delete" => t!("删除"),
+                        _ => t!("修改"),
                     };
                     let row_title = format!("{op_label} {path}  +{add} -{del}");
                     let row_id = format!("native-file-row-{}-{path}", tool_key(run[0]));
@@ -7962,7 +8392,7 @@ impl NativeApp {
                         .open(false)
                         .show(ui, |ui| {
                             if self.current_project().is_some()
-                                && Button::new("在文件面板中打开")
+                                && Button::new(t!("在文件面板中打开"))
                                     .icon(Icon::ExternalLink)
                                     .variant(ButtonVariant::Link)
                                     .size(ControlSize::Small)
@@ -7973,7 +8403,7 @@ impl NativeApp {
                             }
                             if joined.trim().is_empty() {
                                 ui.label(
-                                    RichText::new("没有可显示的 diff。")
+                                    RichText::new(t!("没有可显示的 diff。"))
                                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                         .color(theme.palette.label_quaternary),
                                 );
@@ -8088,7 +8518,7 @@ impl NativeApp {
             String::new()
         };
         if raw_name != "delegate_agent" && !file_path.is_empty() {
-            card = card.link("查看文件");
+            card = card.link(t!("查看文件"));
         }
         let result = card.show(ui, |ui| {
             if raw_name == "delegate_agent" {
@@ -8287,21 +8717,24 @@ impl NativeApp {
         }
         if foldable > 0 {
             let label = if folded {
-                format!("展开 {} 条事件", foldable)
+                t!("展开 {} 条事件").replace("{}", &foldable.to_string())
             } else {
-                format!("折叠 {} 条事件", foldable)
+                t!("折叠 {} 条事件").replace("{}", &foldable.to_string())
             };
-            if Button::new(label.as_str())
-                .icon(if folded {
+            let (response, key_activate) = timeline_activity_row(
+                ui,
+                theme,
+                if folded {
                     Icon::ChevronRight
                 } else {
                     Icon::ChevronDown
-                })
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
+                },
+                label.as_str(),
+                true,
+                !folded,
+                false,
+            );
+            if response.clicked() || key_activate {
                 if folded {
                     self.process_fold.remove(key);
                 } else {
@@ -8338,7 +8771,7 @@ impl NativeApp {
                     attention,
                     actions,
                 );
-                ui.add_space(10.0);
+                ui.add_space(20.0);
             } else {
                 self.render_event(ui, theme, event, child_links, attention, actions);
             }
@@ -8482,7 +8915,9 @@ impl NativeApp {
                     turn_id: turn_id.to_owned(),
                 });
             }
-            let resumable = self.turns.last().is_some_and(|latest| latest.id == turn_id)
+            let resumable = self
+                .latest_root_turn()
+                .is_some_and(|latest| latest.id == turn_id)
                 && matches!(status, "failed" | "error" | "cancelled" | "canceled");
             if resumable
                 && Button::primary(t!("继续运行"))
@@ -8506,7 +8941,6 @@ impl NativeApp {
                 }
             }
         });
-        ui.add_space(12.0);
     }
     fn render_event(
         &mut self,
@@ -8524,15 +8958,15 @@ impl NativeApp {
         match kind {
             "user.message" => {
                 let content = if text.is_empty() {
-                    "（空消息）"
+                    t!("（空消息）")
                 } else {
                     text.as_str()
                 };
                 MessageBubble::new(MessageRole::User)
-                    .author("你")
+                    .author(t!("你"))
                     .time(short_time(event.created_at.as_deref()).as_str())
                     .text(ui, content);
-                ui.add_space(14.0);
+                ui.add_space(32.0);
             }
             "agent.message" => {
                 if text.trim().is_empty() {
@@ -8544,7 +8978,7 @@ impl NativeApp {
                     let mut markdown = MarkdownView::new(text.clone()).selectable(true);
                     markdown.show(ui);
                 });
-                ui.add_space(14.0);
+                ui.add_space(16.0);
             }
             kind if kind.starts_with("tool.") => {
                 let name = tool_name(event);
@@ -8595,7 +9029,7 @@ impl NativeApp {
                         }
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(2.0);
             }
             "report" => {
                 let report_summary = payload_str(event, "summary");
@@ -8660,7 +9094,7 @@ impl NativeApp {
             "error" => {
                 Notice::danger(t!("错误"))
                     .body(if text.is_empty() {
-                        "发生错误"
+                        t!("发生错误")
                     } else {
                         text.as_str()
                     })
@@ -8700,41 +9134,18 @@ impl NativeApp {
                     .map(|line| crate::modules::truncate(line.trim(), 72))
                     .unwrap_or_default();
                 let label = if preview.is_empty() {
-                    "思考".to_owned()
+                    t!("思考").to_owned()
                 } else {
                     preview
                 };
-                let response = ui
-                    .horizontal(|ui| {
-                        let (slot, _) =
-                            ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-                        Icon::Sparkles.paint(
-                            ui.painter(),
-                            egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(13.0)),
-                            if open {
-                                theme.palette.accent
-                            } else {
-                                theme.palette.label_quaternary
-                            },
-                        );
-                        ui.add_space(4.0);
-                        let response = ui.add(
-                            egui::Label::new(
-                                RichText::new(label)
-                                    .font(theme.font_id(TextRole::Caption))
-                                    .color(if open {
-                                        theme.palette.label_secondary
-                                    } else {
-                                        theme.palette.label_tertiary
-                                    }),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                        );
-                        response.on_hover_text(if open { "收起思考" } else { "展开思考" })
-                    })
-                    .inner;
-                if response.clicked() {
+                let (response, key_activate) =
+                    timeline_activity_row(ui, theme, Icon::Sparkles, &label, true, open, false);
+                let response = response.on_hover_text(if open {
+                    t!("收起思考")
+                } else {
+                    t!("展开思考")
+                });
+                if response.clicked() || key_activate {
                     if open {
                         self.thinking_open.remove(&event.seq);
                     } else {
@@ -8749,22 +9160,8 @@ impl NativeApp {
                 ui.add_space(6.0);
             }
             "capability.activated" => {
-                ui.horizontal(|ui| {
-                    let (slot, _) =
-                        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-                    Icon::Star.paint(
-                        ui.painter(),
-                        egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(14.0)),
-                        theme.palette.accent,
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(tool_name(event))
-                            .font(theme.font_id(TextRole::MonoSmall))
-                            .color(theme.palette.label_secondary),
-                    );
-                });
-                ui.add_space(6.0);
+                timeline_activity_row(ui, theme, Icon::Star, &tool_name(event), false, false, true);
+                ui.add_space(2.0);
             }
             "context.compacted" => {
                 let detail = payload_str(event, "summary");
@@ -8797,8 +9194,11 @@ impl NativeApp {
     }
 
     pub fn open_module(&mut self, module: Module) {
+        if module != Module::Sessions {
+            self.right_maximized = false;
+        }
         self.module = module;
-        if module == Module::Settings && self.llm_configs.is_empty() {
+        if module == Module::Settings && self.model_providers.is_empty() {
             self.load_settings();
         }
     }
@@ -8816,7 +9216,7 @@ impl NativeApp {
                     network: self.network,
                     toasts: &mut self.toasts,
                 };
-                // ⌘S saves the active module, matching the footer's hint.
+                // ⌘S saves the active module, matching its page-level Save action.
                 if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
                     self.modules.save_active(self.module, &mut ctx);
                 }
@@ -8846,10 +9246,10 @@ impl NativeApp {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        if self.llm_configs.is_empty() && !self.settings_loading && !self.network {
-            self.llm_configs = demo_llm_configs();
+        if self.model_providers.is_empty() && !self.settings_loading && !self.network {
+            self.model_providers = demo_model_providers();
         }
-        if self.llm_configs.is_empty() && !self.settings_loading {
+        if self.model_providers.is_empty() && !self.settings_loading {
             self.load_settings();
         }
         let mut tab = self.settings_tab;
@@ -8863,20 +9263,10 @@ impl NativeApp {
             t!("设置"),
             t!("提供商、模型、渠道与外观；密钥只保存在后端。"),
             |ui| {
-                if Button::new(t!("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
+                if crate::widgets::page_action(t!("刷新")).show(ui).clicked() {
                     refresh = true;
                 }
-                if Button::new(t!("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
+                if crate::widgets::page_back(t!("返回会话")).show(ui).clicked() {
                     back = true;
                 }
             },
@@ -8953,7 +9343,7 @@ impl NativeApp {
         );
         self.settings_tab = tab;
         if refresh {
-            self.llm_configs.clear();
+            self.model_providers.clear();
             self.search_cfg.reset();
             self.search_form = crate::api::SearchConfigDto::default();
             self.search_existing_key.clear();
@@ -8961,6 +9351,10 @@ impl NativeApp {
             self.runtime_json = serde_json::Value::Null;
             self.runtime_loaded = false;
             self.runtime_status.reset();
+            self.channels_module.reset();
+            self.market_module.reset();
+            self.search_saving = false;
+            self.runtime_saving = false;
             self.load_settings();
         }
         if back {
@@ -8977,11 +9371,11 @@ impl NativeApp {
                 theme,
                 t!("连接"),
                 if !self.network {
-                    "演示数据"
+                    t!("演示数据")
                 } else if self.stream_alive {
-                    "SSE 已连接"
+                    t!("SSE 已连接")
                 } else {
-                    "未连接"
+                    t!("未连接")
                 },
             );
             ui.add_space(10.0);
@@ -9064,7 +9458,7 @@ impl NativeApp {
         });
         ui.add_space(12.0);
         ui.label(
-            RichText::new("原生壳复用现有 /api/v1；引擎未改动。")
+            RichText::new(t!("原生壳复用现有 /api/v1；引擎未改动。"))
                 .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                 .color(theme.palette.label_tertiary),
         );
@@ -9078,11 +9472,25 @@ impl NativeApp {
     }
 
     fn settings_search(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(
+        let mut save =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        let save_busy =
+            self.search_saving || (self.network && self.search_form.provider.is_empty());
+        crate::modules::pane_title_action(
             ui,
             theme,
             t!("联网搜索"),
             t!("搜索服务用于 web_search / web_fetch；配置后会替换内置的免费搜索。"),
+            |ui| {
+                if Button::primary(t!("保存"))
+                    .enabled(!save_busy)
+                    .loading(self.search_saving)
+                    .show(ui)
+                    .clicked()
+                {
+                    save = true;
+                }
+            },
         );
         if self.network {
             let api = self.api.clone();
@@ -9110,7 +9518,6 @@ impl NativeApp {
                 ..Default::default()
             };
         }
-        let mut save = false;
         crate::modules::section(ui, theme, t!("搜索服务"), "", |ui| {
             let options: Vec<(String, &str)> = SEARCH_PROVIDERS
                 .iter()
@@ -9153,6 +9560,7 @@ impl NativeApp {
                         t!("留空则保留原密钥")
                     };
                     TextInput::new(&mut self.search_form.api_key)
+                        .password(true)
                         .accessible_name("API Key")
                         .placeholder(placeholder)
                         .show(ui);
@@ -9183,7 +9591,7 @@ impl NativeApp {
                         t!("留空使用默认站点。"),
                         |ui| {
                             TextInput::new(&mut self.search_form.base_url)
-                                .accessible_name("Base URL（可选）")
+                                .accessible_name(t!("Base URL（可选）"))
                                 .placeholder("https://html.duckduckgo.com/html")
                                 .show(ui)
                         },
@@ -9192,7 +9600,7 @@ impl NativeApp {
                 }
                 crate::modules::setting_row(ui, theme, t!("HTTP 代理"), "", |ui| {
                     TextInput::new(&mut self.search_form.proxy)
-                        .accessible_name("HTTP 代理")
+                        .accessible_name(t!("HTTP 代理"))
                         .placeholder("http://127.0.0.1:7890")
                         .show(ui)
                 });
@@ -9259,12 +9667,7 @@ impl NativeApp {
                 self.search_form.html_fallback = Some(html_fallback);
             });
         });
-        crate::modules::bottom_bar(ui, theme, "⌘S 保存", |ui| {
-            if Button::primary(t!("保存")).show(ui).clicked() {
-                save = true;
-            }
-        });
-        if save {
+        if save && !self.search_saving {
             let meta = search_provider_meta(&self.search_form.provider);
             let effective_key = if self.search_form.api_key.trim().is_empty() {
                 self.search_existing_key.clone()
@@ -9283,28 +9686,23 @@ impl NativeApp {
                 body.api_key = effective_key.clone();
                 body.timeout_ms = body.timeout_ms.clamp(1000, 60000);
                 body.max_results = body.max_results.clamp(1, 10);
-                self.search_existing_key = effective_key;
-                self.search_form.api_key.clear();
                 if self.network {
                     let api = self.api.clone();
                     let tx = self.tx.clone();
                     let ctx = self.ctx.clone();
+                    self.search_saving = true;
                     let payload = serde_json::to_value(&body).unwrap_or_default();
                     std::thread::spawn(move || {
-                        let message = match api.put_search_config(payload) {
-                            Ok(()) => Loaded::Toast {
-                                success: true,
-                                message: t!("搜索配置已保存").to_owned(),
-                            },
-                            Err(error) => Loaded::Toast {
-                                success: false,
-                                message: error,
-                            },
+                        let message = Loaded::SearchSaveDone {
+                            result: api.put_search_config(payload),
+                            saved_key: effective_key,
                         };
                         let _ = tx.send(message);
                         ctx.request_repaint();
                     });
                 } else {
+                    self.search_existing_key = effective_key;
+                    self.search_form.api_key.clear();
                     self.toasts.success(&self.ctx, t!("已保存搜索配置"));
                 }
             }
@@ -9312,11 +9710,24 @@ impl NativeApp {
     }
 
     fn settings_runtime(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(
+        let mut save =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        let save_busy = self.runtime_saving || (self.network && !self.runtime_loaded);
+        crate::modules::pane_title_action(
             ui,
             theme,
             t!("运行时"),
             t!("配置 Turn 循环、团队协作、沙箱、浏览器、桌面控制与上下文压缩。"),
+            |ui| {
+                if Button::primary(t!("保存"))
+                    .enabled(!save_busy)
+                    .loading(self.runtime_saving)
+                    .show(ui)
+                    .clicked()
+                {
+                    save = true;
+                }
+            },
         );
         if self.network {
             let api = self.api.clone();
@@ -9346,7 +9757,10 @@ impl NativeApp {
                     ("browser", "/browser/status"),
                     ("computer", "/computer/status"),
                 ] {
-                    let value = api.get_json::<serde_json::Value>(path).unwrap_or_default();
+                    let value = match api.get_json::<serde_json::Value>(path) {
+                        Ok(value) => value,
+                        Err(error) => serde_json::json!({"error":error}),
+                    };
                     map.insert(key.to_owned(), value);
                 }
                 Ok(serde_json::Value::Object(map))
@@ -9365,7 +9779,6 @@ impl NativeApp {
         }
         let mut runtime = self.runtime_json.clone();
         let status = self.runtime_status.value().cloned().unwrap_or_default();
-        let mut save = false;
         let mut download_tar: Option<(String, String)> = None;
 
         crate::modules::section(
@@ -9565,6 +9978,12 @@ impl NativeApp {
             sandbox_backend.as_str(),
             "podman" | "docker" | "apple-container"
         );
+        let sandbox_backends = status
+            .get("sandbox")
+            .and_then(|status| status.get("backends"))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         crate::modules::section(
             ui,
             theme,
@@ -9580,13 +9999,30 @@ impl NativeApp {
                 }
                 ui.add_space(12.0);
                 crate::modules::setting_row(ui, theme, t!("后端"), "", |ui| {
-                    let mut options = vec![
-                        (String::new(), t!("自动")),
-                        ("seatbelt".to_owned(), "seatbelt"),
-                        ("podman".to_owned(), "podman"),
-                        ("docker".to_owned(), "docker"),
-                        ("apple-container".to_owned(), "apple-container"),
-                    ];
+                    let mut options = vec![(String::new(), t!("自动"))];
+                    if sandbox_backends.is_empty() {
+                        options.extend([
+                            ("seatbelt".to_owned(), "seatbelt"),
+                            ("podman".to_owned(), "podman"),
+                            ("docker".to_owned(), "docker"),
+                            ("apple-container".to_owned(), "apple-container"),
+                        ]);
+                    } else {
+                        for backend in &sandbox_backends {
+                            let name = backend
+                                .get("name")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            if !name.is_empty()
+                                && backend
+                                    .get("available")
+                                    .and_then(|value| value.as_bool())
+                                    .unwrap_or(false)
+                            {
+                                options.push((name.to_owned(), name));
+                            }
+                        }
+                    }
                     if !options.iter().any(|(value, _)| value == &sandbox_backend) {
                         options.push((sandbox_backend.clone(), sandbox_backend.as_str()));
                     }
@@ -9599,6 +10035,28 @@ impl NativeApp {
                         rt_set(&mut runtime, "sandbox.backend", serde_json::json!(current));
                     }
                 });
+                for backend in &sandbox_backends {
+                    if backend
+                        .get("available")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let name = backend
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("");
+                    let reason = backend
+                        .get("reason")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or(t!("不可用"));
+                    ui.label(
+                        RichText::new(format!("{name}：{reason}"))
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    );
+                }
                 ui.add_space(12.0);
                 ui.columns(2, |columns| {
                     crate::modules::field(&mut columns[0], theme, t!("沙箱模式"), "", |ui| {
@@ -9644,7 +10102,7 @@ impl NativeApp {
                         |ui| {
                             let mut text = domains.clone();
                             if TextInput::new(&mut text)
-                                .accessible_name("允许的域名")
+                                .accessible_name(t!("允许的域名"))
                                 .multiline(5)
                                 .show(ui)
                                 .changed()
@@ -9668,6 +10126,23 @@ impl NativeApp {
                             .clicked()
                         {
                             apply_preset = Some(ALLOWLIST_WEB_SEARCH);
+                        }
+                        for (label, preset) in [
+                            ("Alpine", ALLOWLIST_ALPINE),
+                            ("Debian", ALLOWLIST_DEBIAN),
+                            ("npm", ALLOWLIST_NPM),
+                            ("Go", ALLOWLIST_GO),
+                            ("Python", ALLOWLIST_PYTHON),
+                            ("crates", ALLOWLIST_CRATES),
+                            ("GitHub", ALLOWLIST_GITHUB),
+                        ] {
+                            if Button::new(label)
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked()
+                            {
+                                apply_preset = Some(preset);
+                            }
                         }
                     });
                     if let Some(preset) = apply_preset {
@@ -9725,8 +10200,19 @@ impl NativeApp {
                                     rt_set(
                                         &mut runtime,
                                         "sandbox.profile",
-                                        serde_json::json!(current),
+                                        serde_json::json!(current.clone()),
                                     );
+                                    // Profiles use different images; never carry a stale CLI image into Desktop.
+                                    rt_set(&mut runtime, "sandbox.image", serde_json::json!(""));
+                                    if current == "desktop"
+                                        && rt_string(&runtime, "sandbox.network", "deny") == "deny"
+                                    {
+                                        rt_set(
+                                            &mut runtime,
+                                            "sandbox.network",
+                                            serde_json::json!("allow"),
+                                        );
+                                    }
                                 }
                             },
                         );
@@ -9738,7 +10224,7 @@ impl NativeApp {
                             |ui| {
                                 let mut value = rt_string(&runtime, "sandbox.workspaceMount", "");
                                 if TextInput::new(&mut value)
-                                    .accessible_name("工作区挂载")
+                                    .accessible_name(t!("工作区挂载"))
                                     .placeholder("/workspace")
                                     .show(ui)
                                     .changed()
@@ -9793,7 +10279,7 @@ impl NativeApp {
                         crate::modules::field(&mut columns[0], theme, t!("镜像"), "", |ui| {
                             let mut value = rt_string(&runtime, "sandbox.image", "");
                             if TextInput::new(&mut value)
-                                .accessible_name("镜像")
+                                .accessible_name(t!("镜像"))
                                 .placeholder("danmo-work-env:latest")
                                 .show(ui)
                                 .changed()
@@ -9809,7 +10295,7 @@ impl NativeApp {
                             |ui| {
                                 let mut value = rt_string(&runtime, "sandbox.tarPath", "");
                                 if TextInput::new(&mut value)
-                                    .accessible_name("离线镜像包")
+                                    .accessible_name(t!("离线镜像包"))
                                     .placeholder("~/.danmo-work/env/*.tar.gz")
                                     .show(ui)
                                     .changed()
@@ -9843,7 +10329,7 @@ impl NativeApp {
                         crate::modules::field(&mut columns[1], theme, t!("内存"), "", |ui| {
                             let mut value = rt_string(&runtime, "sandbox.resources.memory", "");
                             if TextInput::new(&mut value)
-                                .accessible_name("内存")
+                                .accessible_name(t!("内存"))
                                 .placeholder("4g")
                                 .show(ui)
                                 .changed()
@@ -9861,53 +10347,82 @@ impl NativeApp {
                     } else {
                         ("tarVariants", "cli")
                     };
-                    if let Some(variants) = status
+                    let variants = status
                         .get("environment")
                         .and_then(|value| value.get(variants_key))
                         .and_then(|value| value.as_array())
-                    {
-                        for variant in variants {
-                            let arch = variant.get("arch").and_then(|v| v.as_str()).unwrap_or("");
-                            let present = variant
-                                .get("present")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            let recommended = variant
-                                .get("recommended")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            ui.horizontal(|ui| {
-                                let label = if present {
-                                    format!("{} {arch}", t!("重新下载镜像包"))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            ["amd64", "arm64"].into_iter().map(|arch| {
+                                let asset = if profile == "desktop" {
+                                    format!("danmo-work-env-desktop-linux-{arch}.tar.gz")
                                 } else {
-                                    format!("{} {arch}", t!("下载镜像包"))
+                                    format!("danmo-work-env-linux-{arch}.tar.gz")
                                 };
-                                if Button::new(label.as_str())
-                                    .size(ControlSize::Small)
-                                    .enabled(self.runtime_downloading.is_none())
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    download_tar = Some((arch.to_owned(), profile.to_owned()));
+                                serde_json::json!({
+                                    "arch":arch,
+                                    "profile":profile,
+                                    "recommended":arch == std::env::consts::ARCH || (arch == "arm64" && std::env::consts::ARCH == "aarch64"),
+                                    "downloadUrl":format!("https://github.com/danmo-ai/danmo-work/releases/latest/download/{asset}"),
+                                })
+                            }).collect()
+                        });
+                    for variant in &variants {
+                        let arch = variant.get("arch").and_then(|v| v.as_str()).unwrap_or("");
+                        let present = variant
+                            .get("present")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let recommended = variant
+                            .get("recommended")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        ui.horizontal(|ui| {
+                            let label = if present {
+                                format!("{} {arch}", t!("重新下载镜像包"))
+                            } else {
+                                format!("{} {arch}", t!("下载镜像包"))
+                            };
+                            if Button::new(label.as_str())
+                                .size(ControlSize::Small)
+                                .enabled(self.runtime_downloading.is_none())
+                                .show(ui)
+                                .clicked()
+                            {
+                                download_tar = Some((arch.to_owned(), profile.to_owned()));
+                            }
+                            if recommended {
+                                Badge::new(t!("推荐")).bordered(false).show(ui);
+                            }
+                            if present {
+                                if let Some(bytes) = variant.get("bytes").and_then(|v| v.as_i64()) {
+                                    ui.label(
+                                        RichText::new(format_size_bytes(bytes))
+                                            .font(
+                                                danmo_ui::theme(ui.ctx())
+                                                    .font_id(TextRole::Caption),
+                                            )
+                                            .color(theme.palette.label_tertiary),
+                                    );
                                 }
-                                if recommended {
-                                    Badge::new(t!("推荐")).bordered(false).show(ui);
-                                }
-                                if present {
-                                    if let Some(bytes) =
-                                        variant.get("bytes").and_then(|v| v.as_i64())
-                                    {
-                                        ui.label(
-                                            RichText::new(format_size_bytes(bytes))
-                                                .font(
-                                                    danmo_ui::theme(ui.ctx())
-                                                        .font_id(TextRole::Caption),
-                                                )
-                                                .color(theme.palette.label_tertiary),
-                                        );
-                                    }
-                                }
-                            });
+                            }
+                            if let Some(url) = variant.get("downloadUrl").and_then(|v| v.as_str()) {
+                                ui.hyperlink_to(t!("发布包"), url);
+                            }
+                        });
+                        if let Some(path) = variant
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .filter(|path| !path.is_empty())
+                        {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(path)
+                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                        .color(theme.palette.label_tertiary),
+                                )
+                                .truncate(),
+                            );
                         }
                     }
                 }
@@ -9938,7 +10453,7 @@ impl NativeApp {
                             |ui| {
                                 let mut value = rt_string(&runtime, "browser.executablePath", "");
                                 if TextInput::new(&mut value)
-                                    .accessible_name("可执行文件")
+                                    .accessible_name(t!("可执行文件"))
                                     .placeholder("/Applications/Google Chrome.app/…")
                                     .show(ui)
                                     .changed()
@@ -10001,7 +10516,7 @@ impl NativeApp {
                     crate::modules::setting_row(ui, theme, t!("显示器"), "", |ui| {
                         let mut value = rt_string(&runtime, "computer.display", "");
                         if TextInput::new(&mut value)
-                            .accessible_name("显示器")
+                            .accessible_name(t!("显示器"))
                             .placeholder(":0")
                             .show(ui)
                             .changed()
@@ -10110,37 +10625,25 @@ impl NativeApp {
             },
         );
         runtime_status_block(ui, theme, t!("环境状态"), status.get("environment"));
-        crate::modules::bottom_bar(ui, theme, "⌘S 保存", |ui| {
-            if Button::primary(t!("保存")).show(ui).clicked() {
-                save = true;
-            }
-        });
         let body = serde_json::json!({ "runtime": runtime });
         self.runtime_json = runtime;
-        if save {
+        if save && !self.runtime_saving {
             if self.network {
+                self.runtime_saving = true;
                 let api = self.api.clone();
                 let tx = self.tx.clone();
                 let ctx = self.ctx.clone();
                 std::thread::spawn(move || {
-                    let message = match api.put_app_config(body) {
-                        Ok(()) => Loaded::Toast {
-                            success: true,
-                            message: t!("运行时配置已保存").to_owned(),
-                        },
-                        Err(error) => Loaded::Toast {
-                            success: false,
-                            message: error,
-                        },
+                    let message = Loaded::RuntimeSaveDone {
+                        result: api.put_app_config(body),
                     };
                     let _ = tx.send(message);
                     ctx.request_repaint();
                 });
             } else {
                 self.toasts
-                    .success(&self.ctx, "运行时配置已保存（演示数据）");
+                    .success(&self.ctx, t!("运行时配置已保存（演示数据）"));
             }
-            self.runtime_status.reset();
         }
         if let Some((arch, profile)) = download_tar {
             self.runtime_downloading = Some(format!("{profile}:{arch}"));
@@ -10164,7 +10667,8 @@ impl NativeApp {
                     ctx.request_repaint();
                 });
             } else {
-                self.toasts.success(&self.ctx, "镜像包已下载（演示数据）");
+                self.toasts
+                    .success(&self.ctx, t!("镜像包已下载（演示数据）"));
                 self.runtime_downloading = None;
                 self.runtime_status.reset();
             }
@@ -10172,275 +10676,217 @@ impl NativeApp {
     }
 
     fn settings_channel(&mut self, ui: &mut egui::Ui, theme: &Theme, channel: &str, title: &str) {
-        crate::modules::pane_title(ui, theme, title, t!("配置该渠道的接入与消息转发。"));
-        let api = self.api.clone();
-        let ctx = self.ctx.clone();
-        self.channels_cfg.ensure(&ctx, move || {
-            let mut out = serde_json::Map::new();
-            for ch in ["weixin", "feishu", "wecom", "qq", "hub"] {
-                let value = api
-                    .get_json::<serde_json::Value>(&format!("/channels/{ch}/status"))
-                    .unwrap_or_default();
-                out.insert(ch.to_owned(), value);
-            }
-            Ok(serde_json::Value::Object(out))
-        });
-        let cfg = self.channels_cfg.value().cloned().unwrap_or_default();
-        let value = &cfg[channel];
-        let enabled = value["enabled"].as_bool().unwrap_or(false);
-        crate::modules::section(ui, theme, t!("状态"), "", |ui| {
-            crate::modules::setting_row(ui, theme, t!("状态"), "", |ui| {
-                Badge::new(if enabled { "已启用" } else { "未启用" })
-                    .tone(if enabled {
-                        Tone::Success
-                    } else {
-                        Tone::Neutral
-                    })
-                    .bordered(false)
-                    .show(ui);
-            });
-        });
-        ui.add_space(12.0);
-        crate::modules::section(ui, theme, t!("详情"), "", |ui| {
-            if let Some(obj) = value.as_object() {
-                let mut first = true;
-                for (key, val) in obj {
-                    if key == "enabled" {
-                        continue;
-                    }
-                    if !first {
-                        ui.add_space(10.0);
-                    }
-                    first = false;
-                    crate::modules::info_row(ui, theme, key.as_str(), &val.to_string());
-                }
-                if first {
-                    ui.label(
-                        RichText::new("未配置")
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_tertiary),
-                    );
-                }
-            } else {
-                ui.label(
-                    RichText::new("未配置")
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_tertiary),
-                );
-            }
-        });
+        let mut module = crate::modules::ModuleCtx {
+            api: &self.api,
+            ctx: &self.ctx,
+            theme,
+            network: self.network,
+            toasts: &mut self.toasts,
+        };
+        self.channels_module.show(
+            ui,
+            &mut module,
+            channel,
+            title,
+            &crate::settings::channels::ChannelCatalog {
+                agents: &self.agents,
+                models: &self.models,
+                projects: &self.projects,
+            },
+        );
     }
     fn settings_market(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("市场"), t!("技能、插件与连接器的来源。"));
-        let api = self.api.clone();
-        let ctx = self.ctx.clone();
-        self.market_sources
-            .ensure(&ctx, move || api.get_json("/market/sources"));
-        let sources = self.market_sources.value().cloned().unwrap_or_default();
-        crate::modules::section(ui, theme, t!("市场来源"), "", |ui| {
-            if let Some(items) = sources["sources"].as_array() {
-                if items.is_empty() {
-                    ui.label(
-                        RichText::new("市场未配置")
-                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                            .color(theme.palette.label_tertiary),
-                    );
-                }
-                for (index, source) in items.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(10.0);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(source["name"].as_str().unwrap_or_default())
-                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                                    .color(theme.palette.label_primary),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            Badge::new(source["kind"].as_str().unwrap_or_default())
-                                .bordered(false)
-                                .show(ui);
-                        });
-                    });
-                }
-            } else {
-                ui.label(
-                    RichText::new("市场未配置")
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_tertiary),
-                );
-            }
-        });
+        let mut module = crate::modules::ModuleCtx {
+            api: &self.api,
+            ctx: &self.ctx,
+            theme,
+            network: self.network,
+            toasts: &mut self.toasts,
+        };
+        self.market_module.show(ui, &mut module);
     }
     fn settings_providers(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(
+        let mut add = false;
+        if let Some(id) = self.provider_delete.clone() {
+            let mut open = true;
+            let name = self
+                .model_providers
+                .iter()
+                .find(|config| config.id == id)
+                .map(|config| config.name.clone())
+                .unwrap_or_default();
+            let message = format!("{} {}", t!("删除该模型提供商后无法恢复："), name);
+            let confirmed = danmo_ui::widgets::confirm(
+                ui.ctx(),
+                "native-provider-delete",
+                &mut open,
+                t!("删除模型服务"),
+                message.as_str(),
+                t!("确认删除"),
+                t!("取消"),
+                true,
+            );
+            if confirmed {
+                self.delete_provider(id);
+            }
+            if !open || confirmed {
+                self.provider_delete = None;
+            }
+        }
+        crate::modules::pane_title_action(
             ui,
             theme,
             t!("提供商"),
             t!("管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。"),
+            |ui| {
+                if Button::primary(t!("添加提供商"))
+                    .enabled(!self.settings_loading)
+                    .show(ui)
+                    .clicked()
+                {
+                    add = true;
+                }
+            },
         );
-        let mut configs = self.llm_configs.clone();
+        if self.settings_loading && self.model_providers.is_empty() {
+            crate::modules::loading_block(ui);
+            return;
+        }
+        if let Some(error) = self.settings_error.clone() {
+            crate::modules::error_block(ui, &error);
+            ui.add_space(12.0);
+        }
+        let mut configs = self.model_providers.clone();
         configs.sort_by_key(|config| config.name.to_lowercase());
+        if configs.is_empty() {
+            crate::modules::empty_block(
+                ui,
+                Icon::Sliders,
+                t!("还没有模型提供商"),
+                t!("点击右上角“添加提供商”，连接账号并启用模型。"),
+            );
+        }
         let mut edit: Option<String> = None;
-        let mut delete: Option<String> = None;
         let mut refresh_models: Option<String> = None;
         let mut toggles: Vec<(String, String, bool)> = Vec::new();
-        ScrollArea::vertical()
-            .id_salt("native-providers-scroll")
-            .auto_shrink([false, false])
-            .max_height(ui.available_height() - 70.0)
-            .show(ui, |ui| {
-                for config in &configs {
-                    let enabled_count = config.models.iter().filter(|model| model.enabled).count();
-                    crate::modules::section(ui, theme, "", "", |ui| {
+        for config in &configs {
+            let enabled_count = config.models.iter().filter(|model| model.enabled).count();
+            crate::modules::section(ui, theme, "", "", |ui| {
+                ui.horizontal(|ui| {
+                    crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(config.name.as_str())
+                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
+                                    .strong()
+                                    .color(theme.palette.label_primary),
+                            )
+                            .truncate(),
+                        );
                         ui.horizontal(|ui| {
-                            crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
-                            ui.add_space(10.0);
-                            ui.vertical(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(config.name.as_str())
-                                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                                            .strong()
-                                            .color(theme.palette.label_primary),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(protocol_label(
-                                            &config.default_protocol_dialect,
-                                        ))
-                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                        .color(theme.palette.label_quaternary),
-                                    );
-                                    Badge::new(format!("{enabled_count} 个可用模型"))
-                                        .bordered(false)
-                                        .show(ui);
-                                });
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if Button::danger("删除")
-                                    .size(ControlSize::Small)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    delete = Some(config.id.clone());
-                                }
-                                if Button::new("编辑")
-                                    .size(ControlSize::Small)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    edit = Some(config.id.clone());
-                                }
-                                if Button::new(
-                                    if self.provider_refreshing.as_deref()
-                                        == Some(config.id.as_str())
-                                    {
-                                        "刷新中"
-                                    } else {
-                                        "刷新模型"
-                                    },
-                                )
-                                .size(ControlSize::Small)
-                                .enabled(
-                                    self.provider_refreshing.as_deref() != Some(config.id.as_str()),
-                                )
-                                .show(ui)
-                                .clicked()
-                                {
-                                    refresh_models = Some(config.id.clone());
-                                }
-                            });
-                        });
-                        if config.models.is_empty() {
-                            ui.add_space(8.0);
                             ui.label(
-                                RichText::new("还没有模型。编辑服务后刷新模型列表。")
+                                RichText::new(protocol_label(&config.default_protocol_dialect))
                                     .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                    .color(theme.palette.label_tertiary),
+                                    .color(theme.palette.label_quaternary),
                             );
-                        } else {
-                            ui.add_space(10.0);
-                            for model in &config.models {
-                                let busy = self.model_busy.contains(&model.name);
-                                let mut enabled = model.enabled;
-                                if crate::modules::setting_toggle(
-                                    ui,
-                                    theme,
-                                    model.name.as_str(),
-                                    "",
-                                    &mut enabled,
-                                ) {
-                                    toggles.push((config.id.clone(), model.name.clone(), enabled));
-                                }
-                                if busy {
-                                    Spinner::new().show(ui);
-                                }
-                                ui.add_space(6.0);
+                            Badge::new(crate::i18n::fill(
+                                t!("{enabled_count} 个可用模型"),
+                                &[("enabled_count", enabled_count.to_string())],
+                            ))
+                            .bordered(false)
+                            .show(ui);
+                            if !config.account.is_empty() {
+                                Badge::new(t!("已连接 · {}").replace("{}", &config.account))
+                                    .bordered(false)
+                                    .show(ui);
+                            } else if config.auth_method == "environment" {
+                                Badge::new(t!("环境变量")).bordered(false).show(ui);
                             }
+                        });
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if Button::danger(t!("删除"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.provider_delete = Some(config.id.clone());
+                        }
+                        if Button::new(t!("连接设置"))
+                            .size(ControlSize::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            edit = Some(config.id.clone());
+                        }
+                        if Button::new(
+                            if self.provider_refreshing.as_deref() == Some(config.id.as_str()) {
+                                t!("刷新中")
+                            } else {
+                                t!("刷新模型")
+                            },
+                        )
+                        .size(ControlSize::Small)
+                        .enabled(self.provider_refreshing.as_deref() != Some(config.id.as_str()))
+                        .show(ui)
+                        .clicked()
+                        {
+                            refresh_models = Some(config.id.clone());
                         }
                     });
-                    ui.add_space(12.0);
+                });
+                if config.models.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(t!("还没有模型。编辑服务后刷新模型列表。"))
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    );
+                } else {
+                    ui.add_space(10.0);
+                    for model in &config.models {
+                        let busy = self
+                            .model_busy
+                            .contains(&model_task_key(&config.id, &model.name));
+                        let mut enabled = model.enabled;
+                        if crate::modules::setting_toggle(
+                            ui,
+                            theme,
+                            model.name.as_str(),
+                            "",
+                            &mut enabled,
+                        ) {
+                            toggles.push((config.id.clone(), model.name.clone(), enabled));
+                        }
+                        if busy {
+                            Spinner::new().show(ui);
+                        }
+                        ui.add_space(6.0);
+                    }
                 }
             });
+            ui.add_space(12.0);
+        }
         for (config_id, model, enabled) in toggles {
             self.toggle_model(config_id, model, enabled);
         }
         if let Some(id) = refresh_models {
             self.refresh_provider_models(id);
         }
-        let mut add = false;
-        crate::modules::bottom_bar(ui, theme, "", |ui| {
-            if Button::primary("添加提供商").show(ui).clicked() {
-                add = true;
-            }
-        });
         if add {
-            self.provider_edit = None;
-            self.provider_form = (
-                "openai".to_owned(),
-                String::new(),
-                String::new(),
-                String::new(),
-            );
-            self.provider_models.clear();
-            self.provider_existing_key.clear();
-            self.provider_default_dialect.clear();
-            self.provider_model_input.clear();
-            self.provider_models_busy = false;
-            self.provider_open = true;
+            self.open_provider_add();
         }
         if let Some(id) = edit {
-            if let Some(config) = configs.iter().find(|c| c.id == id) {
-                self.provider_edit = Some(id);
-                self.provider_form = (
-                    config.provider.clone(),
-                    config.name.clone(),
-                    config.base_url.clone(),
-                    String::new(),
-                );
-                self.provider_models = config.models.clone();
-                self.provider_existing_key = config.api_key.clone().unwrap_or_default();
-                self.provider_default_dialect = config.default_protocol_dialect.clone();
-                self.provider_model_input.clear();
-                self.provider_models_busy = false;
-                self.provider_open = true;
-            }
-        }
-        if let Some(id) = delete {
-            self.delete_provider(id);
+            self.open_provider_connection(&id);
         }
     }
     fn toggle_model(&mut self, config_id: String, model: String, enabled: bool) {
-        self.model_busy.insert(model.clone());
+        self.model_busy.insert(model_task_key(&config_id, &model));
         if !self.network {
             if let Some(config) = self
-                .llm_configs
+                .model_providers
                 .iter_mut()
                 .find(|config| config.id == config_id)
             {
@@ -10448,7 +10894,7 @@ impl NativeApp {
                     item.enabled = enabled;
                 }
             }
-            self.model_busy.remove(&model);
+            self.model_busy.remove(&model_task_key(&config_id, &model));
             return;
         }
         let api = self.api.clone();
@@ -10458,7 +10904,7 @@ impl NativeApp {
             let result = api.toggle_model(&config_id, &model, enabled);
             let message = match result {
                 Ok(()) => Loaded::Settings {
-                    configs: api.llm_configs().unwrap_or_default(),
+                    configs: api.model_providers().unwrap_or_default(),
                 },
                 Err(error) => Loaded::SettingsFailed { error },
             };
@@ -10470,17 +10916,18 @@ impl NativeApp {
     fn delete_provider(&mut self, id: String) {
         self.provider_delete = None;
         if !self.network {
-            self.llm_configs.retain(|config| config.id != id);
-            self.toasts.success(&self.ctx, "已删除模型服务（演示数据）");
+            self.model_providers.retain(|config| config.id != id);
+            self.toasts
+                .success(&self.ctx, t!("已删除模型服务（演示数据）"));
             return;
         }
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.delete_llm_config(&id) {
+            let message = match api.delete_model_provider(&id) {
                 Ok(()) => Loaded::Settings {
-                    configs: api.llm_configs().unwrap_or_default(),
+                    configs: api.model_providers().unwrap_or_default(),
                 },
                 Err(error) => Loaded::SettingsFailed { error },
             };
@@ -10495,37 +10942,328 @@ impl NativeApp {
         }
         self.provider_refreshing = Some(id.clone());
         if !self.network {
-            if let Some(config) = self.llm_configs.iter_mut().find(|config| config.id == id) {
+            if let Some(config) = self
+                .model_providers
+                .iter_mut()
+                .find(|config| config.id == id)
+            {
                 let name = format!("{}-new", config.name.to_lowercase().replace(' ', "-"));
                 if !config.models.iter().any(|model| model.name == name) {
-                    config.models.push(crate::api::LLMConfigModelDto {
+                    config.models.push(crate::api::ProviderModelDto {
                         name,
                         enabled: true,
+                        ..Default::default()
                     });
                 }
             }
             self.provider_refreshing = None;
-            self.toasts.success(&self.ctx, "模型列表已刷新（演示数据）");
+            self.toasts
+                .success(&self.ctx, t!("模型列表已刷新（演示数据）"));
             return;
         }
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            match api.refresh_llm_models(&id) {
+            match api.refresh_model_provider(&id) {
                 Ok(models) => {
-                    let _ = tx.send(Loaded::ProviderModels { models });
-                    if let Ok(configs) = api.llm_configs() {
+                    let _ = tx.send(Loaded::ProviderModels {
+                        config_id: id.clone(),
+                        models: models.models,
+                        base_url: models.base_url,
+                    });
+                    if let Ok(configs) = api.model_providers() {
                         let _ = tx.send(Loaded::Settings { configs });
                     }
                     let _ = tx.send(Loaded::Toast {
                         success: true,
                         message: t!("模型列表已刷新").to_owned(),
                     });
-                    let _ = tx.send(Loaded::ProviderRefreshDone { error: None });
+                    let _ = tx.send(Loaded::ProviderRefreshDone {
+                        config_id: id.clone(),
+                        error: None,
+                    });
                 }
                 Err(error) => {
-                    let _ = tx.send(Loaded::ProviderRefreshDone { error: Some(error) });
+                    let _ = tx.send(Loaded::ProviderRefreshDone {
+                        config_id: id.clone(),
+                        error: Some(error),
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn reset_provider_wizard(&mut self) {
+        self.provider_edit = None;
+        self.provider_form = (String::new(), String::new(), String::new(), String::new());
+        self.provider_stage = ProviderStage::Catalog;
+        self.provider_config_id.clear();
+        self.provider_auth_busy = false;
+        self.provider_error = None;
+        self.provider_models.clear();
+        self.provider_search.clear();
+        self.provider_model_filter.clear();
+        self.provider_suggested_base_url.clear();
+        self.provider_existing_key.clear();
+        self.provider_default_dialect.clear();
+        self.provider_model_input.clear();
+        self.provider_models_busy = false;
+    }
+
+    fn open_provider_add(&mut self) {
+        self.reset_provider_wizard();
+        self.provider_open = true;
+    }
+
+    fn open_provider_connection(&mut self, id: &str) {
+        let Some(config) = self
+            .model_providers
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        self.reset_provider_wizard();
+        self.provider_edit = Some(id.to_owned());
+        self.provider_config_id = id.to_owned();
+        self.provider_form = (
+            config.catalog_provider_id.clone(),
+            config.name,
+            config.base_url,
+            String::new(),
+        );
+        self.provider_models = config.models;
+        self.provider_existing_key = if config.has_api_key {
+            "present".into()
+        } else {
+            String::new()
+        };
+        self.provider_default_dialect = config.default_protocol_dialect;
+        self.provider_stage = ProviderStage::Connect;
+        self.provider_open = true;
+    }
+
+    fn select_provider(&mut self, id: &str) {
+        let Some(catalog) = self
+            .provider_catalog
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let provider_id = available_provider_id(id, &self.model_providers);
+        self.provider_edit = None;
+        self.provider_config_id = provider_id;
+        self.provider_form = (
+            catalog.id.clone(),
+            catalog.name,
+            String::new(),
+            String::new(),
+        );
+        self.provider_models.clear();
+        self.provider_error = None;
+        self.provider_stage = ProviderStage::Connect;
+        self.refresh_wizard_models();
+    }
+
+    fn close_provider_dialog(&mut self) {
+        self.provider_open = false;
+        self.reset_provider_wizard();
+    }
+
+    fn save_provider_connection(&mut self) {
+        if self.provider_auth_busy {
+            return;
+        }
+        let (provider, name, base_url, api_key) = self.provider_form.clone();
+        if name.trim().is_empty()
+            || (api_key.trim().is_empty() && self.provider_existing_key.is_empty())
+        {
+            self.provider_error = Some(t!("请填写名称和 API Key。").into());
+            return;
+        }
+        let provider_id = self.provider_config_id.clone();
+
+        let dialect = self.provider_default_dialect.clone();
+        let existing_models = self.provider_models.clone();
+        let has_api_key = !api_key.is_empty() || !self.provider_existing_key.is_empty();
+        self.provider_error = None;
+        if !self.network {
+            let config = ModelProviderDto {
+                id: provider_id.clone(),
+                catalog_provider_id: provider,
+                name,
+                has_api_key,
+                auth_method: "api-key".into(),
+                env: Vec::new(),
+                account: String::new(),
+                enterprise_url: String::new(),
+                base_url,
+                default_protocol_dialect: dialect,
+                models: existing_models,
+                ..Default::default()
+            };
+            if let Some(current) = self
+                .model_providers
+                .iter_mut()
+                .find(|item| item.id == provider_id)
+            {
+                *current = config;
+            } else {
+                self.model_providers.push(config);
+            }
+            self.provider_edit = Some(provider_id);
+            self.provider_stage = ProviderStage::Models;
+            self.toasts
+                .success(&self.ctx, t!("提供商已连接（演示数据）"));
+            return;
+        }
+        self.provider_auth_busy = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let input = crate::api::ModelProviderInput {
+                catalog_provider_id: &provider,
+                protocol: "",
+                name: &name,
+                base_url: &base_url,
+                api_key: &api_key,
+                models: &existing_models,
+                default_protocol_dialect: &dialect,
+            };
+            let message = match api.save_model_provider(&provider_id, &input) {
+                Ok(saved) => match api.fetch_catalog_models(&provider) {
+                    Ok(catalog) => Loaded::ProviderConnected {
+                        id: provider_id,
+                        models: merge_provider_models(catalog.models, &saved.models),
+                        base_url: catalog.base_url,
+                        configs: api.model_providers().unwrap_or_default(),
+                    },
+                    Err(error) => Loaded::ProviderActionFailed {
+                        id: provider_id,
+                        error,
+                    },
+                },
+                Err(error) => Loaded::ProviderActionFailed {
+                    id: provider_id,
+                    error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn finish_provider_models(&mut self) {
+        if self.provider_auth_busy {
+            return;
+        }
+        let (provider, name, base_url, _) = self.provider_form.clone();
+        let provider_id = self.provider_config_id.clone();
+        let dialect = self.provider_default_dialect.clone();
+        let models = self.provider_models.clone();
+        if !self.network {
+            if let Some(config) = self
+                .model_providers
+                .iter_mut()
+                .find(|item| item.id == provider_id)
+            {
+                config.models = models;
+            }
+            self.provider_open = false;
+            self.reset_provider_wizard();
+            self.toasts
+                .success(&self.ctx, t!("模型选择已保存（演示数据）"));
+            return;
+        }
+        self.provider_auth_busy = true;
+        self.provider_error = None;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let input = crate::api::ModelProviderInput {
+                catalog_provider_id: &provider,
+                protocol: "",
+                name: &name,
+                base_url: &base_url,
+                api_key: "",
+                models: &models,
+                default_protocol_dialect: &dialect,
+            };
+            let message = match api.save_model_provider(&provider_id, &input) {
+                Ok(_) => Loaded::ProviderSaved {
+                    id: provider_id,
+                    configs: api.model_providers().unwrap_or_default(),
+                },
+                Err(error) => Loaded::ProviderActionFailed {
+                    id: provider_id,
+                    error,
+                },
+            };
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
+    }
+
+    fn refresh_wizard_models(&mut self) {
+        if self.provider_models_busy {
+            return;
+        }
+        self.provider_models_busy = true;
+        self.provider_error = None;
+        let provider = self.provider_form.0.clone();
+        if !self.network {
+            let name = format!(
+                "{}-new",
+                if provider.is_empty() {
+                    "demo-model"
+                } else {
+                    &provider
+                }
+            );
+            if !self.provider_models.iter().any(|model| model.name == name) {
+                self.provider_models.push(crate::api::ProviderModelDto {
+                    name,
+                    enabled: false,
+                    ..Default::default()
+                });
+            }
+            self.provider_models_busy = false;
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let edit_id = self.provider_edit.clone();
+        let config_id = self.provider_config_id.clone();
+        std::thread::spawn(move || {
+            let result = match edit_id {
+                Some(id) => api.refresh_model_provider(&id),
+                None => api.fetch_catalog_models(&provider),
+            };
+            match result {
+                Ok(models) => {
+                    let _ = tx.send(Loaded::ProviderModels {
+                        config_id: config_id.clone(),
+                        models: models.models,
+                        base_url: models.base_url,
+                    });
+                    let _ = tx.send(Loaded::ProviderRefreshDone {
+                        config_id: config_id.clone(),
+                        error: None,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(Loaded::ProviderRefreshDone {
+                        config_id,
+                        error: Some(error),
+                    });
                 }
             }
             ctx.request_repaint();
@@ -10537,320 +11275,310 @@ impl NativeApp {
             return;
         }
         let ctx = ctx.clone();
-        let editing = self.provider_edit.is_some();
-        let (mut provider, mut name, mut base_url, mut api_key) = self.provider_form.clone();
+        let stage = self.provider_stage;
+        let (provider, mut name, mut base_url, mut api_key) = self.provider_form.clone();
+        let mut provider_search = self.provider_search.clone();
+        let mut model_filter = self.provider_model_filter.clone();
         let mut models = self.provider_models.clone();
         let mut model_input = self.provider_model_input.clone();
-        let busy = self.provider_models_busy;
+        let busy = self.provider_models_busy || self.provider_auth_busy;
         let mut open = self.provider_open;
-        let mut create = false;
+        let mut select = None;
+        let mut back = false;
         let mut cancel = false;
+        let mut connect = false;
+        let mut finish = false;
         let mut refresh = false;
-        danmo_ui::widgets::Dialog::new(
-            "native-new-provider",
-            if editing {
-                t!("编辑模型服务")
-            } else {
-                t!("添加模型服务")
-            },
-        )
-        .width(520.0)
-        .show(&ctx, &mut open, |ui| {
-            let providers = [
-                ("openai".to_owned(), "OpenAI 兼容"),
-                ("anthropic".to_owned(), "Anthropic"),
-            ];
-            Select::new("native-provider-kind", &mut provider, &providers)
-                .width(200.0)
-                .show(ui);
-            ui.add_space(6.0);
-            TextInput::new(&mut name)
-                .label(t!("名称"))
-                .placeholder("例如 DeepSeek")
-                .show(ui);
-            ui.add_space(6.0);
-            TextInput::new(&mut base_url)
-                .label("Base URL")
-                .placeholder("https://api.example.com/v1")
-                .show(ui);
-            ui.add_space(6.0);
-            TextInput::new(&mut api_key)
-                .label("API Key")
-                .placeholder(if editing {
-                    "留空则保留原密钥"
-                } else {
-                    "sk-..."
-                })
-                .hint("仅保存在后端配置")
-                .show(ui);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(t!("模型"))
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                        .strong(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Button::new(if busy {
-                        t!("刷新中")
-                    } else {
-                        t!("刷新模型")
-                    })
-                    .size(ControlSize::Small)
-                    .enabled(!busy)
-                    .show(ui)
-                    .clicked()
-                    {
-                        refresh = true;
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            if models.is_empty() {
-                ui.label(
-                    RichText::new(t!("还没有模型，点「刷新模型」从服务端获取。"))
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(danmo_ui::theme(ui.ctx()).palette.label_tertiary),
-                );
-            } else {
-                let mut remove: Option<usize> = None;
-                egui::Frame::new()
-                    .fill(danmo_ui::theme(ui.ctx()).palette.surface_inset)
-                    .corner_radius(egui::CornerRadius::same(
-                        danmo_ui::theme(ui.ctx()).radius.button,
-                    ))
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
+        let title = match stage {
+            ProviderStage::Catalog => t!("添加提供商").to_owned(),
+            ProviderStage::Connect => format!("{} {name}", t!("连接")),
+            ProviderStage::Models => format!("{} {name} {}", t!("选择"), t!("的模型")),
+        };
+        danmo_ui::widgets::Dialog::new("native-new-provider", &title)
+            .width(500.0)
+            .close_on_backdrop(!busy)
+            .show(&ctx, &mut open, |ui| {
+                match stage {
+                    ProviderStage::Catalog => {
+                        ui.label(t!("搜索并选择要连接的模型服务。"));
+                        ui.add_space(10.0);
+                        TextInput::new(&mut provider_search)
+                            .accessible_name(t!("搜索 Provider"))
+                            .placeholder(t!("搜索 Provider / 厂商"))
+                            .show(ui);
+                        ui.add_space(10.0);
+                        let query = provider_search.trim().to_lowercase();
+                        let mut catalog = self
+                            .provider_catalog
+                            .iter()
+                            .filter(|item| {
+                                item.auth_methods
+                                    .iter()
+                                    .any(|method| method.kind == "api_key")
+                                    && (query.is_empty()
+                                        || item.id.to_lowercase().contains(&query)
+                                        || item.name.to_lowercase().contains(&query))
+                            })
+                            .collect::<Vec<_>>();
+                        catalog.sort_by(|left, right| {
+                            provider_preference(&left.id)
+                                .cmp(&provider_preference(&right.id))
+                                .then(left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                        });
                         ScrollArea::vertical()
-                            .id_salt("native-provider-models")
+                            .id_salt("native-provider-catalog")
                             .auto_shrink([false, true])
-                            .max_height(180.0)
+                            .max_height(420.0)
                             .show(ui, |ui| {
-                                for (index, model) in models.iter_mut().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(model.name.as_str())
-                                                .font(
-                                                    danmo_ui::theme(ui.ctx())
-                                                        .font_id(TextRole::Nav),
-                                                )
-                                                .color(if model.enabled {
-                                                    danmo_ui::theme(ui.ctx()).palette.label_primary
-                                                } else {
-                                                    danmo_ui::theme(ui.ctx()).palette.label_tertiary
-                                                }),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if IconButton::new(Icon::Trash, t!("移除模型"))
-                                                    .size(ControlSize::Small)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    remove = Some(index);
-                                                }
-                                                Switch::new(&mut model.enabled, "")
-                                                    .show(ui)
-                                                    .accessible_name(model.name.as_str());
-                                            },
-                                        );
-                                    });
+                                for item in catalog {
+                                    if Button::new(&item.name).full_width().show(ui).clicked() {
+                                        select = Some(item.id.clone());
+                                    }
                                     ui.add_space(4.0);
                                 }
                             });
-                    });
-                if let Some(index) = remove {
-                    models.remove(index);
-                }
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                TextInput::new(&mut model_input)
-                    .accessible_name(t!("手动添加模型"))
-                    .placeholder(t!("手动添加模型名"))
-                    .width((ui.available_width() - 84.0).max(120.0))
-                    .show(ui);
-                if Button::new(t!("添加"))
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    let model_name = model_input.trim().to_owned();
-                    if !model_name.is_empty()
-                        && !models.iter().any(|model| model.name == model_name)
-                    {
-                        models.push(crate::api::LLMConfigModelDto {
-                            name: model_name,
-                            enabled: true,
+                        if self.provider_catalog.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    self.settings_error
+                                        .as_deref()
+                                        .unwrap_or(t!("提供商目录仍在加载。")),
+                                )
+                                .color(danmo_ui::theme(ui.ctx()).palette.warning),
+                            );
+                        }
+                    }
+                    ProviderStage::Connect => {
+                        if Button::ghost(t!("选择提供商"))
+                            .icon(Icon::ChevronLeft)
+                            .enabled(!busy)
+                            .show(ui)
+                            .clicked()
+                        {
+                            back = true;
+                        }
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            crate::modules::provider_avatar(
+                                ui,
+                                &danmo_ui::theme(ui.ctx()),
+                                &provider,
+                                &name,
+                            );
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(&name)
+                                        .strong()
+                                        .size(16.0)
+                                        .color(danmo_ui::theme(ui.ctx()).palette.label_primary),
+                                );
+                                ui.label(
+                                    RichText::new(t!("使用 API Key 连接"))
+                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                        .color(danmo_ui::theme(ui.ctx()).palette.label_tertiary),
+                                );
+                            });
                         });
-                        model_input.clear();
+                        ui.add_space(20.0);
+                        TextInput::new(&mut name)
+                            .label(t!("显示名称"))
+                            .placeholder(t!("例如 DeepSeek"))
+                            .show(ui);
+                        ui.add_space(12.0);
+                        TextInput::new(&mut api_key)
+                            .password(true)
+                            .label("API Key")
+                            .placeholder(if self.provider_existing_key.is_empty() {
+                                t!("输入 API Key")
+                            } else {
+                                t!("留空则保留原密钥")
+                            })
+                            .hint(t!("仅加密保存在 Work 后端，不会写入模型目录"))
+                            .show(ui);
+                        ui.add_space(12.0);
+                        egui::CollapsingHeader::new(t!("高级设置"))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.add_space(6.0);
+                                let base_url_hint = if self.provider_suggested_base_url.is_empty() {
+                                    t!("留空使用 models.dev 默认端点").to_owned()
+                                } else {
+                                    format!(
+                                        "{}：{}",
+                                        t!("留空使用 catalog 默认"),
+                                        self.provider_suggested_base_url
+                                    )
+                                };
+                                TextInput::new(&mut base_url)
+                                    .label(t!("Base URL（可选）"))
+                                    .placeholder(base_url_hint.as_str())
+                                    .show(ui);
+                            });
+                    }
+                    ProviderStage::Models => {
+                        ui.horizontal(|ui| {
+                            if Button::ghost(t!("连接设置"))
+                                .icon(Icon::ChevronLeft)
+                                .show(ui)
+                                .clicked()
+                            {
+                                back = true;
+                            }
+                            ui.label(format!(
+                                "{} {} / {}",
+                                t!("已启用"),
+                                models.iter().filter(|model| model.enabled).count(),
+                                models.len()
+                            ));
+                        });
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            TextInput::new(&mut model_filter)
+                                .accessible_name(t!("搜索模型"))
+                                .placeholder(t!("搜索当前 Provider 的模型"))
+                                .width((ui.available_width() - 96.0).max(160.0))
+                                .show(ui);
+                            if Button::new(if self.provider_models_busy {
+                                t!("刷新中")
+                            } else {
+                                t!("刷新模型")
+                            })
+                            .enabled(!self.provider_models_busy)
+                            .show(ui)
+                            .clicked()
+                            {
+                                refresh = true;
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ScrollArea::vertical()
+                            .id_salt("native-provider-models")
+                            .auto_shrink([false, true])
+                            .max_height(310.0)
+                            .show(ui, |ui| {
+                                let query = model_filter.trim().to_lowercase();
+                                for model in models.iter_mut().filter(|model| {
+                                    query.is_empty() || model.name.to_lowercase().contains(&query)
+                                }) {
+                                    crate::modules::setting_toggle(
+                                        ui,
+                                        &danmo_ui::theme(ui.ctx()),
+                                        model.name.as_str(),
+                                        "",
+                                        &mut model.enabled,
+                                    );
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        if models.is_empty() && !self.provider_models_busy {
+                            ui.label(t!("目录中没有可用模型，可在下方手动添加。"));
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            TextInput::new(&mut model_input)
+                                .accessible_name(t!("手动添加模型"))
+                                .placeholder(t!("手动添加模型名"))
+                                .width((ui.available_width() - 72.0).max(140.0))
+                                .show(ui);
+                            if Button::new(t!("添加")).show(ui).clicked() {
+                                let model_name = model_input.trim().to_owned();
+                                if !model_name.is_empty()
+                                    && !models.iter().any(|model| model.name == model_name)
+                                {
+                                    models.push(crate::api::ProviderModelDto {
+                                        name: model_name,
+                                        enabled: true,
+                                        ..Default::default()
+                                    });
+                                    model_input.clear();
+                                }
+                            }
+                        });
                     }
                 }
-            });
-            if !models.iter().any(|model| model.enabled) {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(t!("至少启用一个模型后才能保存。"))
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(danmo_ui::theme(ui.ctx()).palette.warning),
-                );
-            }
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Button::primary(if editing { t!("保存") } else { t!("创建") })
-                        .enabled(
-                            !name.trim().is_empty() && models.iter().any(|model| model.enabled),
-                        )
+                if let Some(error) = &self.provider_error {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(error)
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(danmo_ui::theme(ui.ctx()).palette.danger),
+                    );
+                }
+                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    if Button::new(t!("取消"))
+                        .enabled(!self.provider_auth_busy)
                         .show(ui)
                         .clicked()
                     {
-                        create = true;
-                    }
-                    if Button::new(t!("取消")).show(ui).clicked() {
                         cancel = true;
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| match stage {
+                        ProviderStage::Catalog => {}
+                        ProviderStage::Connect => {
+                            let valid = !name.trim().is_empty()
+                                && (!api_key.trim().is_empty()
+                                    || !self.provider_existing_key.is_empty());
+                            if Button::primary(t!("连接"))
+                                .enabled(valid && !busy)
+                                .loading(self.provider_auth_busy)
+                                .show(ui)
+                                .clicked()
+                            {
+                                connect = true;
+                            }
+                        }
+                        ProviderStage::Models => {
+                            if Button::primary(t!("完成"))
+                                .enabled(!busy)
+                                .loading(self.provider_auth_busy)
+                                .show(ui)
+                                .clicked()
+                            {
+                                finish = true;
+                            }
+                        }
+                    });
                 });
             });
-        });
-        self.provider_form = (
-            provider.clone(),
-            name.clone(),
-            base_url.clone(),
-            api_key.clone(),
-        );
-        self.provider_models = models.clone();
+        self.provider_form = (provider, name, base_url, api_key);
+        self.provider_models = models;
         self.provider_model_input = model_input;
-        if refresh {
-            self.provider_models_busy = true;
-            if self.network {
-                let api = self.api.clone();
-                let tx = self.tx.clone();
-                let ctx = ctx.clone();
-                let edit_id = self.provider_edit.clone();
-                std::thread::spawn(move || {
-                    let result = match edit_id {
-                        Some(id) => api.refresh_llm_models(&id),
-                        None => api.fetch_llm_models(&provider, &name, &base_url, &api_key),
-                    };
-                    match result {
-                        Ok(models) => {
-                            let _ = tx.send(Loaded::ProviderModels { models });
-                            let _ = tx.send(Loaded::Toast {
-                                success: true,
-                                message: t!("模型列表已刷新").to_owned(),
-                            });
-                            if let Ok(configs) = api.llm_configs() {
-                                let _ = tx.send(Loaded::Settings { configs });
-                            }
-                            let _ = tx.send(Loaded::ProviderRefreshDone { error: None });
-                        }
-                        Err(error) => {
-                            let _ = tx.send(Loaded::ProviderRefreshDone { error: Some(error) });
-                        }
-                    }
-                    ctx.request_repaint();
-                });
-            } else {
-                let fallback = format!(
-                    "{}-new",
-                    if name.trim().is_empty() {
-                        "demo-model"
-                    } else {
-                        name.trim()
-                    }
-                );
-                if !models.iter().any(|model| model.name == fallback) {
-                    models.push(crate::api::LLMConfigModelDto {
-                        name: fallback,
-                        enabled: true,
-                    });
+        self.provider_search = provider_search;
+        self.provider_model_filter = model_filter;
+        if let Some(id) = select {
+            self.select_provider(&id);
+        } else if back {
+            match stage {
+                ProviderStage::Connect if self.provider_edit.is_none() => {
+                    self.provider_stage = ProviderStage::Catalog;
                 }
-                self.provider_models = models;
-                self.provider_models_busy = false;
-                self.toasts.success(&self.ctx, "模型列表已刷新（演示数据）");
+                ProviderStage::Connect => self.provider_stage = ProviderStage::Models,
+                ProviderStage::Models => self.provider_stage = ProviderStage::Connect,
+                ProviderStage::Catalog => {}
             }
+        }
+        if connect {
+            self.save_provider_connection();
+        }
+        if refresh {
+            self.refresh_wizard_models();
+        }
+        if finish {
+            self.finish_provider_models();
         }
         if cancel || !open {
-            self.provider_open = false;
-            self.provider_models.clear();
-            self.provider_model_input.clear();
-            self.provider_models_busy = false;
-        } else if create {
-            let (provider, name, base_url, typed_key) = self.provider_form.clone();
-            let api_key = if typed_key.trim().is_empty() {
-                self.provider_existing_key.clone()
-            } else {
-                typed_key
-            };
-            let models = self.provider_models.clone();
-            let dialect = self.provider_default_dialect.clone();
-            let edit_id = self.provider_edit.take();
-            self.provider_open = false;
-            self.provider_models.clear();
-            self.provider_model_input.clear();
-            if !self.network {
-                if let Some(id) = edit_id {
-                    if let Some(config) = self.llm_configs.iter_mut().find(|config| config.id == id)
-                    {
-                        config.provider = provider;
-                        config.name = name;
-                        config.base_url = base_url;
-                        config.models = models;
-                        if !dialect.is_empty() {
-                            config.default_protocol_dialect = dialect;
-                        }
-                    }
-                    self.toasts.success(&self.ctx, "已保存模型服务（演示数据）");
-                } else {
-                    self.llm_configs.push(LLMConfigDto {
-                        id: format!("llm-demo-{}", self.llm_configs.len() + 1),
-                        provider,
-                        name,
-                        api_key: Some(api_key),
-                        base_url,
-                        default_protocol_dialect: dialect,
-                        models,
-                    });
-                    self.toasts.success(&self.ctx, "已添加模型服务（演示数据）");
-                }
-                return;
-            }
-            let api = self.api.clone();
-            let tx = self.tx.clone();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let input = crate::api::LLMConfigInput {
-                    provider: &provider,
-                    name: &name,
-                    base_url: &base_url,
-                    api_key: &api_key,
-                    models: &models,
-                    default_protocol_dialect: &dialect,
-                };
-                let result = match edit_id {
-                    Some(id) => api.update_llm_config(&id, &input),
-                    None => api.create_llm_config(&input).map(|_| ()),
-                };
-                let message = match result {
-                    Ok(()) => Loaded::Settings {
-                        configs: api.llm_configs().unwrap_or_default(),
-                    },
-                    Err(error) => Loaded::SettingsFailed { error },
-                };
-                let _ = tx.send(message);
-                ctx.request_repaint();
-            });
+            self.close_provider_dialog();
         }
     }
-
     fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、主题、缩放与动效。"));
         crate::modules::section(ui, theme, t!("界面"), "", |ui| {
             crate::modules::setting_row(ui, theme, t!("语言"), "", |ui| {
                 let mut locale = crate::i18n::locale();
                 let options = [
+                    (crate::i18n::Locale::System, t!("跟随系统")),
                     (crate::i18n::Locale::Zh, t!("中文")),
                     (crate::i18n::Locale::En, t!("英文")),
                 ];
@@ -10937,15 +11665,32 @@ impl NativeApp {
         let current = Theme::named(self.theme_id, self.mode());
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(180.0, 28.0), egui::Sense::click());
-        if response.hovered() || open {
-            ui.painter()
-                .rect_filled(rect, egui::CornerRadius::same(6), p.surface_inset);
+        if response.clicked() {
+            response.request_focus();
         }
-        if response.has_focus() {
+        let hovered = response.hovered();
+        let corners = egui::CornerRadius::same(6);
+        // Match the boxed Select trigger: bg_base + ring + lit top, with the
+        // open/hover overlays and focus ring from the same control family.
+        ui.painter().rect_filled(rect, corners, p.bg_base);
+        if hovered && !open {
+            ui.painter().rect_filled(rect, corners, p.surface_inset);
+        }
+        if open {
+            ui.painter()
+                .rect_filled(rect, corners, p.surface_inset_hover);
+        }
+        ui.painter().rect_stroke(
+            rect,
+            corners,
+            egui::Stroke::new(1.0, p.elevation_ring),
+            egui::StrokeKind::Inside,
+        );
+        if response.has_focus() && !open {
             ui.painter().rect_stroke(
                 rect,
-                egui::CornerRadius::same(6),
-                egui::Stroke::new(1.5, p.focus_ring),
+                corners,
+                egui::Stroke::new(1.0, p.focus_ring),
                 egui::StrokeKind::Inside,
             );
         }
@@ -10961,20 +11706,27 @@ impl NativeApp {
             theme.medium_font(13.0),
             p.label_primary,
         );
-        Icon::ChevronDown.paint(
+        Icon::ChevronDown.paint_rotated(
             ui.painter(),
             egui::Rect::from_center_size(
-                egui::pos2(rect.right() - 14.0, rect.center().y),
-                egui::Vec2::splat(14.0),
+                egui::pos2(rect.right() - 16.0, rect.center().y),
+                egui::Vec2::splat(16.0),
             ),
-            p.label_tertiary,
+            p.label_secondary,
+            if open { std::f32::consts::PI } else { 0.0 },
         );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("主题")));
-        if response.clicked() {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("主题")));
+        let keyboard_toggle = response.has_focus()
+            && ui.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+            });
+        if response.clicked() || keyboard_toggle {
             if open {
                 egui::Popup::close_id(&ctx, popup_id);
             } else {
                 self.theme_query.clear();
+                self.theme_cursor = 0;
                 egui::Popup::open_id(&ctx, popup_id);
             }
             open = !open;
@@ -10997,6 +11749,8 @@ impl NativeApp {
                 spread: 0,
                 color: p.shadow_far,
             });
+        let mut refocus_trigger = false;
+        let mut close_requested = false;
         egui::Popup::new(popup_id, ctx.clone(), &response, response.layer_id)
             .open_memory(None)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -11005,13 +11759,17 @@ impl NativeApp {
             .frame(frame)
             .show(|ui| {
                 ui.set_width(288.0);
-                TextInput::new(&mut self.theme_query)
+                let search = TextInput::new(&mut self.theme_query)
                     .icon(Icon::Search)
+                    .quiet(true)
                     .placeholder(t!("搜索主题"))
                     .accessible_name(t!("搜索主题"))
                     .id_salt("native-theme-search")
                     .width(288.0)
                     .show(ui);
+                if search.changed() {
+                    self.theme_cursor = 0;
+                }
                 ui.add_space(6.0);
                 let query = self.theme_query.trim().to_lowercase();
                 let matches: Vec<(&'static str, &'static str)> = all_themes()
@@ -11030,72 +11788,128 @@ impl NativeApp {
                             .font(theme.font_id(TextRole::Body))
                             .color(p.label_tertiary),
                     );
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("native-theme-list")
-                    .max_height(312.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for (id, name) in &matches {
-                            let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 28.0),
-                                egui::Sense::click(),
-                            );
-                            let swatch = Theme::named(id, self.mode()).swatch();
-                            if response.hovered() {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    egui::CornerRadius::same(4),
-                                    p.surface_inset,
-                                );
-                            }
-                            let band_rect = egui::Rect::from_min_size(
-                                egui::pos2(rect.left() + 8.0, rect.center().y - 6.0),
-                                egui::vec2(60.0, 12.0),
-                            );
-                            paint_theme_swatch(ui, band_rect, swatch, p.border);
-                            ui.painter().text(
-                                egui::pos2(band_rect.right() + 10.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                *name,
-                                theme.medium_font(13.0),
-                                p.label_primary,
-                            );
-                            let selected = *id == self.theme_id;
-                            if selected {
-                                Icon::Check.paint(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(
-                                        egui::pos2(rect.right() - 16.0, rect.center().y),
-                                        egui::Vec2::splat(14.0),
-                                    ),
-                                    p.label_secondary,
-                                );
-                            }
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::Role::RadioButton,
-                                    true,
-                                    selected,
-                                    *name,
-                                )
-                            });
-                            if response.hovered() {
-                                if self.theme_hover.map(|(hovered, _)| hovered) != Some(*id) {
-                                    self.theme_hover = Some((id, ui.input(|input| input.time)));
-                                }
-                            } else if self.theme_hover.map(|(hovered, _)| hovered) == Some(*id) {
-                                self.theme_hover = None;
-                            }
-                            if response.clicked() {
-                                self.set_theme(id, self.theme_dark);
-                                egui::Popup::close_id(ui.ctx(), popup_id);
-                                self.theme_picker_open = false;
-                            }
+                } else {
+                    self.theme_cursor = self.theme_cursor.min(matches.len() - 1);
+                    let last = matches.len() - 1;
+                    let nav = ui.input_mut(|input| {
+                        if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            Some(self.theme_cursor.saturating_add(1).min(last))
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            Some(self.theme_cursor.saturating_sub(1))
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                            Some(0)
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                            Some(last)
+                        } else {
+                            None
                         }
                     });
+                    if let Some(cursor) = nav {
+                        self.theme_cursor = cursor;
+                    }
+                    let confirm = ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    });
+                    let escape = ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    });
+                    if escape {
+                        close_requested = true;
+                    }
+                    let mut chosen: Option<(&'static str, &'static str)> = if confirm {
+                        matches.get(self.theme_cursor).copied()
+                    } else {
+                        None
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt("native-theme-list")
+                        .max_height(312.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (index, (id, name)) in matches.iter().enumerate() {
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 28.0),
+                                    egui::Sense::click(),
+                                );
+                                if index == self.theme_cursor {
+                                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                }
+                                let swatch = Theme::named(id, self.mode()).swatch();
+                                if response.hovered() || index == self.theme_cursor {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(4),
+                                        p.surface_inset,
+                                    );
+                                }
+                                if index == self.theme_cursor {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        egui::CornerRadius::same(4),
+                                        egui::Stroke::new(2.0, p.focus_ring),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                let band_rect = egui::Rect::from_min_size(
+                                    egui::pos2(rect.left() + 8.0, rect.center().y - 6.0),
+                                    egui::vec2(60.0, 12.0),
+                                );
+                                paint_theme_swatch(ui, band_rect, swatch, p.border);
+                                ui.painter().text(
+                                    egui::pos2(band_rect.right() + 10.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    *name,
+                                    theme.medium_font(13.0),
+                                    p.label_primary,
+                                );
+                                let selected = *id == self.theme_id;
+                                if selected {
+                                    Icon::Check.paint(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(
+                                            egui::pos2(rect.right() - 16.0, rect.center().y),
+                                            egui::Vec2::splat(14.0),
+                                        ),
+                                        p.label_secondary,
+                                    );
+                                }
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::RadioButton,
+                                        true,
+                                        selected,
+                                        *name,
+                                    )
+                                });
+                                if response.hovered() {
+                                    if self.theme_hover.map(|(hovered, _)| hovered) != Some(*id) {
+                                        self.theme_hover = Some((id, ui.input(|input| input.time)));
+                                    }
+                                } else if self.theme_hover.map(|(hovered, _)| hovered) == Some(*id)
+                                {
+                                    self.theme_hover = None;
+                                }
+                                if response.clicked() {
+                                    chosen = Some((id, name));
+                                }
+                            }
+                        });
+                    if let Some((id, _)) = chosen {
+                        self.set_theme(id, self.theme_dark);
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                        self.theme_picker_open = false;
+                        refocus_trigger = true;
+                    }
+                }
             });
+        if close_requested {
+            egui::Popup::close_id(&ctx, popup_id);
+            self.theme_picker_open = false;
+            refocus_trigger = true;
+        }
+        if refocus_trigger {
+            response.request_focus();
+        }
         self.theme_picker_open = egui::Popup::is_id_open(&ctx, popup_id);
         if !self.theme_picker_open {
             self.theme_hover = None;
@@ -11108,9 +11922,6 @@ impl NativeApp {
             return;
         };
         if !self.network {
-            if self.model_configs.value().is_none() {
-                self.model_configs.set(demo_model_configs());
-            }
             if self.session_usage.value().is_none() {
                 self.session_usage.set(demo_session_usage());
             }
@@ -11149,7 +11960,7 @@ impl NativeApp {
                     turn.status = "cancelled".to_owned();
                 }
             }
-            self.toasts.success(&self.ctx, "已取消运行（演示数据）");
+            self.toasts.success(&self.ctx, t!("已取消运行（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -11159,7 +11970,7 @@ impl NativeApp {
             let message = match api.cancel_turn(&id, &turn_id) {
                 Ok(()) => Loaded::Toast {
                     success: true,
-                    message: "已取消运行".to_owned(),
+                    message: t!("已取消运行").to_owned(),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -11186,7 +11997,7 @@ impl NativeApp {
         self.turn_busy = true;
         if !self.network {
             self.turn_busy = false;
-            self.toasts.success(&self.ctx, "已继续运行（演示数据）");
+            self.toasts.success(&self.ctx, t!("已继续运行（演示数据）"));
             return;
         }
         let api = self.api.clone();
@@ -11196,7 +12007,7 @@ impl NativeApp {
             let message = match api.resume_turn(&id, &turn_id) {
                 Ok(()) => Loaded::Toast {
                     success: true,
-                    message: "已继续运行".to_owned(),
+                    message: t!("已继续运行").to_owned(),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -11263,14 +12074,21 @@ impl NativeApp {
         self.load_memories();
         let mut refresh = false;
         ui.horizontal(|ui| {
-            Badge::new(format!(
-                "{} 条记忆",
-                self.memories.value().map(|items| items.len()).unwrap_or(0)
-            ))
-            .show(ui);
+            panel_meta_label(
+                ui,
+                theme,
+                t!("{} 条记忆").replace(
+                    "{}",
+                    &self
+                        .memories
+                        .value()
+                        .map(|items| items.len())
+                        .unwrap_or(0)
+                        .to_string(),
+                ),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if IconButton::new(Icon::Refresh, "刷新记忆")
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Refresh, t!("刷新记忆"))
                     .show(ui)
                     .clicked()
                 {
@@ -11312,8 +12130,8 @@ impl NativeApp {
                 for memory in &memories {
                     egui::Frame::new()
                         .fill(theme.palette.surface_inset)
-                        .corner_radius(egui::CornerRadius::same(theme.radius.button))
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                        .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -11327,12 +12145,11 @@ impl NativeApp {
                                     .show(ui);
                                 ui.label(
                                     RichText::new(memory.key.as_str())
-                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                        .font(theme.font_id(TextRole::Nav))
                                         .color(theme.palette.label_primary),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if IconButton::new(Icon::Trash, "删除记忆")
-                                        .size(ControlSize::Small)
+                                    if crate::widgets::row_danger(Icon::Trash, t!("删除记忆"))
                                         .show(ui)
                                         .clicked()
                                     {
@@ -11340,19 +12157,56 @@ impl NativeApp {
                                     }
                                 });
                             });
-                            ui.label(
-                                RichText::new(crate::modules::truncate(
-                                    memory.content.as_str(),
-                                    220,
-                                ))
-                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                .color(theme.palette.label_secondary),
+                            let expanded_id = ui.make_persistent_id((
+                                "native-memory-expanded",
+                                &memory.id,
+                                &memory.key,
+                            ));
+                            let expanded = ui
+                                .data(|data| data.get_temp::<bool>(expanded_id))
+                                .unwrap_or(false);
+                            let needs_expand = memory.content.chars().count() > 160
+                                || memory.content.lines().count() > 2;
+                            let content = if expanded {
+                                memory.content.clone()
+                            } else {
+                                crate::modules::truncate(memory.content.as_str(), 160)
+                            };
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(content)
+                                        .font(theme.font_id(TextRole::Body))
+                                        .color(theme.palette.label_secondary),
+                                )
+                                .wrap(),
                             );
+                            if needs_expand {
+                                ui.add_space(2.0);
+                                let label = if expanded {
+                                    t!("收起")
+                                } else {
+                                    t!("展开全部")
+                                };
+                                if Button::new(label)
+                                    .icon(if expanded {
+                                        Icon::ChevronUp
+                                    } else {
+                                        Icon::ChevronDown
+                                    })
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Small)
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    ui.data_mut(|data| data.insert_temp(expanded_id, !expanded));
+                                }
+                            }
                             if self.memory_confirm.as_deref() == Some(memory.id.as_str()) {
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("删除这条记忆？")
+                                        RichText::new(t!("删除这条记忆？"))
                                             .font(
                                                 danmo_ui::theme(ui.ctx())
                                                     .font_id(TextRole::Caption),
@@ -11387,7 +12241,7 @@ impl NativeApp {
                 self.memories.set(kept);
                 self.toasts.success(
                     &self.ctx,
-                    format!("已删除记忆「{}」（演示数据）", memory.key),
+                    t!("已删除记忆「{}」（演示数据）").replace("{}", &memory.key),
                 );
                 return;
             }
@@ -11403,7 +12257,7 @@ impl NativeApp {
                 ) {
                     Ok(()) => Loaded::Toast {
                         success: true,
-                        message: format!("已删除记忆「{}」", memory.key),
+                        message: t!("已删除记忆「{}」").replace("{}", &memory.key),
                     },
                     Err(error) => Loaded::Toast {
                         success: false,
@@ -11427,7 +12281,7 @@ impl NativeApp {
                 let message = match result {
                     Ok(()) => Loaded::Toast {
                         success: true,
-                        message: format!("已删除行 {key}"),
+                        message: crate::i18n::fill(t!("已删除行 {key}"), &[("key", key.clone())]),
                     },
                     Err(error) => Loaded::Toast {
                         success: false,
@@ -11446,7 +12300,7 @@ impl NativeApp {
                     rows.into_iter().filter(|row| row.key != key).collect();
                 self.table_rows.set(kept);
             }
-            self.toasts.success(&self.ctx, "已删除行（演示数据）");
+            self.toasts.success(&self.ctx, t!("已删除行（演示数据）"));
         }
     }
 
@@ -11458,7 +12312,7 @@ impl NativeApp {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
-        danmo_ui::widgets::Dialog::new("native-table-row-editor", "表格行")
+        danmo_ui::widgets::Dialog::new("native-table-row-editor", t!("表格行"))
             .width(520.0)
             .show(&ctx, &mut open, |ui| {
                 TextInput::new(key).label("Key").show(ui);
@@ -11474,18 +12328,18 @@ impl NativeApp {
                         .show(ui);
                 }
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if Button::new(t!("取消")).show(ui).clicked() {
-                        cancel = true;
-                    }
-                    if Button::primary(t!("保存"))
-                        .enabled(!key.trim().is_empty())
-                        .show(ui)
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                });
+                match crate::widgets::dialog_footer(
+                    ui,
+                    t!("取消"),
+                    t!("保存"),
+                    !key.trim().is_empty(),
+                    false,
+                    false,
+                ) {
+                    crate::widgets::DialogAction::Cancel => cancel = true,
+                    crate::widgets::DialogAction::Confirm => save = true,
+                    crate::widgets::DialogAction::None => {}
+                }
             });
         let _ = theme;
         if cancel || !open {
@@ -11512,7 +12366,10 @@ impl NativeApp {
                             let message = match result {
                                 Ok(()) => Loaded::Toast {
                                     success: true,
-                                    message: format!("已保存行 {key}"),
+                                    message: crate::i18n::fill(
+                                        t!("已保存行 {key}"),
+                                        &[("key", key.clone())],
+                                    ),
                                 },
                                 Err(error) => Loaded::Toast {
                                     success: false,
@@ -11542,7 +12399,7 @@ impl NativeApp {
                             });
                         }
                         self.table_rows.set(rows);
-                        self.toasts.success(&self.ctx, "已保存行（演示数据）");
+                        self.toasts.success(&self.ctx, t!("已保存行（演示数据）"));
                     }
                 }
                 Err(error) => self.row_error = Some(error.to_string()),
@@ -11559,8 +12416,7 @@ impl NativeApp {
         let mut new_row = false;
         ui.horizontal(|ui| {
             if let Some(table) = &self.table_selected {
-                if IconButton::new(Icon::ChevronLeft, t!("返回表格列表"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::ChevronLeft, t!("返回表格列表"))
                     .show(ui)
                     .clicked()
                 {
@@ -11569,23 +12425,29 @@ impl NativeApp {
                 Badge::new(table.table.as_str()).tone(Tone::Accent).show(ui);
                 Badge::new(table.scope.as_str()).bordered(false).show(ui);
             } else {
-                Badge::new(format!(
-                    "{} 张表",
-                    self.tables.value().map(|items| items.len()).unwrap_or(0)
-                ))
-                .show(ui);
+                panel_meta_label(
+                    ui,
+                    theme,
+                    t!("{} 张表").replace(
+                        "{}",
+                        &self
+                            .tables
+                            .value()
+                            .map(|items| items.len())
+                            .unwrap_or(0)
+                            .to_string(),
+                    ),
+                );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if IconButton::new(Icon::Refresh, "刷新表格")
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Refresh, t!("刷新表格"))
                     .show(ui)
                     .clicked()
                 {
                     refresh = true;
                 }
                 if self.table_selected.is_some() {
-                    if IconButton::new(Icon::Copy, t!("复制表格 JSON"))
-                        .size(ControlSize::Small)
+                    if crate::widgets::row_action(Icon::Copy, t!("复制表格 JSON"))
                         .show(ui)
                         .clicked()
                     {
@@ -11668,8 +12530,9 @@ impl NativeApp {
         }
         TextInput::new(&mut self.tables_filter)
             .icon(Icon::Search)
+            .quiet(true)
             .placeholder(t!("筛选表格"))
-            .accessible_name("筛选表格")
+            .accessible_name(t!("筛选表格"))
             .show(ui);
         ui.add_space(6.0);
         let query = self.tables_filter.trim().to_lowercase();
@@ -11693,7 +12556,7 @@ impl NativeApp {
         }
         let counts: Vec<String> = filtered
             .iter()
-            .map(|table| format!("{} 行", table.count))
+            .map(|table| t!("{} 行").replace("{}", &table.count.to_string()))
             .collect();
         let mut open: Option<TableInfoDto> = None;
         ScrollArea::vertical()
@@ -11743,8 +12606,9 @@ impl NativeApp {
         };
         TextInput::new(&mut self.table_filter)
             .icon(Icon::Search)
+            .quiet(true)
             .placeholder(t!("筛选行"))
-            .accessible_name("筛选行")
+            .accessible_name(t!("筛选行"))
             .show(ui);
         ui.add_space(6.0);
         if rows.is_empty() {
@@ -11825,22 +12689,19 @@ impl NativeApp {
                     .bordered(false)
                     .show(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if IconButton::new(Icon::Trash, t!("删除行"))
-                        .size(ControlSize::Small)
+                    if crate::widgets::row_danger(Icon::Trash, t!("删除行"))
                         .show(ui)
                         .clicked()
                     {
                         delete = true;
                     }
-                    if IconButton::new(Icon::Copy, t!("复制行 JSON"))
-                        .size(ControlSize::Small)
+                    if crate::widgets::row_action(Icon::Copy, t!("复制行 JSON"))
                         .show(ui)
                         .clicked()
                     {
                         copy = true;
                     }
-                    if IconButton::new(Icon::Code, t!("编辑行"))
-                        .size(ControlSize::Small)
+                    if crate::widgets::row_action(Icon::Code, t!("编辑行"))
                         .show(ui)
                         .clicked()
                     {
@@ -11982,9 +12843,13 @@ impl NativeApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("显示 {} / {} 行", view.len(), rows.len()))
-                    .font(theme.font_id(TextRole::Caption))
-                    .color(theme.palette.label_tertiary),
+                RichText::new(
+                    t!("显示 {} / {} 行")
+                        .replace("{}", &view.len().to_string())
+                        .replace("{}", &rows.len().to_string()),
+                )
+                .font(theme.font_id(TextRole::Caption))
+                .color(theme.palette.label_tertiary),
             );
             ui.label(
                 RichText::new(t!("点击表头排序"))
@@ -12091,8 +12956,7 @@ impl NativeApp {
                                     .truncate(),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if IconButton::new(Icon::Copy, t!("复制会话 ID"))
-                                        .size(ControlSize::Small)
+                                    if crate::widgets::row_action(Icon::Copy, t!("复制会话 ID"))
                                         .show(ui)
                                         .clicked()
                                     {
@@ -12640,8 +13504,7 @@ impl NativeApp {
                                         .color(theme.palette.label_secondary),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if IconButton::new(Icon::Refresh, t!("还原"))
-                                            .size(ControlSize::Small)
+                                        if crate::widgets::row_action(Icon::Refresh, t!("还原"))
                                             .show(ui)
                                             .clicked()
                                         {
@@ -12650,8 +13513,7 @@ impl NativeApp {
                                                 change.path.clone(),
                                             );
                                         }
-                                        if IconButton::new(Icon::Check, t!("接受"))
-                                            .size(ControlSize::Small)
+                                        if crate::widgets::row_action(Icon::Check, t!("接受"))
                                             .show(ui)
                                             .clicked()
                                         {
@@ -12660,8 +13522,7 @@ impl NativeApp {
                                                 change.path.clone(),
                                             );
                                         }
-                                        if IconButton::new(Icon::Code, t!("查看 diff"))
-                                            .size(ControlSize::Small)
+                                        if crate::widgets::row_action(Icon::Code, t!("查看 diff"))
                                             .show(ui)
                                             .clicked()
                                         {
@@ -12716,11 +13577,13 @@ impl NativeApp {
                                                 if busy {
                                                     Spinner::new().show(ui);
                                                 }
-                                                if IconButton::new(Icon::Trash, t!("删除"))
-                                                    .size(ControlSize::Small)
-                                                    .enabled(!busy)
-                                                    .show(ui)
-                                                    .clicked()
+                                                if crate::widgets::row_danger(
+                                                    Icon::Trash,
+                                                    t!("删除"),
+                                                )
+                                                .enabled(!busy)
+                                                .show(ui)
+                                                .clicked()
                                                 {
                                                     pending_action =
                                                         Some(PendingUiAction::Delete {
@@ -12728,11 +13591,13 @@ impl NativeApp {
                                                         });
                                                 }
                                                 if item.status == "queued"
-                                                    && IconButton::new(Icon::ArrowUp, t!("插队"))
-                                                        .size(ControlSize::Small)
-                                                        .enabled(!busy)
-                                                        .show(ui)
-                                                        .clicked()
+                                                    && crate::widgets::row_action(
+                                                        Icon::ArrowUp,
+                                                        t!("插队"),
+                                                    )
+                                                    .enabled(!busy)
+                                                    .show(ui)
+                                                    .clicked()
                                                 {
                                                     pending_action = Some(PendingUiAction::Steer {
                                                         id: item.id.clone(),
@@ -12845,6 +13710,38 @@ impl NativeApp {
         Some(doc)
     }
 
+    /// Whether the selected session has a live turn (used by the Plan panel
+    /// to show live progress instead of an Execute action).
+    fn selected_session_running(&self) -> bool {
+        self.selected.as_ref().is_some_and(|id| {
+            self.activity
+                .get(id)
+                .and_then(|activity| activity.running_turn_id.as_ref())
+                .is_some()
+        }) || self
+            .turns
+            .iter()
+            .any(|turn| !turn.nested && turn.status == "running")
+    }
+
+    /// Toggle Plan Mode on the selected session (local state + persisted flag).
+    fn set_plan_mode(&mut self, plan: bool) {
+        if self.plan_mode == plan {
+            return;
+        }
+        self.plan_mode = plan;
+        if let Some(id) = self.selected.clone() {
+            if self.network {
+                let api = self.api.clone();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = api.patch_session(&id, serde_json::json!({ "planMode": plan }));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+
     fn terminal_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let Some(project) = self.current_project() else {
             Notice::info(t!("终端需要项目"))
@@ -12920,8 +13817,7 @@ impl NativeApp {
                 );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if Button::new(t!("重连"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Refresh, t!("重连"))
                     .show(ui)
                     .clicked()
                 {
@@ -12934,31 +13830,27 @@ impl NativeApp {
                 {
                     clear = true;
                 }
-                if IconButton::new(Icon::Stop, t!("中断 (Ctrl+C)"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Stop, t!("中断 (Ctrl+C)"))
                     .enabled(self.terminal.connected)
                     .show(ui)
                     .clicked()
                 {
                     interrupt = true;
                 }
-                if IconButton::new(Icon::Copy, t!("复制输出"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Copy, t!("复制输出"))
                     .show(ui)
                     .clicked()
                 {
                     copy = true;
                 }
                 if !at_bottom
-                    && IconButton::new(Icon::ArrowDown, t!("回到底部"))
-                        .size(ControlSize::Small)
+                    && crate::widgets::row_action(Icon::ArrowDown, t!("回到底部"))
                         .show(ui)
                         .clicked()
                 {
                     self.terminal.scroll_to_bottom();
                 }
-                if IconButton::new(Icon::Search, t!("查找输出"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Search, t!("查找输出"))
                     .selected(self.terminal_find_open)
                     .show(ui)
                     .clicked()
@@ -13010,29 +13902,27 @@ impl NativeApp {
                 |ui| {
                     TextInput::new(&mut self.terminal_find)
                         .icon(Icon::Search)
+                        .quiet(true)
                         .placeholder(t!("查找输出"))
-                        .accessible_name("查找输出")
+                        .accessible_name(t!("查找输出"))
                         .show(ui)
                 },
                 |ui| {
                     ui.horizontal(|ui| {
-                        if IconButton::new(Icon::Close, t!("关闭查找"))
-                            .size(ControlSize::Small)
+                        if crate::widgets::row_action(Icon::Close, t!("关闭查找"))
                             .show(ui)
                             .clicked()
                         {
                             close = true;
                         }
-                        if IconButton::new(Icon::ArrowDown, t!("下一处匹配"))
-                            .size(ControlSize::Small)
+                        if crate::widgets::row_action(Icon::ArrowDown, t!("下一处匹配"))
                             .enabled(!matches.is_empty())
                             .show(ui)
                             .clicked()
                         {
                             next = true;
                         }
-                        if IconButton::new(Icon::ArrowUp, t!("上一处匹配"))
-                            .size(ControlSize::Small)
+                        if crate::widgets::row_action(Icon::ArrowUp, t!("上一处匹配"))
                             .enabled(!matches.is_empty())
                             .show(ui)
                             .clicked()
@@ -13183,9 +14073,10 @@ impl NativeApp {
             ui.add_space(6.0);
         }
         TextInput::new(&mut self.traj_filter)
-            .hint("过滤轨迹")
+            .placeholder(t!("过滤轨迹"))
             .icon(Icon::Search)
-            .accessible_name("过滤轨迹")
+            .quiet(true)
+            .accessible_name(t!("过滤轨迹"))
             .show(ui);
         let mut groups = if self.compose_open {
             Vec::new()
@@ -13280,11 +14171,13 @@ impl NativeApp {
                             );
                         }
                         let seconds = (group.end_ms - group.start_ms).max(0) / 1000;
-                        let tip = format!(
-                            "回合 {} · {} · {} 行",
-                            index + 1,
-                            duration(seconds),
-                            group.rows.len()
+                        let tip = crate::i18n::fill(
+                            t!("回合 {} · {} · {} 行"),
+                            &[
+                                ("", (index + 1).to_string()),
+                                ("", duration(seconds)),
+                                ("", group.rows.len().to_string()),
+                            ],
                         );
                         let response = Tooltip::new(tip.as_str())
                             .show(&response)
@@ -13298,29 +14191,34 @@ impl NativeApp {
         }
 
         ui.horizontal(|ui| {
-            Badge::new(format!("{row_count} 行")).show(ui);
+            Badge::new(crate::i18n::fill(
+                t!("{row_count} 行"),
+                &[("row_count", row_count.to_string())],
+            ))
+            .show(ui);
             let turns = groups
                 .iter()
                 .filter(|group| group.start_ms != i64::MAX)
                 .count();
             if let (Some(start), Some(end)) = (span_start, span_end) {
                 ui.label(
-                    RichText::new(format!(
-                        "{turns} 回合 · {}",
-                        duration((end - start).max(0) / 1000)
-                    ))
+                    RichText::new(
+                        t!("{turns} 回合 · {}")
+                            .replacen("{turns}", &turns.to_string(), 1)
+                            .replacen("{}", &duration((end - start).max(0) / 1000), 1),
+                    )
                     .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                     .color(theme.palette.label_quaternary),
                 );
             }
             if self.traj_fold_tools {
-                Badge::new("工具已折叠").bordered(false).show(ui);
+                Badge::new(t!("工具已折叠")).bordered(false).show(ui);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if self.traj_fold_tools {
-                    "显示工具"
+                    t!("显示工具")
                 } else {
-                    "折叠工具"
+                    t!("折叠工具")
                 };
                 if Button::new(label)
                     .size(ControlSize::Small)
@@ -13329,15 +14227,13 @@ impl NativeApp {
                 {
                     self.traj_fold_tools = !self.traj_fold_tools;
                 }
-                if IconButton::new(Icon::Plus, "放大甘特")
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Plus, t!("放大甘特"))
                     .show(ui)
                     .clicked()
                 {
                     self.traj_zoom = (self.traj_zoom * 1.5).min(12.0);
                 }
-                if IconButton::new(Icon::Minus, "缩小甘特")
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Minus, t!("缩小甘特"))
                     .show(ui)
                     .clicked()
                 {
@@ -13374,7 +14270,7 @@ impl NativeApp {
                         .cloned()
                         .unwrap_or_else(|| (String::new(), String::new()));
                     ui.horizontal(|ui| {
-                        Badge::new(format!("回合 {}", index + 1))
+                        Badge::new(t!("回合 {}").replace("{}", &(index + 1).to_string()))
                             .tone(Tone::Accent)
                             .bordered(false)
                             .show(ui);
@@ -13384,7 +14280,7 @@ impl NativeApp {
                                 .show(ui);
                         }
                         if group.tools > 0 {
-                            Badge::new(format!("{} 工具", group.tools))
+                            Badge::new(t!("{} 工具").replace("{}", &group.tools.to_string()))
                                 .bordered(false)
                                 .show(ui);
                         }
@@ -13415,11 +14311,10 @@ impl NativeApp {
                         .color(theme.palette.label_secondary),
                 );
                 if *staged {
-                    Badge::new("已暂存").show(ui);
+                    Badge::new(t!("已暂存")).show(ui);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if IconButton::new(Icon::ChevronLeft, "返回变更列表")
-                        .size(ControlSize::Small)
+                    if crate::widgets::row_action(Icon::ChevronLeft, t!("返回变更列表"))
                         .show(ui)
                         .clicked()
                     {
@@ -13512,8 +14407,7 @@ impl NativeApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if IconButton::new(Icon::Refresh, "刷新变更")
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Refresh, t!("刷新变更"))
                     .show(ui)
                     .clicked()
                 {
@@ -13566,15 +14460,16 @@ impl NativeApp {
             return None;
         }
         if changes.changes.is_empty() {
-            EmptyState::new(Icon::Check, "工作区干净").show(ui);
+            EmptyState::new(Icon::Check, t!("工作区干净")).show(ui);
             return None;
         }
 
         let mut clicked = None;
         TextInput::new(&mut self.changes_filter)
             .icon(Icon::Search)
+            .quiet(true)
             .placeholder(t!("筛选变更"))
-            .accessible_name("筛选变更")
+            .accessible_name(t!("筛选变更"))
             .show(ui);
         ui.add_space(8.0);
         let query = self.changes_filter.trim().to_lowercase();
@@ -13695,12 +14590,12 @@ impl NativeApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("远程")
+                        RichText::new(t!("远程"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(theme.palette.label_tertiary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Button::new("添加远程")
+                        if Button::new(t!("添加远程"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -13724,12 +14619,12 @@ impl NativeApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("凭据")
+                        RichText::new(t!("凭据"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(theme.palette.label_tertiary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Button::new("添加凭据")
+                        if Button::new(t!("添加凭据"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
@@ -13748,15 +14643,14 @@ impl NativeApp {
                                 .color(theme.palette.label_secondary),
                         );
                         Badge::new(if cred.has_token {
-                            "已存 token"
+                            t!("已存 token")
                         } else {
-                            "无 token"
+                            t!("无 token")
                         })
                         .bordered(false)
                         .show(ui);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if IconButton::new(Icon::Trash, "删除凭据")
-                                .size(ControlSize::Small)
+                            if crate::widgets::row_danger(Icon::Trash, t!("删除凭据"))
                                 .show(ui)
                                 .clicked()
                             {
@@ -13767,7 +14661,7 @@ impl NativeApp {
                     if self.cred_delete.as_deref() == Some(cred.host.as_str()) {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("删除该凭据？")
+                                RichText::new(t!("删除该凭据？"))
                                     .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                                     .color(theme.palette.label_secondary),
                             );
@@ -13794,7 +14688,7 @@ impl NativeApp {
                                         let message = match result {
                                             Ok(()) => Loaded::Toast {
                                                 success: true,
-                                                message: "已删除凭据".to_owned(),
+                                                message: t!("已删除凭据").to_owned(),
                                             },
                                             Err(error) => Loaded::Toast {
                                                 success: false,
@@ -13808,7 +14702,7 @@ impl NativeApp {
                                         ctx.request_repaint();
                                     });
                                 } else {
-                                    self.toasts.success(&self.ctx, "已删除凭据（演示数据）");
+                                    self.toasts.success(&self.ctx, t!("已删除凭据（演示数据）"));
                                 }
                             }
                         });
@@ -13821,7 +14715,7 @@ impl NativeApp {
             let mut open = self.commit_open;
             let mut commit = false;
             let mut cancel = false;
-            danmo_ui::widgets::Dialog::new("native-git-commit", "提交变更")
+            danmo_ui::widgets::Dialog::new("native-git-commit", t!("提交变更"))
                 .width(440.0)
                 .show(&ui.ctx().clone(), &mut open, |ui| {
                     let staged_count = self
@@ -13836,14 +14730,17 @@ impl NativeApp {
                         })
                         .unwrap_or(0);
                     ui.horizontal(|ui| {
-                        Badge::new(format!("{staged_count} 已暂存"))
-                            .tone(if staged_count > 0 {
-                                Tone::Success
-                            } else {
-                                Tone::Warning
-                            })
-                            .bordered(false)
-                            .show(ui);
+                        Badge::new(crate::i18n::fill(
+                            t!("{staged_count} 已暂存"),
+                            &[("staged_count", staged_count.to_string())],
+                        ))
+                        .tone(if staged_count > 0 {
+                            Tone::Success
+                        } else {
+                            Tone::Warning
+                        })
+                        .bordered(false)
+                        .show(ui);
                         if staged_count == 0 {
                             ui.label(
                                 RichText::new(t!("先暂存要提交的文件"))
@@ -13858,18 +14755,18 @@ impl NativeApp {
                         .multiline(3)
                         .show(ui);
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if Button::new(t!("取消")).show(ui).clicked() {
-                            cancel = true;
-                        }
-                        if Button::primary(t!("提交"))
-                            .enabled(!self.commit_message.trim().is_empty())
-                            .show(ui)
-                            .clicked()
-                        {
-                            commit = true;
-                        }
-                    });
+                    match crate::widgets::dialog_footer(
+                        ui,
+                        t!("取消"),
+                        t!("提交"),
+                        !self.commit_message.trim().is_empty(),
+                        false,
+                        false,
+                    ) {
+                        crate::widgets::DialogAction::Cancel => cancel = true,
+                        crate::widgets::DialogAction::Confirm => commit = true,
+                        crate::widgets::DialogAction::None => {}
+                    }
                 });
             if cancel || !open {
                 self.commit_open = false;
@@ -13892,28 +14789,31 @@ impl NativeApp {
         let mut save = false;
         let mut cancel = false;
         let (name, url) = &mut self.remote_form;
-        danmo_ui::widgets::Dialog::new("native-git-remote", "添加远程")
+        danmo_ui::widgets::Dialog::new("native-git-remote", t!("添加远程"))
             .width(440.0)
             .show(&ctx, &mut open, |ui| {
-                TextInput::new(name).label("名称").hint("origin").show(ui);
+                TextInput::new(name)
+                    .label(t!("名称"))
+                    .hint("origin")
+                    .show(ui);
                 ui.add_space(6.0);
                 TextInput::new(url)
                     .label("URL")
                     .hint("https://github.com/org/repo.git")
                     .show(ui);
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if Button::new(t!("取消")).show(ui).clicked() {
-                        cancel = true;
-                    }
-                    if Button::primary(t!("保存"))
-                        .enabled(!name.trim().is_empty() && !url.trim().is_empty())
-                        .show(ui)
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                });
+                match crate::widgets::dialog_footer(
+                    ui,
+                    t!("取消"),
+                    t!("保存"),
+                    !name.trim().is_empty() && !url.trim().is_empty(),
+                    false,
+                    false,
+                ) {
+                    crate::widgets::DialogAction::Cancel => cancel = true,
+                    crate::widgets::DialogAction::Confirm => save = true,
+                    crate::widgets::DialogAction::None => {}
+                }
             });
         if cancel || !open {
             self.remote_open = false;
@@ -13940,7 +14840,7 @@ impl NativeApp {
                         ctx.request_repaint();
                     });
                 } else {
-                    self.toasts.success(&self.ctx, "已添加远程（演示数据）");
+                    self.toasts.success(&self.ctx, t!("已添加远程（演示数据）"));
                 }
             }
         }
@@ -13955,7 +14855,7 @@ impl NativeApp {
         let mut save = false;
         let mut cancel = false;
         let (host, username, token) = &mut self.cred_form;
-        danmo_ui::widgets::Dialog::new("native-git-cred", "添加凭据")
+        danmo_ui::widgets::Dialog::new("native-git-cred", t!("添加凭据"))
             .width(440.0)
             .show(&ctx, &mut open, |ui| {
                 TextInput::new(host)
@@ -13963,22 +14863,22 @@ impl NativeApp {
                     .hint("github.com")
                     .show(ui);
                 ui.add_space(6.0);
-                TextInput::new(username).label("用户名").show(ui);
+                TextInput::new(username).label(t!("用户名")).show(ui);
                 ui.add_space(6.0);
                 TextInput::new(token).label("Token").show(ui);
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if Button::new(t!("取消")).show(ui).clicked() {
-                        cancel = true;
-                    }
-                    if Button::primary(t!("保存"))
-                        .enabled(!host.trim().is_empty() && !token.trim().is_empty())
-                        .show(ui)
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                });
+                match crate::widgets::dialog_footer(
+                    ui,
+                    t!("取消"),
+                    t!("保存"),
+                    !host.trim().is_empty() && !token.trim().is_empty(),
+                    false,
+                    false,
+                ) {
+                    crate::widgets::DialogAction::Cancel => cancel = true,
+                    crate::widgets::DialogAction::Confirm => save = true,
+                    crate::widgets::DialogAction::None => {}
+                }
             });
         if cancel || !open {
             self.cred_open = false;
@@ -13996,7 +14896,7 @@ impl NativeApp {
                         let message = match result {
                             Ok(()) => Loaded::Toast {
                                 success: true,
-                                message: "已保存凭据".to_owned(),
+                                message: t!("已保存凭据").to_owned(),
                             },
                             Err(error) => Loaded::Toast {
                                 success: false,
@@ -14010,7 +14910,7 @@ impl NativeApp {
                         ctx.request_repaint();
                     });
                 } else {
-                    self.toasts.success(&self.ctx, "已保存凭据（演示数据）");
+                    self.toasts.success(&self.ctx, t!("已保存凭据（演示数据）"));
                 }
             }
         }
@@ -14032,7 +14932,7 @@ impl NativeApp {
                 format!("{draft}\n\n{prompt}")
             };
             self.refocus_composer = true;
-            self.toasts.success(&self.ctx, "元素批注已填入输入框");
+            self.toasts.success(&self.ctx, t!("元素批注已填入输入框"));
         }
     }
 
@@ -14139,16 +15039,14 @@ impl NativeApp {
                     .color(theme.palette.label_secondary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if IconButton::new(Icon::Refresh, "刷新文件")
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Refresh, t!("刷新文件"))
                     .show(ui)
                     .clicked()
                 {
                     header_action = Some(FileUiAction::Refresh);
                 }
                 if !self.files_path.is_empty()
-                    && IconButton::new(Icon::ChevronUp, "上一级")
-                        .size(ControlSize::Small)
+                    && crate::widgets::row_action(Icon::ChevronUp, t!("上一级"))
                         .show(ui)
                         .clicked()
                 {
@@ -14162,8 +15060,9 @@ impl NativeApp {
         }
         TextInput::new(&mut self.files_filter)
             .icon(Icon::Search)
+            .quiet(true)
             .placeholder(t!("筛选文件"))
-            .accessible_name("筛选文件")
+            .accessible_name(t!("筛选文件"))
             .show(ui);
         ui.add_space(8.0);
 
@@ -14223,6 +15122,7 @@ impl NativeApp {
                         .icon(icon)
                         .trailing(trailing.as_str())
                         .selected(selected.as_deref() == Some(node.path.as_str()))
+                        .neutral_selected(true)
                         .show(ui)
                         .clicked()
                     {
@@ -14319,15 +15219,13 @@ impl NativeApp {
             )
             .on_hover_text(selected.as_str());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if IconButton::new(Icon::Close, t!("关闭文件"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Close, t!("关闭文件"))
                     .show(ui)
                     .clicked()
                 {
                     close = true;
                 }
-                if IconButton::new(Icon::Copy, t!("复制路径"))
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Copy, t!("复制路径"))
                     .show(ui)
                     .clicked()
                 {
@@ -14336,8 +15234,7 @@ impl NativeApp {
                 }
                 if !editing
                     && can_copy
-                    && IconButton::new(Icon::Copy, t!("复制内容"))
-                        .size(ControlSize::Small)
+                    && crate::widgets::row_action(Icon::Copy, t!("复制内容"))
                         .show(ui)
                         .clicked()
                 {
@@ -14370,8 +15267,7 @@ impl NativeApp {
                 }
                 if !editing
                     && html
-                    && IconButton::new(Icon::ExternalLink, t!("在浏览器中打开"))
-                        .size(ControlSize::Small)
+                    && crate::widgets::row_action(Icon::ExternalLink, t!("在浏览器中打开"))
                         .show(ui)
                         .clicked()
                 {
@@ -14385,11 +15281,7 @@ impl NativeApp {
                         } else {
                             (Icon::Code, t!("查看源码"))
                         };
-                        if IconButton::new(icon, label)
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                        {
+                        if crate::widgets::row_action(icon, label).show(ui).clicked() {
                             *show_source = !*show_source;
                         }
                     }
@@ -14399,8 +15291,7 @@ impl NativeApp {
                         .file_preview
                         .as_ref()
                         .is_some_and(|preview| preview.editable_text())
-                    && IconButton::new(Icon::Edit, t!("编辑文件"))
-                        .size(ControlSize::Small)
+                    && crate::widgets::row_action(Icon::Edit, t!("编辑文件"))
                         .show(ui)
                         .clicked()
                 {
@@ -14605,7 +15496,10 @@ impl NativeApp {
                     let message = match api.write_file(&project, &path, &content) {
                         Ok(()) => Loaded::Toast {
                             success: true,
-                            message: format!("已保存 {path}"),
+                            message: crate::i18n::fill(
+                                t!("已保存 {path}"),
+                                &[("path", path.clone())],
+                            ),
                         },
                         Err(error) => Loaded::Toast {
                             success: false,
@@ -14626,7 +15520,7 @@ impl NativeApp {
                         ..Default::default()
                     },
                 ));
-                self.toasts.success(&self.ctx, "已保存（演示数据）");
+                self.toasts.success(&self.ctx, t!("已保存（演示数据）"));
             }
         }
     }
@@ -14670,233 +15564,411 @@ impl NativeApp {
         };
         let percent = (fraction * 100.0).round() as i64;
         let all_done = total > 0 && finished == total;
-        let active: Vec<&crate::plan::PlanTodo> = plan
-            .todos
-            .iter()
-            .filter(|todo| !crate::plan::is_finished(&todo.status))
-            .collect();
-        let done: Vec<&crate::plan::PlanTodo> = plan
-            .todos
-            .iter()
-            .filter(|todo| crate::plan::is_finished(&todo.status))
-            .collect();
-        let finished_title = format!("{} · {}", t!("已完成 / 已取消"), done.len());
-        let mut prefill = None;
+        let busy = self.selected_session_running();
+        let show_footer = !all_done;
+        let footer_height = if show_footer { 52.0 } else { 0.0 };
+
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_rect(full, Sense::hover());
+        let body_rect = egui::Rect::from_min_max(
+            full.min,
+            egui::pos2(full.max.x, (full.max.y - footer_height).max(full.min.y)),
+        );
+        let copy_text = plan_copy_text(plan);
+        let execute_text = plan_execute_prefill(plan);
         let mut copy = false;
+        let mut execute = false;
+        let expanded_id = ui.make_persistent_id("native-plan-content-expanded");
+
+        let mut body_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(body_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
         ScrollArea::vertical()
             .id_salt("native-plan-panel")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show(&mut body_ui, |ui| {
                 ui.set_width(ui.available_width());
-                if !plan.name.is_empty() {
-                    ui.label(
-                        RichText::new(plan.name.as_str())
-                            .font(theme.font_id(TextRole::Title))
-                            .strong()
-                            .color(theme.palette.label_primary),
-                    );
-                    ui.add_space(2.0);
-                }
-                if !plan.overview.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(plan.overview.as_str())
-                                .font(theme.font_id(TextRole::Caption))
-                                .color(theme.palette.label_tertiary),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(6.0);
-                }
-                ui.horizontal(|ui| {
-                    Badge::new(if all_done {
-                        t!("已完成")
-                    } else if running > 0 {
-                        t!("进行中")
-                    } else {
-                        t!("待开始")
-                    })
-                    .tone(if all_done {
-                        Tone::Success
-                    } else if running > 0 {
-                        Tone::Accent
-                    } else {
-                        Tone::Neutral
-                    })
-                    .bordered(false)
-                    .show(ui);
-                    if !plan.updated_at.is_empty() {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} {}",
-                                t!("更新"),
-                                relative_time(Some(plan.updated_at.as_str()))
-                            ))
-                            .font(theme.font_id(TextRole::Caption))
-                            .color(theme.palette.label_quaternary),
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{percent}%"))
-                                .font(theme.font_id(TextRole::MonoSmall))
-                                .color(theme.palette.label_secondary),
-                        );
-                    });
-                });
-                // While work remains: progress + non-zero breakdown. Once done,
-                // the badge and 100% already say it — no bar, zero chips or notice.
-                if !all_done {
-                    ui.add_space(6.0);
-                    Progress::new(fraction).show(ui);
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if completed > 0 {
-                            Badge::new(format!("{} {}", t!("完成"), completed))
-                                .tone(Tone::Success)
-                                .bordered(false)
-                                .show(ui);
+                let expanded = ui
+                    .data(|data| data.get_temp::<bool>(expanded_id))
+                    .unwrap_or(false);
+                plan_section_label(ui, theme, t!("计划详情"));
+                ui.add_space(4.0);
+                let mut toggle_expanded = false;
+                let preview_max = (full.height() * 0.3).clamp(160.0, 260.0);
+                egui::Frame::new()
+                    .fill(theme.palette.bg_base)
+                    .stroke(Stroke::new(1.0, theme.palette.border_hairline))
+                    .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (status_label, tone, pulse) = if all_done {
+                                (t!("已完成"), Tone::Success, false)
+                            } else if running > 0 {
+                                (t!("进行中"), Tone::Accent, true)
+                            } else {
+                                (t!("待开始"), Tone::Neutral, false)
+                            };
+                            plan_status_label(ui, theme, status_label, tone, pulse);
+                            if !plan.updated_at.is_empty() {
+                                let updated = relative_time(Some(plan.updated_at.as_str()));
+                                if !updated.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("{} {}", t!("更新"), updated))
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(theme.palette.label_quaternary),
+                                    );
+                                }
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if crate::widgets::row_action(Icon::Copy, t!("复制计划"))
+                                    .tooltip(t!("复制计划"))
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    copy = true;
+                                }
+                            });
+                        });
+                        if !plan.name.is_empty() {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(plan.name.as_str())
+                                        .font(theme.font_id(TextRole::Title))
+                                        .strong()
+                                        .color(theme.palette.label_primary),
+                                )
+                                .wrap(),
+                            );
                         }
-                        if running > 0 {
-                            Badge::new(format!("{} {}", t!("进行"), running))
-                                .tone(Tone::Accent)
-                                .bordered(false)
-                                .show(ui);
+                        if !plan.overview.is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(plan.overview.as_str())
+                                        .font(theme.font_id(TextRole::Body))
+                                        .color(theme.palette.label_secondary),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if !plan.plan.is_empty() {
+                            ui.add_space(10.0);
+                            let (rule, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 1.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rule,
+                                egui::CornerRadius::ZERO,
+                                theme.palette.border_hairline,
+                            );
+                            ui.add_space(10.0);
+                            let overflow =
+                                plan_content_preview(ui, theme, plan, preview_max, expanded);
+                            if overflow {
+                                ui.add_space(4.0);
+                                if plan_expand_toggle(ui, theme, expanded) {
+                                    toggle_expanded = true;
+                                }
+                            }
+                        }
+                    });
+                if toggle_expanded {
+                    ui.data_mut(|data| data.insert_temp(expanded_id, !expanded));
+                }
+
+                if total > 0 {
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!("{} · {}", t!("计划待办"), total))
+                                .font(theme.medium_font(11.0))
+                                .color(theme.palette.label_tertiary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} / {} {} · {}%",
+                                    finished,
+                                    total,
+                                    t!("步已完成"),
+                                    percent
+                                ))
+                                .font(theme.medium_font(11.0))
+                                .color(theme.palette.label_tertiary),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    if !all_done {
+                        plan_progress_bar(ui, theme, &plan.todos, percent);
+                        let categories = [completed > 0, running > 0, pending > 0, cancelled > 0]
+                            .iter()
+                            .filter(|present| **present)
+                            .count();
+                        if categories > 1 {
+                            ui.add_space(7.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                if completed > 0 {
+                                    plan_legend_item(
+                                        ui,
+                                        theme,
+                                        theme.palette.success,
+                                        format!("{} {}", t!("完成"), completed),
+                                    );
+                                }
+                                if running > 0 {
+                                    plan_legend_item(
+                                        ui,
+                                        theme,
+                                        theme.palette.accent,
+                                        format!("{} {}", t!("进行"), running),
+                                    );
+                                }
+                                if pending > 0 {
+                                    plan_legend_item(
+                                        ui,
+                                        theme,
+                                        theme.palette.label_tertiary,
+                                        format!("{} {}", t!("未开始"), pending),
+                                    );
+                                }
+                                if cancelled > 0 {
+                                    plan_legend_item(
+                                        ui,
+                                        theme,
+                                        theme.palette.label_quaternary,
+                                        format!("{} {}", t!("取消"), cancelled),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let active_rows: Vec<&crate::plan::PlanTodo> = plan
+                        .todos
+                        .iter()
+                        .filter(|todo| todo.status == "in_progress")
+                        .collect();
+                    let pending_rows: Vec<&crate::plan::PlanTodo> = plan
+                        .todos
+                        .iter()
+                        .filter(|todo| todo.status == "pending")
+                        .collect();
+                    let finished_rows: Vec<&crate::plan::PlanTodo> = plan
+                        .todos
+                        .iter()
+                        .filter(|todo| crate::plan::is_finished(&todo.status))
+                        .collect();
+                    let mixed_active = running > 0 && pending > 0;
+                    if running > 0 {
+                        if mixed_active {
+                            plan_group_label(ui, theme, t!("进行中"), running);
+                        }
+                        for todo in &active_rows {
+                            self.plan_todo_row(ui, theme, todo);
                         }
                         if pending > 0 {
-                            Badge::new(format!("{} {}", t!("待办"), pending))
-                                .tone(Tone::Neutral)
-                                .bordered(false)
-                                .show(ui);
+                            ui.add_space(6.0);
                         }
-                        if cancelled > 0 {
-                            Badge::new(format!("{} {}", t!("取消"), cancelled))
-                                .tone(Tone::Warning)
-                                .bordered(false)
-                                .show(ui);
+                    }
+                    if pending > 0 {
+                        if mixed_active {
+                            plan_group_label(ui, theme, t!("未开始"), pending);
                         }
-                    });
-                }
-                ui.add_space(10.0);
-                for todo in &active {
-                    self.plan_todo_row(ui, theme, todo);
-                }
-                if !done.is_empty() {
-                    Collapse::new("native-plan-finished", finished_title.as_str())
-                        .open(false)
-                        .show(ui, |ui| {
-                            for todo in &done {
-                                self.plan_todo_row(ui, theme, todo);
-                            }
-                        });
-                }
-                if !plan.plan.is_empty() {
-                    ui.add_space(10.0);
-                    Collapse::new("native-plan-body", t!("计划详情"))
-                        .open(false)
-                        .show(ui, |ui| {
-                            MarkdownView::new(plan.plan.clone())
-                                .selectable(true)
-                                .show(ui);
-                        });
+                        for todo in &pending_rows {
+                            self.plan_todo_row(ui, theme, todo);
+                        }
+                    }
+                    if !finished_rows.is_empty() {
+                        ui.add_space(6.0);
+                        let finished_title = if cancelled > 0 {
+                            format!("{} · {}", t!("已完成 / 已取消"), finished_rows.len())
+                        } else {
+                            format!("{} · {}", t!("已完成"), finished_rows.len())
+                        };
+                        plan_disclosure(
+                            ui,
+                            theme,
+                            "native-plan-finished",
+                            finished_title.as_str(),
+                            false,
+                            |ui| {
+                                for todo in &finished_rows {
+                                    self.plan_todo_row(ui, theme, todo);
+                                }
+                            },
+                        );
+                    }
                 }
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let execute = if all_done {
-                        Button::new(t!("填入输入框"))
-                    } else {
-                        Button::primary(t!("填入输入框"))
-                    };
-                    if execute
-                        .icon(Icon::Edit)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        prefill = Some(plan_prefill(plan));
-                    }
-                    if Button::new(t!("复制计划"))
-                        .icon(Icon::Copy)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        copy = true;
-                    }
-                });
             });
+
         if copy {
-            self.ctx.copy_text(plan_prefill(plan));
+            self.ctx.copy_text(copy_text);
             self.toasts.success(&self.ctx, t!("已复制计划"));
         }
-        prefill
+
+        if show_footer {
+            let footer_rect = egui::Rect::from_min_max(
+                egui::pos2(full.min.x, full.max.y - footer_height),
+                full.max,
+            );
+            let mut footer_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(footer_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            footer_ui.set_width(full.width());
+            footer_ui.painter().rect_filled(
+                egui::Rect::from_min_size(footer_rect.min, egui::vec2(footer_rect.width(), 1.0)),
+                egui::CornerRadius::ZERO,
+                theme.palette.border_hairline,
+            );
+            footer_ui.add_space(10.0);
+            if busy {
+                egui::Frame::new()
+                    .fill(theme.palette.bg_base)
+                    .stroke(Stroke::new(1.0, theme.palette.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(theme.radius.control))
+                    .inner_margin(Margin::symmetric(12, 0))
+                    .show(&mut footer_ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_height(32.0);
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (slot, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            danmo_ui::widgets::pulse_dot(
+                                ui,
+                                slot.center(),
+                                theme.palette.accent,
+                                3.0,
+                            );
+                            ui.label(
+                                RichText::new(t!("Agent 运行中"))
+                                    .font(theme.font_id(TextRole::Nav))
+                                    .color(theme.palette.label_secondary),
+                            );
+                        });
+                    });
+            } else if Button::primary(t!("执行计划"))
+                .icon(Icon::Play)
+                .size(ControlSize::Large)
+                .full_width()
+                .enabled(!execute_text.is_empty())
+                .tooltip(t!("退出计划模式并将计划填入输入框"))
+                .show(&mut footer_ui)
+                .clicked()
+            {
+                execute = true;
+            }
+        }
+
+        if execute {
+            self.set_plan_mode(false);
+            self.refocus_composer = true;
+            return Some(execute_text);
+        }
+        None
     }
 
     /// One plan step: status glyph + body-size content. The running step gets
-    /// an accent wash so the eye lands on the work in hand; finished steps
-    /// strike through and drop a text level.
+    /// an accent wash and border so the eye lands on the work in hand; finished
+    /// steps strike through and drop a text level.
     fn plan_todo_row(&self, ui: &mut egui::Ui, theme: &Theme, todo: &crate::plan::PlanTodo) {
         let running = todo.status == "in_progress";
         let finished = crate::plan::is_finished(&todo.status);
-        egui::Frame::new()
-            .fill(if running {
-                theme.palette.accent_tint
-            } else {
-                egui::Color32::TRANSPARENT
-            })
-            .corner_radius(egui::CornerRadius::same(theme.radius.button))
-            .inner_margin(Margin::symmetric(6, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    let (slot, mark) =
-                        ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
-                    let center = slot.center();
-                    match todo.status.as_str() {
-                        "completed" => Icon::Check.paint(
+        let frame = if running {
+            egui::Frame::new()
+                .fill(theme.palette.accent_tint)
+                .stroke(Stroke::new(1.0, theme.palette.accent_border))
+                .corner_radius(egui::CornerRadius::same(theme.radius.control))
+                .inner_margin(Margin::symmetric(8, 8))
+        } else {
+            egui::Frame::new()
+                .fill(egui::Color32::TRANSPARENT)
+                .inner_margin(Margin::symmetric(8, 5))
+        };
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (slot, mark) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                let center = slot.center();
+                match todo.status.as_str() {
+                    "completed" => {
+                        ui.painter()
+                            .circle_filled(center, 8.0, theme.palette.success);
+                        Icon::Check.paint(
                             ui.painter(),
-                            egui::Rect::from_center_size(center, egui::Vec2::splat(12.0)),
-                            theme.palette.success,
-                        ),
-                        "in_progress" => {
-                            danmo_ui::widgets::pulse_dot(ui, center, theme.palette.accent, 3.0)
-                        }
-                        "cancelled" => Icon::Close.paint(
+                            egui::Rect::from_center_size(center, Vec2::splat(11.0)),
+                            theme.palette.ink_on(theme.palette.success),
+                        );
+                    }
+                    "in_progress" => {
+                        ui.painter().circle_stroke(
+                            center,
+                            6.5,
+                            Stroke::new(1.5, theme.palette.accent),
+                        );
+                        danmo_ui::widgets::pulse_dot(ui, center, theme.palette.accent, 3.0);
+                    }
+                    "cancelled" => {
+                        ui.painter().circle_stroke(
+                            center,
+                            6.5,
+                            Stroke::new(1.5, theme.palette.label_quaternary),
+                        );
+                        Icon::Close.paint(
                             ui.painter(),
-                            egui::Rect::from_center_size(center, egui::Vec2::splat(10.0)),
+                            egui::Rect::from_center_size(center, Vec2::splat(9.0)),
                             theme.palette.label_quaternary,
-                        ),
-                        _ => {
-                            ui.painter().circle_stroke(
-                                center,
-                                4.5,
-                                Stroke::new(1.5, theme.palette.label_tertiary),
-                            );
-                        }
+                        );
                     }
-                    mark.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Label,
-                            true,
-                            format!("{} {}", todo_label(&todo.status), todo.content),
-                        )
-                    });
-                    let color = if todo.status == "cancelled" {
-                        theme.palette.label_quaternary
-                    } else if finished {
-                        theme.palette.label_tertiary
-                    } else {
-                        theme.palette.label_secondary
-                    };
-                    let mut text = RichText::new(todo.content.as_str())
-                        .font(theme.font_id(TextRole::Body))
-                        .color(color);
-                    if finished {
-                        text = text.strikethrough();
+                    _ => {
+                        ui.painter().circle_stroke(
+                            center,
+                            6.5,
+                            Stroke::new(1.5, theme.palette.label_tertiary),
+                        );
                     }
-                    ui.add(egui::Label::new(text).wrap());
+                }
+                mark.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        true,
+                        format!("{} {}", todo_label(&todo.status), todo.content),
+                    )
                 });
+                let color = if todo.status == "cancelled" {
+                    theme.palette.label_quaternary
+                } else if finished {
+                    theme.palette.label_tertiary
+                } else {
+                    theme.palette.label_primary
+                };
+                let mut text = RichText::new(todo.content.as_str())
+                    .font(theme.font_id(TextRole::Body))
+                    .color(color);
+                if finished {
+                    text = text.strikethrough();
+                }
+                if running {
+                    text = text.strong();
+                }
+                ui.add(egui::Label::new(text).wrap());
             });
+        });
         ui.add_space(2.0);
     }
 }
@@ -14980,30 +16052,499 @@ fn split_model_effort(model: &str) -> (String, Option<String>) {
     }
 }
 
+fn horizontal_hairline(ui: &mut egui::Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::ZERO, color);
+}
+
+fn panel_meta_label(ui: &mut egui::Ui, theme: &Theme, text: impl Into<String>) -> egui::Response {
+    ui.label(
+        RichText::new(text.into())
+            .font(theme.font_id(TextRole::Caption))
+            .color(theme.palette.label_secondary),
+    )
+}
+
+/// Shared 28pt rhythm for fold, thinking and capability rows. These are
+/// timeline content, not independent buttons or cards.
+fn timeline_activity_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: Icon,
+    label: &str,
+    interactive: bool,
+    open: bool,
+    mono: bool,
+) -> (egui::Response, bool) {
+    let sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), sense);
+    let hovered = interactive && response.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(theme.radius.button),
+            theme.palette.surface_inset_hover,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            egui::CornerRadius::same(theme.radius.button),
+            Stroke::new(2.0, theme.palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    icon.paint(
+        ui.painter(),
+        icon_rect,
+        if open || hovered {
+            theme.palette.label_secondary
+        } else {
+            theme.palette.label_quaternary
+        },
+    );
+    let color = if open || hovered {
+        theme.palette.label_secondary
+    } else {
+        theme.palette.label_tertiary
+    };
+    let font = if mono {
+        theme.font_id(TextRole::MonoSmall)
+    } else {
+        theme.font_id(TextRole::Caption)
+    };
+    let galley = crate::modules::ellipsized(ui, label, font, color, (rect.width() - 30.0).max(0.0));
+    ui.painter().galley(
+        egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    let key_activate = interactive
+        && response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        });
+    if interactive {
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, open, label.to_owned())
+        });
+        (
+            response.on_hover_cursor(egui::CursorIcon::PointingHand),
+            key_activate,
+        )
+    } else {
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.to_owned()));
+        (response, false)
+    }
+}
+
+fn plan_section_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(label)
+                .font(theme.medium_font(11.0))
+                .color(theme.palette.label_tertiary),
+        );
+    });
+}
+
+/// Render the plan body inside a measured viewport. Collapsed previews stop at
+/// `max_height` with a soft bottom fade; the returned bool tells the caller
+/// whether a Show all / Collapse control is needed.
+fn plan_content_preview(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    plan: &PlanDoc,
+    max_height: f32,
+    expanded: bool,
+) -> bool {
+    let viewport = ScrollArea::vertical()
+        .id_salt("native-plan-content-preview")
+        .max_height(if expanded { 100_000.0 } else { max_height })
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .scroll_source(egui::scroll_area::ScrollSource::NONE)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            MarkdownView::new(plan.plan.clone())
+                .selectable(true)
+                .compact(true)
+                .show(ui);
+        });
+    let overflow = viewport.content_size.y > max_height + 0.5;
+    if overflow && !expanded {
+        let rect = viewport.inner_rect;
+        let fade_height = 28.0_f32.min(rect.height() * 0.5);
+        if fade_height > 1.0 {
+            let fade = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - fade_height),
+                rect.max,
+            );
+            let bg = theme.palette.bg_base;
+            let clear = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(fade.left_top(), clear);
+            mesh.colored_vertex(fade.right_top(), clear);
+            mesh.colored_vertex(fade.right_bottom(), bg);
+            mesh.colored_vertex(fade.left_bottom(), bg);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
+    }
+    overflow
+}
+
+fn plan_expand_toggle(ui: &mut egui::Ui, theme: &Theme, expanded: bool) -> bool {
+    let label = if expanded {
+        t!("收起")
+    } else {
+        t!("展开全部")
+    };
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let keyboard = response.has_focus()
+        && ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let hover_t = danmo_ui::widgets::motion::hover(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        theme.motion.hover,
+    );
+    if hover_t > 0.0 {
+        let color = theme.palette.surface_inset_hover;
+        let fill = egui::Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            (color.a() as f32 * hover_t).round().clamp(0.0, 255.0) as u8,
+        );
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(theme.radius.button), fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(theme.radius.button),
+            Stroke::new(2.0, theme.palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if response.hovered() {
+        theme.palette.label_secondary
+    } else {
+        theme.palette.label_tertiary
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme.medium_font(11.0), color);
+    let label_width = galley.size().x;
+    let chevron = 10.0;
+    let gap = 5.0;
+    let total_width = label_width + gap + chevron;
+    let left = rect.center().x - total_width / 2.0;
+    let center_y = rect.center().y;
+    ui.painter().galley(
+        egui::pos2(left, center_y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    Icon::ChevronDown.paint_rotated(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(left + label_width + gap + chevron / 2.0, center_y),
+            Vec2::splat(chevron),
+        ),
+        color,
+        if expanded { std::f32::consts::PI } else { 0.0 },
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.clicked() || keyboard
+}
+
+/// Status line in the plan summary card: a colored dot (pulsing while work is
+/// live) plus a 13/530 label, quieter than stacking badges.
+fn effort_label(effort: &str) -> &'static str {
+    match effort {
+        "off" => t!("关闭"),
+        "low" => t!("低"),
+        "medium" => t!("中"),
+        "high" => t!("高"),
+        "xhigh" => t!("超高"),
+        "max" => t!("最大"),
+        _ => t!("默认"),
+    }
+}
+
+fn plan_status_label(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    tone: Tone,
+    pulse: bool,
+) -> egui::Response {
+    let (dot, text) = match tone {
+        Tone::Accent => (theme.palette.accent, theme.palette.accent),
+        Tone::Success => (theme.palette.success, theme.palette.label_primary),
+        Tone::Warning => (theme.palette.warning, theme.palette.label_primary),
+        Tone::Danger => (theme.palette.danger, theme.palette.label_primary),
+        Tone::Neutral => (theme.palette.label_tertiary, theme.palette.label_secondary),
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme.font_id(TextRole::Nav), text);
+    let width = 12.0 + 6.0 + galley.size().x;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+    let center = egui::pos2(rect.left() + 6.0, rect.center().y);
+    if pulse {
+        danmo_ui::widgets::pulse_dot(ui, center, dot, 3.0);
+    } else {
+        ui.painter().circle_filled(center, 3.0, dot);
+    }
+    ui.painter().galley(
+        egui::pos2(rect.left() + 18.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        text,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+    response
+}
+
+fn plan_group_label(ui: &mut egui::Ui, theme: &Theme, label: &str, count: usize) {
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(format!("{label} · {count}"))
+                .font(theme.medium_font(11.0))
+                .color(theme.palette.label_tertiary),
+        );
+    });
+    ui.add_space(4.0);
+}
+
+fn plan_legend_item(ui: &mut egui::Ui, theme: &Theme, color: egui::Color32, text: String) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let (slot, _) = ui.allocate_exact_size(Vec2::new(8.0, 16.0), Sense::hover());
+        ui.painter().circle_filled(slot.center(), 2.5, color);
+        ui.label(
+            RichText::new(text)
+                .font(theme.font_id(TextRole::Caption))
+                .color(theme.palette.label_tertiary),
+        );
+    });
+}
+
+/// A segmented bar: one equal slice per step, coloured by status. Falls back
+/// to a continuous bar when the step count makes slices too thin to read.
+fn plan_progress_bar(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    todos: &[crate::plan::PlanTodo],
+    percent: i64,
+) {
+    let width = ui.available_width();
+    let height = 6.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let radius = egui::CornerRadius::same(3);
+    let count = todos.len();
+    let gap = 3.0;
+    let segment_width = if count > 0 {
+        (rect.width() - gap * (count.saturating_sub(1)) as f32) / count as f32
+    } else {
+        0.0
+    };
+    let painter = ui.painter();
+    if count > 0 && segment_width >= 2.0 {
+        for (index, todo) in todos.iter().enumerate() {
+            let left = rect.left() + index as f32 * (segment_width + gap);
+            let segment = egui::Rect::from_min_size(
+                egui::pos2(left, rect.top()),
+                egui::vec2(segment_width, height),
+            );
+            let color = match todo.status.as_str() {
+                "completed" => theme.palette.success,
+                "in_progress" => theme.palette.accent,
+                "cancelled" => theme.palette.fill_quaternary,
+                _ => theme.palette.border,
+            };
+            painter.rect_filled(segment, radius, color);
+        }
+    } else {
+        painter.rect_filled(rect, radius, theme.palette.fill_secondary);
+        let fraction = if count == 0 {
+            0.0
+        } else {
+            todos
+                .iter()
+                .filter(|todo| crate::plan::is_finished(&todo.status))
+                .count() as f32
+                / count as f32
+        };
+        if fraction > 0.0 {
+            let filled =
+                egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, height));
+            painter.rect_filled(filled, radius, theme.palette.accent);
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("{percent}%"))
+    });
+}
+
+/// An in-panel disclosure row shared by completed steps and plan details.
+fn plan_disclosure<R>(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id_salt: &str,
+    title: &str,
+    default_open: bool,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let id = ui.make_persistent_id(("native-plan-disclosure", id_salt));
+    let mut open = ui
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(default_open);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    let keyboard = response.has_focus()
+        && ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    if response.clicked() || keyboard {
+        open = !open;
+        ui.data_mut(|data| data.insert_temp(id, open));
+    }
+    let hover_t = danmo_ui::widgets::motion::hover(
+        ui.ctx(),
+        id.with("hover"),
+        response.hovered(),
+        theme.motion.hover,
+    );
+    if hover_t > 0.0 {
+        let color = theme.palette.surface_inset_hover;
+        let fill = egui::Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            (color.a() as f32 * hover_t).round().clamp(0.0, 255.0) as u8,
+        );
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(theme.radius.button), fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(theme.radius.button),
+            Stroke::new(2.0, theme.palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let turn = danmo_ui::widgets::motion::toggle(
+        ui.ctx(),
+        id.with("chevron"),
+        open,
+        theme.motion.disclosure,
+    );
+    Icon::ChevronRight.paint_rotated(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            Vec2::splat(12.0),
+        ),
+        theme.palette.label_tertiary,
+        turn * std::f32::consts::FRAC_PI_2,
+    );
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        theme.font_id(TextRole::Body),
+        theme.palette.label_secondary,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme.palette.label_secondary,
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+
+    let fade =
+        danmo_ui::widgets::motion::toggle(ui.ctx(), id.with("fade"), open, theme.motion.disclosure);
+    if !open {
+        return None;
+    }
+    ui.add_space(2.0);
+    let inner = ui
+        .scope(|ui| {
+            ui.set_width(ui.available_width());
+            ui.set_opacity(fade);
+            content(ui)
+        })
+        .inner;
+    ui.add_space(4.0);
+    Some(inner)
+}
+
 fn todo_label(status: &str) -> &'static str {
     match status {
         "in_progress" => t!("进行中"),
         "completed" => t!("完成"),
         "cancelled" => t!("取消"),
-        _ => t!("待办"),
+        _ => t!("未开始"),
     }
 }
 
-fn plan_prefill(plan: &PlanDoc) -> String {
-    let mut text = String::new();
-    if !plan.plan.is_empty() {
-        text.push_str(&plan.plan);
+fn plan_copy_text(plan: &PlanDoc) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    if !plan.name.trim().is_empty() {
+        sections.push(format!("# {}", plan.name.trim()));
+    }
+    if !plan.overview.trim().is_empty() {
+        sections.push(plan.overview.trim().to_owned());
+    }
+    if !plan.plan.trim().is_empty() {
+        sections.push(plan.plan.trim().to_owned());
     }
     if !plan.todos.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
+        let mut list = format!("## {}", t!("待办清单"));
         for todo in &plan.todos {
-            let mark = if todo.status == "completed" { "x" } else { " " };
-            text.push_str(&format!("- [{mark}] {}\n", todo.content));
+            if todo.status == "cancelled" {
+                list.push_str(&format!("\n- [ ] ~~{}~~", todo.content));
+            } else {
+                let mark = if todo.status == "completed" { "x" } else { " " };
+                list.push_str(&format!("\n- [{mark}] {}", todo.content));
+            }
         }
+        sections.push(list);
     }
-    text
+    sections.join("\n\n")
+}
+
+fn plan_execute_prefill(plan: &PlanDoc) -> String {
+    let body = plan_copy_text(plan);
+    if body.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}\n\n{body}",
+        t!("请按以下计划执行。已退出计划模式，开始实现。")
+    )
 }
 
 /// File-mutating tools fold into one per-path card, as the reference session
@@ -15093,24 +16634,6 @@ fn push_usage_total(list: &mut Vec<(String, i64)>, name: &str, total: i64) {
         entry.1 += total;
     } else {
         list.push((name.to_owned(), total));
-    }
-}
-
-fn demo_model_configs() -> ModelConfigsDto {
-    ModelConfigsDto {
-        models: vec![
-            crate::api::ModelConfigEntryDto {
-                model: "claude-sonnet-4.6".to_owned(),
-                context_window: 1_000_000,
-                max_output: 64_000,
-            },
-            crate::api::ModelConfigEntryDto {
-                model: "deepseek/deepseek-flash".to_owned(),
-                context_window: 1_000_000,
-                max_output: 64_000,
-            },
-        ],
-        catalog_diverged: false,
     }
 }
 
@@ -15287,7 +16810,7 @@ fn render_ask_user_tool(
                 let label = field
                     .get("label")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or("字段");
+                    .unwrap_or(t!("字段"));
                 let placeholder = field
                     .get("placeholder")
                     .and_then(serde_json::Value::as_str)
@@ -15578,14 +17101,14 @@ fn status_tone(status: &str) -> Tone {
 
 fn status_label(status: &str) -> &str {
     match status {
-        "" => "未知",
-        "running" => "运行中",
-        "completed" | "done" => "已完成",
-        "failed" | "error" => "失败",
-        "cancelled" | "canceled" => "已取消",
-        "timeout" => "超时",
-        "blocked" => "受阻",
-        "idle" | "active" => "空闲",
+        "" => t!("未知"),
+        "running" => t!("运行中"),
+        "completed" | "done" => t!("已完成"),
+        "failed" | "error" => t!("失败"),
+        "cancelled" | "canceled" => t!("已取消"),
+        "timeout" => t!("超时"),
+        "blocked" => t!("受阻"),
+        "idle" | "active" => t!("空闲"),
         other => other,
     }
 }
@@ -15639,7 +17162,7 @@ fn project_display_name(project: &ProjectDto) -> String {
             }
         }
     }
-    format!("未命名项目 · {}", short_id(&project.id))
+    t!("未命名项目 · {}").replace("{}", &short_id(&project.id))
 }
 
 fn short_id(id: &str) -> String {
@@ -15683,7 +17206,7 @@ fn session_groups<'a>(
     if let Some(list) = by_project.remove("__none__") {
         groups.push(SessionGroup {
             id: "__none__".to_owned(),
-            name: "未分组".to_owned(),
+            name: t!("未分组").to_owned(),
             sessions: list,
         });
     }
@@ -15826,7 +17349,7 @@ fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
     let lower = content.path.to_ascii_lowercase();
     if lower.ends_with(".doc") || lower.ends_with(".xls") || lower.ends_with(".ppt") {
         return FilePreview::Error(
-            "旧版 Office 格式请另存为 .docx / .xlsx / .pptx 后查看。".to_owned(),
+            t!("旧版 Office 格式请另存为 .docx / .xlsx / .pptx 后查看。").to_owned(),
         );
     }
     if lower.ends_with(".csv") || lower.ends_with(".tsv") {
@@ -15909,7 +17432,7 @@ fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
 fn decode_file_data_url(input: &str) -> Result<Vec<u8>, String> {
     let (_, encoded) = input
         .split_once(";base64,")
-        .ok_or_else(|| "文件内容不是有效的 base64 data URL".to_owned())?;
+        .ok_or_else(|| t!("文件内容不是有效的 base64 data URL").to_owned())?;
     crate::attach::decode_base64(encoded)
 }
 
@@ -16508,7 +18031,7 @@ fn demo_memories() -> Vec<MemoryDto> {
             scope: "project".to_owned(),
             scope_id: "proj-demo".to_owned(),
             key: "dev-ports".to_owned(),
-            content: "后端 7801，前端 5801；原生壳通过 DQ_BACKEND_URL 指向后端。".to_owned(),
+            content: "Rust 后端 7801；原生壳通过 DQ_BACKEND_URL 指向后端。".to_owned(),
             updated_at: "2026-12-08T11:00:00Z".to_owned(),
         },
     ]
@@ -16571,13 +18094,13 @@ fn relative_time(timestamp: Option<&str>) -> String {
     let hours = minutes / 60;
     let days = hours / 24;
     if days >= 30 {
-        format!("{}个月", days / 30)
+        t!("{}个月").replace("{}", &(days / 30).to_string())
     } else if days >= 1 {
-        format!("{days}天")
+        crate::i18n::fill(t!("{days}天"), &[("days", days.to_string())])
     } else if hours >= 1 {
-        format!("{hours}小时")
+        crate::i18n::fill(t!("{hours}小时"), &[("hours", hours.to_string())])
     } else if minutes >= 1 {
-        format!("{minutes}分钟")
+        crate::i18n::fill(t!("{minutes}分钟"), &[("minutes", minutes.to_string())])
     } else {
         "刚刚".to_owned()
     }
@@ -16651,6 +18174,7 @@ fn caption_button(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str, clo
         egui::Vec2::splat(28.0)
     };
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
     if hovered {
         let fill = if windows && close {
@@ -16660,6 +18184,14 @@ fn caption_button(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str, clo
         };
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::ZERO, fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            egui::CornerRadius::same(4),
+            egui::Stroke::new(2.0, theme.palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
     }
     let color = if windows && close && hovered {
         theme.palette.label_on_accent
@@ -16673,7 +18205,12 @@ fn caption_button(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str, clo
         color,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    response.clicked()
+    let key_activate = response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        });
+    let response = Tooltip::new(label).show(&response);
+    response.clicked() || key_activate
 }
 
 /// Borderless windows lose the OS resize border; resize from the content edges
@@ -16746,12 +18283,17 @@ fn tab_chip(
     closable: bool,
     style: TabStyle,
 ) -> TabChipResponse {
-    let text = if let Some(trailing) = trailing.filter(|value| !value.is_empty()) {
-        format!("{} {}", crate::modules::truncate(label, 24), trailing)
-    } else {
-        crate::modules::truncate(label, 24)
-    };
     let font = theme.font_id(TextRole::Nav);
+    let full_text = if let Some(trailing) = trailing.filter(|value| !value.is_empty()) {
+        format!("{label} {trailing}")
+    } else {
+        label.to_owned()
+    };
+    let max_text = match style {
+        TabStyle::Session => 168.0,
+        TabStyle::Panel => 128.0,
+    };
+    let text = clamp_text_width(ui, &full_text, &font, max_text);
     let color = if active {
         theme.palette.label_primary
     } else {
@@ -16771,6 +18313,14 @@ fn tab_chip(
     let height = 28.0;
     let (rect, response) =
         ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::click());
+    let active_id = response.id.with("tab-active");
+    let was_active = ui
+        .data(|data| data.get_temp::<bool>(active_id))
+        .unwrap_or(false);
+    if active && !was_active {
+        response.scroll_to_me(None);
+    }
+    ui.data_mut(|data| data.insert_temp(active_id, active));
     let hovered = response.hovered() || response.has_focus();
     let fill = if active {
         theme.palette.bg_elevated
@@ -16779,7 +18329,7 @@ fn tab_chip(
             (TabStyle::Session, false) => egui::Color32::TRANSPARENT,
             (TabStyle::Session, true) => theme.palette.surface_inset,
             (TabStyle::Panel, true) => theme.palette.surface_inset_hover,
-            (TabStyle::Panel, false) => theme.palette.surface_inset,
+            (TabStyle::Panel, false) => egui::Color32::TRANSPARENT,
         }
     };
     let painter = ui.painter();
@@ -16791,6 +18341,14 @@ fn tab_chip(
             rect,
             egui::CornerRadius::same(6),
             Stroke::new(1.0, theme.palette.border_subtle),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            egui::CornerRadius::same(6),
+            Stroke::new(2.0, theme.palette.focus_ring),
             egui::StrokeKind::Inside,
         );
     }
@@ -16889,17 +18447,28 @@ fn tab_chip(
             egui::Pos2::new(rect.right() - pad - close_w / 2.0, center_y),
             egui::Vec2::splat(close_w),
         );
-        let close = ui.interact(
-            close_rect,
-            response.id.with("tab-close"),
-            egui::Sense::click(),
-        );
+        let close = ui
+            .interact(
+                close_rect,
+                response.id.with("tab-close"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close_label));
+        let close = Tooltip::new(close_label).show(&close);
         if close.hovered() {
             painter.rect_filled(
                 close_rect.shrink(2.0),
                 egui::CornerRadius::same(4),
                 theme.palette.surface_inset_hover,
+            );
+        }
+        if close.has_focus() {
+            painter.rect_stroke(
+                close_rect.shrink(1.0),
+                egui::CornerRadius::same(4),
+                Stroke::new(2.0, theme.palette.focus_ring),
+                egui::StrokeKind::Inside,
             );
         }
         Icon::Close.paint(
@@ -16911,13 +18480,24 @@ fn tab_chip(
                 theme.palette.label_tertiary
             },
         );
-        closed = close.clicked();
+        let close_keyboard = close.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+            });
+        closed = close.clicked() || close_keyboard;
     }
     let key_activate = response.has_focus()
         && ui.input(|input| {
             input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
         });
+    closed |= closable
+        && response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
+        });
+    closed |= closable && response.clicked_by(egui::PointerButton::Middle);
     let clicked = !closed && (response.clicked() || key_activate);
+    let response = Tooltip::new(label).show(&response);
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, text.clone()));
     TabChipResponse { clicked, closed }
@@ -17070,6 +18650,19 @@ fn search_provider_meta(provider: &str) -> &'static SearchProviderMeta {
         .find(|meta| meta.value == provider)
         .unwrap_or(&SEARCH_PROVIDERS[0])
 }
+
+const ALLOWLIST_ALPINE: &[&str] = &["dl-cdn.alpinelinux.org", "*.alpinelinux.org"];
+const ALLOWLIST_DEBIAN: &[&str] = &["deb.debian.org", "security.debian.org", "*.debian.org"];
+const ALLOWLIST_NPM: &[&str] = &["registry.npmjs.org", "*.npmjs.org", "registry.yarnpkg.com"];
+const ALLOWLIST_GO: &[&str] = &["proxy.golang.org", "sum.golang.org"];
+const ALLOWLIST_PYTHON: &[&str] = &["pypi.org", "*.pythonhosted.org", "files.pythonhosted.org"];
+const ALLOWLIST_CRATES: &[&str] = &["crates.io", "index.crates.io", "static.crates.io"];
+const ALLOWLIST_GITHUB: &[&str] = &[
+    "github.com",
+    "api.github.com",
+    "*.githubusercontent.com",
+    "codeload.github.com",
+];
 
 const ALLOWLIST_DEV_DEPS: &[&str] = &[
     "dl-cdn.alpinelinux.org",
@@ -17264,7 +18857,7 @@ fn runtime_ratio_row(
 fn runtime_status_block(
     ui: &mut egui::Ui,
     theme: &Theme,
-    title: &str,
+    title: &'static str,
     value: Option<&serde_json::Value>,
 ) {
     let Some(value) = value else {
@@ -17277,6 +18870,11 @@ fn runtime_status_block(
         return;
     }
     ui.add_space(10.0);
+    if let Some(error) = object.get("error").and_then(serde_json::Value::as_str) {
+        let heading = format!("{}{}", crate::i18n::tr(title), t!("失败"));
+        Notice::danger(heading.as_str()).body(error).show(ui);
+        return;
+    }
     ui.label(
         RichText::new(title)
             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
@@ -17318,7 +18916,13 @@ fn runtime_status_block(
             serde_json::Value::String(value) => value.clone(),
             _ => item.to_string(),
         };
-        crate::modules::info_row(ui, theme, crate::i18n::tr(label), text.as_str());
+        if key == "novncUrl" && item.as_str().is_some_and(|url| url.starts_with("http")) {
+            crate::modules::setting_row(ui, theme, crate::i18n::tr(label), "", |ui| {
+                ui.hyperlink_to(t!("打开 noVNC"), text.as_str());
+            });
+        } else {
+            crate::modules::info_row(ui, theme, crate::i18n::tr(label), text.as_str());
+        }
         ui.add_space(4.0);
     }
 }
@@ -17402,11 +19006,15 @@ fn demo_runtime_status() -> serde_json::Value {
     })
 }
 
+fn model_task_key(provider_id: &str, model_id: &str) -> String {
+    format!("{provider_id}/{model_id}")
+}
+
 fn merge_provider_models(
-    remote: Vec<crate::api::LLMConfigModelDto>,
-    existing: &[crate::api::LLMConfigModelDto],
-) -> Vec<crate::api::LLMConfigModelDto> {
-    let mut out: Vec<crate::api::LLMConfigModelDto> = Vec::new();
+    remote: Vec<crate::api::ProviderModelDto>,
+    existing: &[crate::api::ProviderModelDto],
+) -> Vec<crate::api::ProviderModelDto> {
+    let mut out: Vec<crate::api::ProviderModelDto> = Vec::new();
     for mut model in remote {
         if let Some(previous) = existing.iter().find(|item| item.name == model.name) {
             model.enabled = previous.enabled;
@@ -17421,41 +19029,84 @@ fn merge_provider_models(
     out
 }
 
-fn demo_llm_configs() -> Vec<LLMConfigDto> {
+fn provider_preference(id: &str) -> usize {
+    const COMMON: &[&str] = &[
+        "deepseek",
+        "openai",
+        "anthropic",
+        "google",
+        "moonshotai",
+        "alibaba",
+        "zai",
+        "minimax",
+        "openrouter",
+        "ollama",
+    ];
+    COMMON
+        .iter()
+        .position(|candidate| *candidate == id)
+        .unwrap_or(COMMON.len())
+}
+
+fn available_provider_id(base: &str, existing: &[ModelProviderDto]) -> String {
+    let base = if base.trim().is_empty() {
+        "custom"
+    } else {
+        base.trim()
+    };
+    if !existing.iter().any(|provider| provider.id == base) {
+        return base.to_owned();
+    }
+    for index in 2.. {
+        let candidate = format!("{base}-{index}");
+        if !existing.iter().any(|provider| provider.id == candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn demo_model_providers() -> Vec<ModelProviderDto> {
     vec![
-        LLMConfigDto {
-            id: "llm-demo-anthropic".to_owned(),
-            provider: "anthropic".to_owned(),
-            name: "Anthropic".to_owned(),
-            api_key: None,
-            base_url: "https://api.anthropic.com".to_owned(),
-            default_protocol_dialect: "anthropic".to_owned(),
+        ModelProviderDto {
+            id: "anthropic".into(),
+            catalog_provider_id: "anthropic".into(),
+            name: "Anthropic".into(),
+            has_api_key: true,
+            auth_method: "api-key".into(),
+            base_url: "https://api.anthropic.com".into(),
             models: vec![
-                crate::api::LLMConfigModelDto {
-                    name: "claude-sonnet-4.6".to_owned(),
+                crate::api::ProviderModelDto {
+                    name: "claude-sonnet-4.6".into(),
                     enabled: true,
+                    ..Default::default()
                 },
-                crate::api::LLMConfigModelDto {
-                    name: "claude-haiku-4.5".to_owned(),
+                crate::api::ProviderModelDto {
+                    name: "claude-haiku-4.5".into(),
                     enabled: true,
+                    ..Default::default()
                 },
-                crate::api::LLMConfigModelDto {
-                    name: "claude-opus-4.5".to_owned(),
+                crate::api::ProviderModelDto {
+                    name: "claude-opus-4.5".into(),
                     enabled: false,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         },
-        LLMConfigDto {
-            id: "llm-demo-deepseek".to_owned(),
-            provider: "openai".to_owned(),
-            name: "DeepSeek".to_owned(),
-            api_key: None,
-            base_url: "https://api.deepseek.com/v1".to_owned(),
-            default_protocol_dialect: "openai".to_owned(),
-            models: vec![crate::api::LLMConfigModelDto {
-                name: "deepseek/deepseek-flash".to_owned(),
+        ModelProviderDto {
+            id: "deepseek".into(),
+            catalog_provider_id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            has_api_key: true,
+            auth_method: "api-key".into(),
+            base_url: "https://api.deepseek.com".into(),
+            models: vec![crate::api::ProviderModelDto {
+                name: "deepseek-flash".into(),
                 enabled: true,
+                ..Default::default()
             }],
+            ..Default::default()
         },
     ]
 }
@@ -17628,6 +19279,45 @@ mod app_tests {
     }
 
     #[test]
+    fn sessions_install_new_and_empty_model_snapshots() {
+        let ctx = egui::Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.models.clear();
+        app.send_model.clear();
+        app.compose_model.clear();
+        let model = ModelDto {
+            id: "deepseek/deepseek-flash".into(),
+            name: "DeepSeek V4.1 Flash 1214".into(),
+            available_efforts: vec!["off".into(), "high".into()],
+            ..Default::default()
+        };
+        app.tx
+            .send(Loaded::Sessions {
+                sessions: app.sessions.clone(),
+                projects: app.projects.clone(),
+                activity: Vec::new(),
+                agents: app.agents.clone(),
+                models: vec![model],
+            })
+            .unwrap();
+        app.drain();
+        assert_eq!(app.models.len(), 1);
+        assert_eq!(app.models[0].id, "deepseek/deepseek-flash");
+
+        app.tx
+            .send(Loaded::Sessions {
+                sessions: app.sessions.clone(),
+                projects: app.projects.clone(),
+                activity: Vec::new(),
+                agents: app.agents.clone(),
+                models: Vec::new(),
+            })
+            .unwrap();
+        app.drain();
+        assert!(app.models.is_empty());
+    }
+
+    #[test]
     fn select_session_restores_last_model_and_effort() {
         let ctx = egui::Context::default();
         let mut app = NativeApp::demo(&ctx);
@@ -17758,6 +19448,179 @@ mod app_tests {
         assert_eq!(app.events.len(), 2);
         assert_eq!(app.turns.len(), 1);
         assert_ne!(app.timeline_cache.seq, 42);
+    }
+
+    fn live_event(seq: i64, turn: &str, kind: &str, payload: serde_json::Value) -> EventDto {
+        EventDto {
+            seq,
+            kind: kind.to_owned(),
+            session_id: "demo-1".to_owned(),
+            turn_id: Some(turn.to_owned()),
+            payload,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn live_child_turn_stays_out_of_root_timeline_and_keeps_root_state() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.events.clear();
+        app.pending.clear();
+        app.activity.clear();
+        app.last_seq = 0;
+        app.timeline_cache = TimelineCache::default();
+        app.turns = vec![TurnDto {
+            id: "turn-root".to_owned(),
+            session_id: "demo-1".to_owned(),
+            status: "running".to_owned(),
+            agent_id: "lead".to_owned(),
+            goal: "main goal".to_owned(),
+            ..Default::default()
+        }];
+        let generation = app.stream_generation;
+        for event in [
+            live_event(
+                1,
+                "turn-root",
+                "turn.started",
+                serde_json::json!({"agentId": "lead", "goal": "main goal"}),
+            ),
+            live_event(
+                2,
+                "turn-root",
+                "delegate.started",
+                serde_json::json!({
+                    "agentId": "reviewer",
+                    "goal": "review child",
+                    "childTurnId": "turn-child-live",
+                    "callId": "call-live"
+                }),
+            ),
+            live_event(
+                3,
+                "turn-child-live",
+                "turn.started",
+                serde_json::json!({"agentId": "reviewer", "goal": "review child"}),
+            ),
+            live_event(
+                4,
+                "turn-child-live",
+                "agent.message",
+                serde_json::json!({"text": "CHILD-ONLY-MARKER"}),
+            ),
+            live_event(
+                5,
+                "turn-root",
+                "agent.message",
+                serde_json::json!({"text": "ROOT-ONLY-MARKER"}),
+            ),
+        ] {
+            app.tx
+                .send(Loaded::Event {
+                    id: "demo-1".to_owned(),
+                    generation,
+                    event,
+                })
+                .unwrap();
+        }
+        app.drain();
+
+        assert_eq!(
+            app.activity
+                .get("demo-1")
+                .and_then(|activity| activity.running_turn_id.as_deref()),
+            Some("turn-root"),
+            "child turn.started must not steal the root running turn"
+        );
+        let child = app
+            .turns
+            .iter()
+            .find(|turn| turn.id == "turn-child-live")
+            .expect("live child turn metadata");
+        assert!(child.nested, "live child turn must be marked nested");
+        assert_eq!(child.agent_id, "reviewer");
+        assert_eq!(child.goal, "review child");
+        assert_eq!(child.status, "running");
+
+        app.ensure_timeline_cache();
+        let child_links = app.timeline_cache.child_links.clone();
+        assert_eq!(
+            child_links.get("call-live").map(String::as_str),
+            Some("turn-child-live")
+        );
+        let nested = app.timeline_nested_ids(&child_links);
+        assert!(nested.contains("turn-child-live"));
+        let root_keys: Vec<&str> = app
+            .timeline_cache
+            .groups
+            .iter()
+            .filter(|(key, _)| !nested.contains(key))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(root_keys, vec!["turn-root"]);
+        assert!(app
+            .timeline_cache
+            .groups
+            .iter()
+            .any(|(key, events)| key == "turn-child-live"
+                && events.iter().any(|event| event.kind == "agent.message")));
+
+        let session_status = |app: &NativeApp| {
+            app.sessions
+                .iter()
+                .find(|session| session.id == "demo-1")
+                .map(|session| session.status.clone())
+                .unwrap_or_default()
+        };
+        app.tx
+            .send(Loaded::Event {
+                id: "demo-1".to_owned(),
+                generation,
+                event: live_event(
+                    6,
+                    "turn-child-live",
+                    "turn.ended",
+                    serde_json::json!({"status": "completed"}),
+                ),
+            })
+            .unwrap();
+        app.drain();
+        assert_eq!(
+            child_status(&app, "turn-child-live").as_deref(),
+            Some("completed")
+        );
+        assert_eq!(session_status(&app), "running");
+        assert_eq!(
+            app.activity
+                .get("demo-1")
+                .and_then(|activity| activity.running_turn_id.as_deref()),
+            Some("turn-root"),
+            "child completion must not clear the root activity"
+        );
+
+        app.tx
+            .send(Loaded::Event {
+                id: "demo-1".to_owned(),
+                generation,
+                event: live_event(
+                    7,
+                    "turn-root",
+                    "turn.ended",
+                    serde_json::json!({"status": "completed"}),
+                ),
+            })
+            .unwrap();
+        app.drain();
+        assert_eq!(session_status(&app), "completed");
+        assert!(!app.activity.contains_key("demo-1"));
+    }
+
+    fn child_status(app: &NativeApp, turn_id: &str) -> Option<String> {
+        app.turns
+            .iter()
+            .find(|turn| turn.id == turn_id)
+            .map(|turn| turn.status.clone())
     }
 
     #[test]
@@ -17903,6 +19766,83 @@ mod app_tests {
         assert_eq!(app.timeline_cache.seq, seq);
         assert_eq!(app.timeline_cache.event_len, event_count + 1);
     }
+
+    #[test]
+    fn right_panel_takes_the_remainder_beside_the_reading_column() {
+        // Wide window: the centre keeps its 764pt outer reading target and the
+        // right panel absorbs the rest.
+        let (default, min, max) = right_panel_widths(1500.0, TAB_PLAN);
+        assert!((default - 736.0).abs() < 0.01);
+        assert_eq!(min, RIGHT_PANEL_MIN_W);
+        assert!((max - (1500.0 - CENTER_PANEL_MIN_W)).abs() < 0.01);
+
+        // Default window: the right panel keeps its 420pt floor so the centre
+        // does not collapse below a readable width.
+        let (default, min, max) = right_panel_widths(1040.0, TAB_PLAN);
+        assert_eq!(default, RIGHT_PANEL_MIN_W);
+        assert_eq!(min, RIGHT_PANEL_MIN_W);
+        assert_eq!(max, 640.0);
+
+        // Wide tabs (files, trajectory, browser) keep a wider floor.
+        let (default, min, _) = right_panel_widths(1100.0, TAB_FILES);
+        assert_eq!(default, RIGHT_PANEL_WIDE_MIN_W);
+        assert_eq!(min, RIGHT_PANEL_WIDE_MIN_W);
+
+        // Narrow windows share the row proportionally instead of overflowing.
+        let (default, min, max) = right_panel_widths(800.0, TAB_PLAN);
+        let expected = 800.0 * (RIGHT_PANEL_MIN_W / (CENTER_PANEL_MIN_W + RIGHT_PANEL_MIN_W));
+        assert!((default - expected).abs() < 0.01);
+        assert_eq!(default, min);
+        assert_eq!(min, max);
+    }
+
+    #[test]
+    fn header_resume_only_targets_latest_root_turn() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        let turn = |id: &str, status: &str, nested: bool| TurnDto {
+            id: id.to_owned(),
+            session_id: "demo-1".to_owned(),
+            status: status.to_owned(),
+            nested,
+            ..Default::default()
+        };
+
+        // An older failed turn must not keep offering resume after a newer
+        // completed turn: the screenshot session shows 已完成 + 继续运行.
+        app.turns = vec![
+            turn("turn-failed", "failed", false),
+            turn("turn-done", "completed", false),
+        ];
+        assert_eq!(
+            app.latest_root_turn().map(|turn| turn.id.as_str()),
+            Some("turn-done")
+        );
+        assert_eq!(app.resumable_turn_id(), None);
+
+        // A trailing nested child must not mask the latest root turn.
+        app.turns = vec![
+            turn("turn-done", "completed", false),
+            turn("turn-cancelled", "cancelled", false),
+            turn("turn-child", "completed", true),
+        ];
+        assert_eq!(
+            app.latest_root_turn().map(|turn| turn.id.as_str()),
+            Some("turn-cancelled")
+        );
+        assert_eq!(app.resumable_turn_id().as_deref(), Some("turn-cancelled"));
+
+        // Nested failures are not independently resumable.
+        app.turns = vec![
+            turn("turn-done", "completed", false),
+            turn("turn-child", "failed", true),
+        ];
+        assert_eq!(
+            app.latest_root_turn().map(|turn| turn.id.as_str()),
+            Some("turn-done")
+        );
+        assert_eq!(app.resumable_turn_id(), None);
+    }
 }
 
 #[test]
@@ -18002,7 +19942,6 @@ mod usage_ui_tests {
     fn model_context_window_reads_config_and_falls_back() {
         let ctx = Context::default();
         let mut app = NativeApp::demo(&ctx);
-        app.model_configs.set(demo_model_configs());
         assert_eq!(app.model_context_window("claude-sonnet-4.6"), 1_000_000);
         assert_eq!(
             app.model_context_window("deepseek/deepseek-flash/high"),
@@ -18010,4 +19949,11 @@ mod usage_ui_tests {
         );
         assert_eq!(app.model_context_window("missing/model"), 128_000);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn common_providers_sort_before_long_tail() {
+    assert!(provider_preference("deepseek") < provider_preference("openrouter"));
+    assert!(provider_preference("openrouter") < provider_preference("above"));
 }

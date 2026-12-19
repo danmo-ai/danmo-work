@@ -12,12 +12,30 @@ pub mod i18n;
 pub mod modules;
 pub mod plan;
 pub mod prefs;
+mod settings;
 pub mod terminal;
 pub mod trajectory;
 pub mod updater;
 pub mod widgets;
 
 pub use app::NativeApp;
+
+/// Product icon embedded from the native packaging assets.
+///
+/// Packaged `.app` bundles get the icon from `Info.plist`; `make dev` runs the
+/// bare binary from `cargo run`, so eframe must apply the same icon at runtime
+/// for the macOS Dock / Windows taskbar.
+fn app_icon() -> Option<egui::IconData> {
+    let image = image::load_from_memory(include_bytes!("../packaging/icons/128x128@2x.png"))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Some(egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
 
 /// Run the native desktop shell.
 pub fn run() -> eframe::Result {
@@ -48,10 +66,13 @@ pub fn run() -> eframe::Result {
     // A packaged build ships its own Rust backend; dev builds usually already have
     // one on :7801 (BACKEND_URL / WORK_EXTERNAL_BACKEND skip the spawn).
     backend::start();
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([980.0, 640.0])
         .with_title("Danmo Work · Native");
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     // macOS keeps its native traffic lights and transparent titlebar; the app
     // titlebar row is drawn underneath them. Other platforms are borderless and
     // draw their own caption buttons.

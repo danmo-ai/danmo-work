@@ -467,6 +467,8 @@ mod tests {
         ) -> Result<ProviderPreparation, danmo_agent::AgentError> {
             Ok(ProviderPreparation {
                 provider: Arc::new(TraceChatProvider::default()),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -514,6 +516,7 @@ mod tests {
                         ..Default::default()
                     },
                     provider_snapshot: None,
+                    model_profile: Default::default(),
                     status: "completed".into(),
                     result: None,
                     created_at: 1,

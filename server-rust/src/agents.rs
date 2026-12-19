@@ -740,16 +740,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let manager = AgentManager::new(temp.path());
         let catalog = std::sync::Arc::new(
-            agent_catalog::Catalog::with_base_url(
+            crate::model_catalog::ModelCatalog::with_base_url(
                 temp.path().join("catalog"),
                 None,
                 "http://localhost:1",
             )
             .unwrap(),
         );
-        let settings = std::sync::Arc::new(agent_settings::ModelSettingsManager::new(
+        let settings = std::sync::Arc::new(crate::model_settings::ModelSettingsManager::new(
             std::sync::Arc::new(
-                agent_settings::FileModelSettingsStore::new(temp.path().join("settings")).unwrap(),
+                crate::model_settings::FileModelSettingsStore::new(temp.path().join("settings"))
+                    .unwrap(),
             ),
             catalog.clone(),
         ));

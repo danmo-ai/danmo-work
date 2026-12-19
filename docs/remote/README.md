@@ -38,5 +38,5 @@ Settings → **Danmo Hub**：开关、Hub 地址、TLS 跳过校验、本地 API
 cd ../danmo-hub && HUB_DEV_HTTP=1 HUB_ADDR=:8443 go run ./cmd/hub
 
 # terminal 2 — PC backend
-WORK_REMOTE_ENABLED=1 WORK_HUB_URL=ws://127.0.0.1:8443 WORK_REMOTE_TLS_INSECURE=1 make backend
+WORK_REMOTE_ENABLED=1 WORK_HUB_URL=ws://127.0.0.1:8443 WORK_REMOTE_TLS_INSECURE=1 make dev-server
 ```

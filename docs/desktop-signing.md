@@ -21,8 +21,9 @@ recipients must right-click → Open.
 the runner and exports `APPLE_*` to later steps. It skips cleanly when
 `APPLE_CERTIFICATE` is unset.
 
-`TAURI_SIGNING_PRIVATE_KEY` is no longer used by CI: the native shell has no
-updater and no `latest.json` / `.sig` payloads are produced.
+`TAURI_SIGNING_PRIVATE_KEY` signs the native updater payloads (`.sig` +
+`latest.json`); the same minisign key as the legacy Tauri updater keeps old
+installs updating onto the native app.
 
 ## Signing order is the whole game
 
@@ -34,7 +35,7 @@ opened" dialog for users.
 `scripts/pack_native_macos.sh` assembles the payload first and then signs
 **inner to outer**:
 
-1. The Go backend (`Contents/MacOS/danmo-work-backend`), the macOS input helper
+1. The Rust backend (`Contents/MacOS/danmo-work-backend`), the macOS input helper
    (`Contents/MacOS/dq-darwin-input`) and the bundled ripgrep
    (`Contents/Resources/rg/rg`) each get their own Developer ID signature.
    They are real Mach-O binaries: unsigned under hardened runtime the kernel
@@ -53,7 +54,7 @@ inheriting anything. Add a key only when `notarytool` names it in a rejection.
 
 ## Timing
 
-The macOS job builds Go + the Rust shell (~10 minutes cold) and then notarizes
+The macOS job builds the Rust backend + native shell (~10 minutes cold) and then notarizes
 `.app` and `.dmg`. Apple's notary queue has been observed taking 33 minutes. The
 job is capped at `timeout-minutes: 90` — a long "Build macOS native package"
 step is usually the queue, not a hang.
@@ -72,7 +73,7 @@ codesign -dv --verbose=2 "/Applications/Danmo Work.app/Contents/MacOS/danmo-work
 
 The native shell updates itself through the same Tauri manifest
 (`latest.json`) and the same minisign key (`TAURI_SIGNING_PRIVATE_KEY`, pubkey
-in `desktop/src-tauri/tauri.conf.json` → `native/src/updater.rs`). That is
+in `native/packaging/keys/updater.key.pub` → `native/src/updater.rs`). That is
 deliberate: existing Tauri installs keep auto-updating and land on the native
 app instead of being stranded.
 
@@ -92,8 +93,8 @@ the Gitee manifest is the fallback.
 
 Signing runs through `tauri signer sign` (`@tauri-apps/cli`) in the pack
 scripts — only the CLI is installed in CI, not the Tauri app. Rotation means
-updating the secret, `tauri.conf.json`, and `PUBLIC_KEY_B64` in
-`native/src/updater.rs` together.
+updating the secret, `native/packaging/keys/updater.key.pub`, and
+`PUBLIC_KEY_B64` in `native/src/updater.rs` together.
 
 `scripts/ci_resign_windows_updater.sh` is no longer used: the native updater
 installs the signed NSIS setup directly.

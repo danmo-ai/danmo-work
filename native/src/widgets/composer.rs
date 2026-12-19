@@ -224,7 +224,8 @@ impl<'a> Composer<'a> {
                                 }
                             }
                             if self.running {
-                                if Button::danger(crate::i18n::tr("停止"))
+                                if IconButton::new(Icon::Stop, crate::i18n::tr("停止"))
+                                    .variant(ButtonVariant::Danger)
                                     .size(ControlSize::Large)
                                     .enabled(self.enabled)
                                     .show(ui)

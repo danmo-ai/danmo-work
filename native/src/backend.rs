@@ -1,10 +1,9 @@
 //! Backend sidecar bootstrap for the native desktop shell.
 //!
 //! The native shell only talks to `/api/v1` — it never links the engine. A
-//! packaged app has to bring its own backend, so this module mirrors the Tauri
-//! shell's sidecar discipline (`desktop/src-tauri/src/lib.rs`):
+//! packaged app brings its own Rust backend sidecar:
 //!
-//! - reuse an already-listening backend (dev: `make backend` / `make dev-native`),
+//! - reuse an already-listening backend (dev: `make dev-server` / `make dev`),
 //! - otherwise copy the bundled Rust backend binary out of the app bundle into
 //!   `~/.danmo-work/bin` (macOS App Translocation / Gatekeeper kills helpers run
 //!   straight from a quarantined bundle path),
@@ -81,7 +80,7 @@ impl BackendGuard {
                 return None;
             }
         }
-        // A dev backend (make backend / make dev-native) can still be booting
+        // A dev backend (make dev-server / make dev) can still be booting
         // when the window appears; do not reclaim its port while it comes up or
         // the dev flow fights itself.
         if port_listening(&addr) && wait_until_version_ok(&addr, Duration::from_secs(3)) {
@@ -130,7 +129,7 @@ impl Drop for BackendGuard {
     }
 }
 
-/// Unified data root: `WORK_HOME` or `~/.danmo-work` (same as server/cli/tui).
+/// Unified data root: `WORK_HOME` or `~/.danmo-work` (same as server-rust).
 fn teams_home() -> PathBuf {
     if let Some(home) = std::env::var_os("WORK_HOME") {
         if !home.is_empty() {

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate all Tauri icon sizes from master PNG."""
-import os, subprocess, sys
+"""Generate native desktop icons from master PNG."""
+import os, subprocess, sys, tempfile, shutil
 from PIL import Image
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MASTER = os.path.join(SCRIPT_DIR, "icon_master.png")
-ICON_DIR = os.path.join(SCRIPT_DIR, "..", "desktop", "src-tauri", "icons")
+ICON_DIR = os.path.join(SCRIPT_DIR, "..", "native", "packaging", "icons")
 
 if not os.path.isfile(MASTER):
     print(f"Master icon not found: {MASTER}")
@@ -14,39 +14,12 @@ if not os.path.isfile(MASTER):
 os.makedirs(ICON_DIR, exist_ok=True)
 master = Image.open(MASTER).convert("RGBA")
 
-# Tauri required sizes
-sizes = {
-    "32x32.png": 32,
-    "64x64.png": 64,
-    "128x128.png": 128,
-    "128x128@2x.png": 256,
-    "icon.png": 512,
-}
-
-# Windows sizes
-win_sizes = {
-    "Square30x30Logo.png": 30,
-    "Square44x44Logo.png": 44,
-    "Square71x71Logo.png": 71,
-    "Square89x89Logo.png": 89,
-    "Square107x107Logo.png": 107,
-    "Square142x142Logo.png": 142,
-    "Square150x150Logo.png": 150,
-    "Square284x284Logo.png": 284,
-    "Square310x310Logo.png": 310,
-    "StoreLogo.png": 50,
-}
-
-all_sizes = {**sizes, **win_sizes}
-
-for name, size in all_sizes.items():
-    resized = master.resize((size, size), Image.LANCZOS)
-    path = os.path.join(ICON_DIR, name)
-    resized.save(path, "PNG")
-    print(f"  {name} ({size}x{size})")
+# 256px PNG used by Linux packs and the Windows installer.
+resized = master.resize((256, 256), Image.LANCZOS)
+resized.save(os.path.join(ICON_DIR, "128x128@2x.png"), "PNG")
+print("  128x128@2x.png (256x256)")
 
 # macOS .icns via iconset
-import tempfile, shutil
 tmpdir = tempfile.mkdtemp()
 iconset = os.path.join(tmpdir, "icon.iconset")
 os.makedirs(iconset)
@@ -70,14 +43,15 @@ for fname, s in icns_sizes:
 
 icns_path = os.path.join(ICON_DIR, "icon.icns")
 subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns_path], check=True)
-print(f"  icon.icns")
+print("  icon.icns")
 
 # Windows .ico
 ico_sizes = [16, 24, 32, 48, 64, 128, 256]
-ico_imgs = [master.resize((s, s), Image.LANCZOS) for s in ico_sizes]
 ico_path = os.path.join(ICON_DIR, "icon.ico")
-ico_imgs[0].save(ico_path, format="ICO", sizes=[(s, s) for s in ico_sizes], append_images=ico_imgs[1:])
-print(f"  icon.ico")
+master.resize((256, 256), Image.LANCZOS).save(
+    ico_path, format="ICO", sizes=[(s, s) for s in ico_sizes]
+)
+print("  icon.ico")
 
 shutil.rmtree(tmpdir)
-print(f"\nDone! All icons in {ICON_DIR}")
+print(f"\nDone! Native icons in {ICON_DIR}")

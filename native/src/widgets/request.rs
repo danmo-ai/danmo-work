@@ -178,19 +178,22 @@ impl RequestView<'_> {
                             let live = !self.busy;
                             match self.kind {
                                 RequestKind::Permission => {
-                                    if Button::primary("允许一次").enabled(live).show(ui).clicked()
+                                    if Button::primary(crate::i18n::tr("允许一次"))
+                                        .enabled(live)
+                                        .show(ui)
+                                        .clicked()
                                     {
                                         *reply = Some(RequestReply::Allow("once".to_owned()));
                                     }
                                     if self.scopes.iter().any(|scope| scope == "session")
-                                        && Button::new("本会话允许")
+                                        && Button::new(crate::i18n::tr("本会话允许"))
                                             .enabled(live)
                                             .show(ui)
                                             .clicked()
                                     {
                                         *reply = Some(RequestReply::Allow("session".to_owned()));
                                     }
-                                    if Button::new("拒绝")
+                                    if Button::new(crate::i18n::tr("拒绝"))
                                         .variant(ButtonVariant::Ghost)
                                         .enabled(live)
                                         .show(ui)
@@ -200,7 +203,7 @@ impl RequestView<'_> {
                                     }
                                 }
                                 RequestKind::Question => {
-                                    if Button::new("忽略")
+                                    if Button::new(crate::i18n::tr("忽略"))
                                         .variant(ButtonVariant::Ghost)
                                         .enabled(live)
                                         .show(ui)
@@ -222,8 +225,8 @@ fn header(ui: &mut Ui, view: &RequestView<'_>) {
     let theme = ui.danmo_theme();
     let palette = theme.palette;
     let (icon, color, title) = match view.kind {
-        RequestKind::Permission => (Icon::Alert, palette.warning, "申请权限"),
-        RequestKind::Question => (Icon::Info, palette.accent, "需要回答"),
+        RequestKind::Permission => (Icon::Alert, palette.warning, crate::i18n::tr("申请权限")),
+        RequestKind::Question => (Icon::Info, palette.accent, crate::i18n::tr("需要回答")),
     };
     ui.horizontal(|ui| {
         let (slot, _) = ui.allocate_exact_size(Vec2::new(ICON_W, 20.0), Sense::hover());
@@ -318,20 +321,24 @@ fn answer_area(ui: &mut Ui, view: &RequestView<'_>, id: egui::Id) -> Option<Requ
         |ui| {
             TextInput::new(&mut draft)
                 .placeholder(if view.options.is_empty() {
-                    "输入回答"
+                    crate::i18n::tr("输入回答")
                 } else {
-                    "自定义回答"
+                    crate::i18n::tr("自定义回答")
                 })
                 .clearable(false)
                 .enabled(live)
-                .accessible_name("输入回答")
+                .accessible_name(crate::i18n::tr("输入回答"))
                 .show(ui)
         },
         |ui| {
             if view.options.is_empty() {
-                Button::primary("发送回答").enabled(can_send).show(ui)
+                Button::primary(crate::i18n::tr("发送回答"))
+                    .enabled(can_send)
+                    .show(ui)
             } else {
-                Button::new("发送回答").enabled(can_send).show(ui)
+                Button::new(crate::i18n::tr("发送回答"))
+                    .enabled(can_send)
+                    .show(ui)
             }
         },
     );
@@ -451,7 +458,7 @@ fn option_row(ui: &mut Ui, label: &str, index: usize, is_default: bool, enabled:
     if enabled {
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         if is_default {
-            response.on_hover_text("默认选项 · Enter 选择")
+            response.on_hover_text(crate::i18n::tr("默认选项 · Enter 选择"))
         } else {
             response
         }
@@ -497,28 +504,40 @@ pub fn request_row(
         RequestOutcome::Waiting => (
             waiting_color,
             match kind {
-                RequestKind::Permission => "等待处理",
-                RequestKind::Question => "等待回答",
+                RequestKind::Permission => crate::i18n::tr("等待处理"),
+                RequestKind::Question => crate::i18n::tr("等待回答"),
             },
             waiting_color,
         ),
         RequestOutcome::Allowed { session } => (
             palette.success,
             if *session {
-                "本会话已允许"
+                crate::i18n::tr("本会话已允许")
             } else {
-                "已允许"
+                crate::i18n::tr("已允许")
             },
             palette.success,
         ),
-        RequestOutcome::Rejected => (palette.danger, "已拒绝", palette.danger),
-        RequestOutcome::Answered(_) => (palette.label_tertiary, "已回答", palette.label_secondary),
-        RequestOutcome::Dismissed => (palette.label_tertiary, "已忽略", palette.label_tertiary),
-        RequestOutcome::Expired => (palette.label_tertiary, "已失效", palette.label_tertiary),
+        RequestOutcome::Rejected => (palette.danger, crate::i18n::tr("已拒绝"), palette.danger),
+        RequestOutcome::Answered(_) => (
+            palette.label_tertiary,
+            crate::i18n::tr("已回答"),
+            palette.label_secondary,
+        ),
+        RequestOutcome::Dismissed => (
+            palette.label_tertiary,
+            crate::i18n::tr("已忽略"),
+            palette.label_tertiary,
+        ),
+        RequestOutcome::Expired => (
+            palette.label_tertiary,
+            crate::i18n::tr("已失效"),
+            palette.label_tertiary,
+        ),
     };
     let title = match kind {
-        RequestKind::Permission => "需要审批",
-        RequestKind::Question => "提问",
+        RequestKind::Permission => crate::i18n::tr("需要审批"),
+        RequestKind::Question => crate::i18n::tr("提问"),
     };
 
     // A waiting request breathes; the pulse needs the Ui, so it paints before
@@ -607,8 +626,8 @@ pub fn request_row(
 
     let hover_text = match outcome {
         RequestOutcome::Waiting => match kind {
-            RequestKind::Permission => "请在 Composer 中审批",
-            RequestKind::Question => "请在 Composer 中回答",
+            RequestKind::Permission => crate::i18n::tr("请在 Composer 中审批"),
+            RequestKind::Question => crate::i18n::tr("请在 Composer 中回答"),
         },
         RequestOutcome::Answered(answer) if !answer.is_empty() => answer.as_str(),
         _ => detail,

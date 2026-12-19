@@ -118,18 +118,13 @@ impl McpModule {
             crate::i18n::tr("连接器"),
             crate::i18n::tr("通过 MCP 接入外部工具服务；配置连接方式后刷新动作即可启用。"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh_list = true;
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -172,7 +167,7 @@ impl McpModule {
                                 theme,
                                 crate::i18n::tr("连接器"),
                                 servers.len(),
-                                Some("新建连接器"),
+                                Some(crate::i18n::tr("新建连接器")),
                             );
                             if servers.is_empty() {
                                 super::list_empty(ui, theme, crate::i18n::tr("还没有连接器"));
@@ -425,7 +420,7 @@ impl McpModule {
                 section(ui, theme, crate::i18n::tr("基本信息"), "", |ui| {
                     setting_row(ui, theme, crate::i18n::tr("名称"), "", |ui| {
                         TextInput::new(&mut form.name)
-                            .accessible_name("名称")
+                            .accessible_name(crate::i18n::tr("名称"))
                             .show(ui)
                     });
                     ui.add_space(12.0);
@@ -433,7 +428,7 @@ impl McpModule {
                         ui,
                         theme,
                         crate::i18n::tr("传输方式"),
-                        "STDIO 启动本地进程；SSE / HTTP 连接远程服务。",
+                        crate::i18n::tr("STDIO 启动本地进程；SSE / HTTP 连接远程服务。"),
                         |ui| {
                             let transports = [
                                 ("stdio".to_owned(), "STDIO"),
@@ -448,7 +443,7 @@ impl McpModule {
                     ui.add_space(12.0);
                     setting_row(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                         TextInput::new(&mut form.description)
-                            .accessible_name("描述")
+                            .accessible_name(crate::i18n::tr("描述"))
                             .multiline(2)
                             .show(ui)
                     });
@@ -459,9 +454,9 @@ impl McpModule {
                     theme,
                     crate::i18n::tr("连接"),
                     if form.transport == "stdio" {
-                        "启动命令、参数和环境变量。"
+                        crate::i18n::tr("启动命令、参数和环境变量。")
                     } else {
-                        "服务地址。"
+                        crate::i18n::tr("服务地址。")
                     },
                     |ui| {
                         if form.transport == "stdio" {
@@ -495,10 +490,10 @@ impl McpModule {
                             ui,
                             theme,
                             crate::i18n::tr("环境变量"),
-                            "每行一个 KEY=VALUE。",
+                            crate::i18n::tr("每行一个 KEY=VALUE。"),
                             |ui| {
                                 TextInput::new(&mut form.env)
-                                    .accessible_name("环境变量")
+                                    .accessible_name(crate::i18n::tr("环境变量"))
                                     .placeholder("KEY=VALUE")
                                     .mono(true)
                                     .multiline(4)
@@ -511,10 +506,10 @@ impl McpModule {
                                 ui,
                                 theme,
                                 crate::i18n::tr("请求头"),
-                                "每行一个 KEY=VALUE。",
+                                crate::i18n::tr("每行一个 KEY=VALUE。"),
                                 |ui| {
                                     TextInput::new(&mut self.headers_text)
-                                        .accessible_name("请求头")
+                                        .accessible_name(crate::i18n::tr("请求头"))
                                         .placeholder("Authorization=Bearer …")
                                         .mono(true)
                                         .multiline(3)
@@ -538,10 +533,10 @@ impl McpModule {
                                     ui,
                                     theme,
                                     crate::i18n::tr("请求头密钥"),
-                                    "保存后会写入密钥存储，不回显。",
+                                    crate::i18n::tr("保存后会写入密钥存储，不回显。"),
                                     |ui| {
                                         TextInput::new(&mut self.header_secrets_text)
-                                            .accessible_name("请求头密钥")
+                                            .accessible_name(crate::i18n::tr("请求头密钥"))
                                             .placeholder("KEY=VALUE")
                                             .mono(true)
                                             .multiline(3)
@@ -553,8 +548,8 @@ impl McpModule {
                                 ui.add_space(12.0);
                                 ui.horizontal(|ui| {
                                     TextInput::new(&mut self.access_token)
-                                        .accessible_name("访问令牌")
-                                        .placeholder("粘贴 Access Token")
+                                        .accessible_name(crate::i18n::tr("访问令牌"))
+                                        .placeholder(crate::i18n::tr("粘贴 Access Token"))
                                         .mono(true)
                                         .width((ui.available_width() - 80.0).max(120.0))
                                         .show(ui);
@@ -624,41 +619,39 @@ impl McpModule {
                     );
                 });
             });
-        bottom_bar(ui, theme, "⌘S 保存", |ui| {
-            if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                save = true;
-            }
-            if can_delete
-                && Button::danger(crate::i18n::tr("删除连接器"))
-                    .icon(Icon::Trash)
-                    .size(ControlSize::Small)
+        bottom_bar(
+            ui,
+            theme,
+            Some(Keybinding::key(egui::Key::S).command()),
+            |ui| {
+                if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                    save = true;
+                }
+                if !creating
+                    && !form.id.is_empty()
+                    && Button::new(if form.enabled {
+                        crate::i18n::tr("禁用")
+                    } else {
+                        crate::i18n::tr("启用")
+                    })
                     .show(ui)
                     .clicked()
-            {
-                delete = true;
-            }
-            if !creating
-                && !form.id.is_empty()
-                && Button::new(if form.enabled {
-                    crate::i18n::tr("禁用")
-                } else {
-                    crate::i18n::tr("启用")
-                })
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                toggle_enabled = true;
-            }
-            if creating
-                && Button::new(crate::i18n::tr("取消"))
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-            {
-                cancel = true;
-            }
-        });
+                {
+                    toggle_enabled = true;
+                }
+                if creating && Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
+                    cancel = true;
+                }
+                if can_delete
+                    && Button::danger(crate::i18n::tr("删除连接器"))
+                        .icon(Icon::Trash)
+                        .show(ui)
+                        .clicked()
+                {
+                    delete = true;
+                }
+            },
+        );
         if cancel {
             self.form = None;
             self.selected = None;
@@ -725,6 +718,7 @@ impl McpModule {
                 crate::i18n::tr("删除连接器"),
                 message.as_str(),
                 crate::i18n::tr("确认删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 let mut deleted = true;

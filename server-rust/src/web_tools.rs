@@ -14,7 +14,7 @@ use reqwest::{Method, Url};
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::llm_config::{ConfigManager, SearchConfig};
+use crate::product_config::{ConfigManager, SearchConfig};
 use crate::sandbox::SandboxRuntime;
 
 const WEB_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -771,14 +771,8 @@ pub(crate) fn tool_schema(name: &str, description: &str, parameters: Value) -> T
     }
 }
 
-pub(crate) fn model_supports_image(
-    registry: &crate::llm_config::ModelConfigRegistry,
-    context: &ToolContext,
-) -> bool {
-    if context.model_id.trim().is_empty() {
-        return true;
-    }
-    registry.supports_vision(&context.model_ref())
+pub(crate) fn model_supports_image(context: &ToolContext) -> bool {
+    context.supports_vision()
 }
 
 fn apply_context_grants(sandbox: &Option<SandboxRuntime>, context: &ToolContext) {
@@ -2558,9 +2552,7 @@ impl ToolHandler for SleepTool {
     }
 }
 
-struct ReadImageTool {
-    config: Option<ConfigManager>,
-}
+struct ReadImageTool;
 
 fn detect_image_mime(data: &[u8]) -> &'static str {
     if data.len() >= 8 && &data[..8] == b"\x89PNG\r\n\x1a\n" {
@@ -2671,15 +2663,11 @@ impl ToolHandler for ReadImageTool {
         if path.is_empty() {
             return Err(RunError::Tool("path is required".into()));
         }
-        if let Some(config) = &self.config {
-            if !context.model_id.trim().is_empty()
-                && !model_supports_image(&config.registry(), context)
-            {
-                return Err(RunError::Tool(format!(
-                    "the current model ({}) does not accept image input — read_image is unavailable",
-                    context.model_ref()
-                )));
-            }
+        if !context.model_id.trim().is_empty() && !model_supports_image(context) {
+            return Err(RunError::Tool(format!(
+                "the current model ({}) does not accept image input — read_image is unavailable",
+                context.model_ref()
+            )));
         }
         let workspace = context.require_workspace().map_err(RunError::Tool)?;
         let resolved = workspace
@@ -2859,9 +2847,7 @@ pub fn register_web_tools_with_browser(
         "low",
         agent_core::ToolKind::Read,
         vec![agent_core::ToolAccess::FilesystemRead],
-        Arc::new(ReadImageTool {
-            config: Some(config),
-        }),
+        Arc::new(ReadImageTool),
     )?;
     Ok(())
 }
@@ -3127,7 +3113,7 @@ mod tests {
                 .workspace_for_project(&project.id),
             ..Default::default()
         };
-        let handler = ReadImageTool { config: None };
+        let handler = ReadImageTool;
         let result = handler
             .execute(
                 json!({"path": "shot.png"}),
@@ -3219,18 +3205,8 @@ mod tests {
         projects
             .write_file_bytes(&project.id, "shot.png", &png)
             .unwrap();
-        let config = ConfigManager::open(temp.path().join("config.yaml")).unwrap();
-        config
-            .update_model_configs(vec![crate::llm_config::ModelConfig {
-                model: "text-only".into(),
-                vision: false,
-                ..Default::default()
-            }])
-            .unwrap();
-        let handler = ReadImageTool {
-            config: Some(config.clone()),
-        };
-        let context = ToolContext {
+        let handler = ReadImageTool;
+        let mut context = ToolContext {
             project_id: project.id.clone(),
             provider_id: "mock".into(),
             model_id: "text-only".into(),
@@ -3247,13 +3223,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("does not accept image input"));
-        config
-            .update_model_configs(vec![crate::llm_config::ModelConfig {
-                model: "text-only".into(),
-                vision: true,
-                ..Default::default()
-            }])
-            .unwrap();
+        context.model_profile.supports_vision = true;
         let result = handler
             .execute(
                 json!({"path": "shot.png"}),

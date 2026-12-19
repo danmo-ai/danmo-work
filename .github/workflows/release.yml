@@ -1,9 +1,8 @@
 name: Build Release Artifacts
 
 # Desktop releases are built from the native Rust/egui shell (native/) with the
-# Go backend bundled as its sidecar. The Vue Web UI + Tauri shell (frontend/,
-# desktop/) are kept in the repo as the reference implementation only — they no
-# longer ship in CI, and there is no Tauri updater artifact / latest.json.
+# Rust backend (server-rust, embedded danmo-agent) bundled as its sidecar.
+# Tauri CLI is installed only for updater payload signing (minisign key).
 on:
   push:
     tags:
@@ -21,7 +20,6 @@ permissions:
   actions: read
 
 env:
-  GO_VERSION: '1.26'
   NODE_VERSION: '20'
   REPO_DIR: app
   APP_NAME: danmo-work
@@ -46,11 +44,12 @@ jobs:
           ref: ${{ vars.DANMO_UI_REF || 'feat/ui-layer-foundation' }}
           path: danmo-ui
 
-      - name: Setup Go
-        uses: actions/setup-go@v6
+      - name: Checkout danmo-agent (Rust agent runtime dependency)
+        uses: actions/checkout@v6
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: ${{ env.REPO_DIR }}/go.sum
+          repository: danmo-ai/danmo-agent
+          ref: ${{ vars.DANMO_AGENT_REF || 'main' }}
+          path: danmo-agent
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -155,11 +154,12 @@ jobs:
           ref: ${{ vars.DANMO_UI_REF || 'feat/ui-layer-foundation' }}
           path: danmo-ui
 
-      - name: Setup Go
-        uses: actions/setup-go@v6
+      - name: Checkout danmo-agent (Rust agent runtime dependency)
+        uses: actions/checkout@v6
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: ${{ env.REPO_DIR }}/go.sum
+          repository: danmo-ai/danmo-agent
+          ref: ${{ vars.DANMO_AGENT_REF || 'main' }}
+          path: danmo-agent
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -319,11 +319,12 @@ jobs:
           ref: ${{ vars.DANMO_UI_REF || 'feat/ui-layer-foundation' }}
           path: danmo-ui
 
-      - name: Setup Go
-        uses: actions/setup-go@v6
+      - name: Checkout danmo-agent (Rust agent runtime dependency)
+        uses: actions/checkout@v6
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: ${{ env.REPO_DIR }}/go.sum
+          repository: danmo-ai/danmo-agent
+          ref: ${{ vars.DANMO_AGENT_REF || 'main' }}
+          path: danmo-agent
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

@@ -11,12 +11,8 @@ sandbox_windows_check = []
 sandbox_linux_check = []
 
 [dependencies]
-agent-catalog = { path = "../../danmo-agent/crates/agent-catalog" }
 agent-core = { path = "../../danmo-agent/crates/agent-core" }
-agent-proto = { path = "../../danmo-agent/crates/agent-proto" }
-agent-provider = { path = "../../danmo-agent/crates/agent-provider" }
 agent-runtime = { path = "../../danmo-agent/crates/agent-runtime" }
-agent-settings = { path = "../../danmo-agent/crates/agent-settings" }
 agent-store = { path = "../../danmo-agent/crates/agent-store" }
 agent-tool-registry = { path = "../../danmo-agent/crates/agent-tool-registry" }
 agent-builtin-tools = { path = "../../danmo-agent/crates/agent-builtin-tools" }
@@ -26,6 +22,8 @@ async-stream = "0.3"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
+dashmap = "6"
+uuid = { version = "1", features = ["v4"] }
 encoding_rs = "0.8"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -38,6 +36,7 @@ zip = "2"
 danmo-agent = { path = "../../danmo-agent/crates/agent" }
 danmo-office = { path = "../../danmo-ui/crates/danmo-office" }
 llm-client = { path = "../../danmo-agent/crates/llm-client" }
+llm-types = { path = "../../danmo-agent/crates/llm-types" }
 futures-core = "0.3"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
@@ -57,12 +56,10 @@ portable-pty = "0.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-tonic = "0.12"
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 
 [dev-dependencies]
-agentd = { path = "../../danmo-agent/crates/agentd" }
 tempfile = "3"
 tower = "0.5"
 wiremock = "0.6"

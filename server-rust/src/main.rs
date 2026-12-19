@@ -11,7 +11,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
-    let agentd = std::env::var("WORK_AGENTD_ADDR").ok();
     let listen = std::env::var("WORK_REST_LISTEN")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -47,14 +46,12 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 history_db,
                 product_db: config.product_db_path.clone(),
                 agent_db: config.data_dir.join("agent.db"),
-                settings_file: config.data_dir.join("settings/default.json"),
                 backup_dir: config.data_dir.join("migration-backups"),
             })?;
         tracing::info!(?report, "one-time Go database migration completed");
     }
     let composition = danmo_work_server::composition::build_embedded_composition(&config)?;
     let agent = composition.agent.clone();
-    let secret_resolver = composition.secrets.clone();
     let tables = std::sync::Arc::new(danmo_work_server::table_store::TableStore::open(
         config.store_db_path.clone(),
     )?);
@@ -95,8 +92,10 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| danmo_work_server::llm_config::default_work_home().join("config.yaml"));
-    let config_manager = danmo_work_server::llm_config::ConfigManager::open(&config_path)?;
+        .unwrap_or_else(|| {
+            danmo_work_server::product_config::default_work_home().join("config.yaml")
+        });
+    let config_manager = danmo_work_server::product_config::ConfigManager::open(&config_path)?;
     let sandbox_runtime = danmo_work_server::sandbox::SandboxRuntime::new(config_manager.clone());
     mcp.set_sandbox_runtime(sandbox_runtime.clone());
     let computer_manager = danmo_work_server::computer::ComputerManager::new(
@@ -112,7 +111,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         danmo_work_server::remote::connector_from_config(
             &cfg,
             &danmo_work_server::env_tar::app_version(),
-            &danmo_work_server::llm_config::default_work_home()
+            &danmo_work_server::product_config::default_work_home()
                 .join("remote.json")
                 .to_string_lossy(),
         )
@@ -127,17 +126,6 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         mcp.clone(),
         plugins.clone(),
     );
-    let settings_store = std::sync::Arc::new(agent_settings::FileModelSettingsStore::new(
-        config.data_dir.join("settings"),
-    )?);
-    let llm_configs = danmo_work_server::llm_config::LlmConfigManager::open(
-        &config.work_db_path,
-        config_manager.registry(),
-        Some(settings_store),
-    )?;
-    if let Err(error) = llm_configs.sync_all_to_settings().await {
-        tracing::warn!(%error, "initial llm config settings sync failed");
-    }
     agent.set_approval_factory(std::sync::Arc::new(
         danmo_work_server::approvals::ProductApprovalFactory::new(product_store.clone())
             .with_agent(&agent),
@@ -165,7 +153,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let git = danmo_work_server::git::GitManager::new(
         projects.clone(),
         secret_store.clone(),
-        danmo_work_server::llm_config::default_work_home().join("git-cred"),
+        danmo_work_server::product_config::default_work_home().join("git-cred"),
     );
     sandbox_runtime.set_git_credential_dir(git.credential_dir().to_string_lossy().into_owned());
     danmo_work_server::files::register_file_tools(&agent)?;
@@ -177,7 +165,6 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     danmo_work_server::browser::register_browser_tools(
         &agent,
-        config_manager.clone(),
         sandbox_runtime.clone(),
         browser_manager.clone(),
     )?;
@@ -244,6 +231,9 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     automations.set_products(products.clone());
     automations.set_projects(projects.clone());
     automations.start_scheduler();
+    // Match Go recovery ordering: settle stale approval buttons before any
+    // recovered turn can append new tool results or model responses.
+    products.expire_pending_approvals()?;
     let recovered = agent.recover_running().await?;
     tracing::info!(recovered, "embedded agent recovery completed");
     let replayed = products.recover_running()?;
@@ -252,31 +242,33 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(async move { discover_mcp.auto_discover_all().await });
     let channel_runtime =
         std::sync::Arc::new(danmo_work_server::channels_runtime::ChannelRuntime::new());
-    let state = match &agentd {
-        Some(address) => AppState::connect(address).await?,
-        None => AppState::local(composition.catalog, composition.settings),
-    }
-    .with_embedded_agent(agent)
-    .with_secret_resolver(secret_resolver)
-    .with_product_manager(products)
-    .with_project_manager(projects)
-    .with_agent_manager(agents)
-    .with_knowledge(knowledge)
-    .with_skills(skills)
-    .with_automations(automations)
-    .with_plugins(plugins)
-    .with_table_store(tables)
-    .with_mcp_manager(mcp)
-    .with_config_manager(config_manager)
-    .with_llm_config_manager(llm_configs)
-    .with_git_manager(git)
-    .with_ai_review(ai_review)
-    .with_market_manager(market)
-    .with_sandbox_runtime(sandbox_runtime)
-    .with_browser(browser_manager)
-    .with_computer(computer_manager)
-    .with_remote_connector(remote_connector.clone())
-    .with_channel_runtime(channel_runtime.clone());
+    let catalog = composition.catalog.clone();
+    tokio::spawn(async move {
+        if let Err(error) = catalog.update_metadata(false).await {
+            tracing::warn!(%error, "background models.dev catalog update failed");
+        }
+    });
+    let state = AppState::local(composition.catalog, composition.settings)
+        .with_embedded_agent(agent)
+        .with_model_secret_store(secret_store.clone())
+        .with_product_manager(products)
+        .with_project_manager(projects)
+        .with_agent_manager(agents)
+        .with_knowledge(knowledge)
+        .with_skills(skills)
+        .with_automations(automations)
+        .with_plugins(plugins)
+        .with_table_store(tables)
+        .with_mcp_manager(mcp)
+        .with_config_manager(config_manager)
+        .with_git_manager(git)
+        .with_ai_review(ai_review)
+        .with_market_manager(market)
+        .with_sandbox_runtime(sandbox_runtime)
+        .with_browser(browser_manager)
+        .with_computer(computer_manager)
+        .with_remote_connector(remote_connector.clone())
+        .with_channel_runtime(channel_runtime.clone());
     remote_connector.start().await;
     channel_runtime.sync_configured(&state).await;
     tracing::info!(%listen, "danmo-work Rust REST listening");

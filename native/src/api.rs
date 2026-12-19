@@ -289,13 +289,14 @@ pub struct AttachmentPayload {
     pub data: String,
 }
 
-/// LLM provider config from `GET /llm/configs`. API keys are deliberately
-/// not deserialized: the native shell never shows secrets.
+/// Work-owned provider connection backed by a models.dev v2 catalog shard.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LLMConfigDto {
+pub struct ModelProviderDto {
     #[serde(default)]
     pub id: String,
+    #[serde(default)]
+    pub catalog_provider_id: String,
     #[serde(default)]
     pub provider: String,
     #[serde(default)]
@@ -303,20 +304,88 @@ pub struct LLMConfigDto {
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub auth_method: String,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub enterprise_url: String,
+    #[serde(default)]
     pub base_url: String,
     #[serde(default)]
     pub default_protocol_dialect: String,
     #[serde(default)]
-    pub models: Vec<LLMConfigModelDto>,
+    pub models: Vec<ProviderModelDto>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LLMConfigModelDto {
+pub struct ProviderModelDto {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub protocol_dialect: String,
+    #[serde(default)]
+    pub upstream_model_id: String,
+    #[serde(default)]
+    pub generation: llm_types::GenerationOptions,
+    #[serde(default)]
+    pub overrides: ModelOverrideDto,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOverrideDto {
+    #[serde(default)]
+    pub context_window: Option<i64>,
+    #[serde(default)]
+    pub max_input_tokens: Option<i64>,
+    #[serde(default)]
+    pub max_output_tokens: Option<i64>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogProviderDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub model_count: usize,
+    #[serde(default)]
+    pub auth_methods: Vec<ProviderAuthMethodDto>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAuthMethodDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelProvidersResponse {
+    #[serde(default)]
+    providers: Vec<ModelProviderDto>,
 }
 
 /// Environment / desktop sandbox status from `GET /environment/status`.
@@ -337,7 +406,7 @@ pub struct EnvironmentStatusDto {
     pub degraded_reason: String,
 }
 
-/// Model summary from `GET /llm/models`.
+/// Enabled model and normalized metadata from `GET /models`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDto {
@@ -347,27 +416,12 @@ pub struct ModelDto {
     pub name: String,
     #[serde(default)]
     pub available_efforts: Vec<String>,
-}
-
-/// One model's context limits from GET /model-configs.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct ModelConfigEntryDto {
     #[serde(default)]
-    pub model: String,
-    #[serde(default, alias = "contextWindow")]
+    pub vision: bool,
+    #[serde(default)]
     pub context_window: i64,
-    #[serde(default, alias = "maxOutput")]
+    #[serde(default)]
     pub max_output: i64,
-}
-
-/// GET /model-configs response.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelConfigsDto {
-    #[serde(default)]
-    pub models: Vec<ModelConfigEntryDto>,
-    #[serde(default)]
-    pub catalog_diverged: bool,
 }
 
 /// Git status for a project from `GET /projects/:id/git-changes`.
@@ -1082,8 +1136,8 @@ impl Api {
         self.get("/config")
     }
 
-    pub fn put_app_config(&self, body: serde_json::Value) -> Result<(), String> {
-        self.put_action("/config", body)
+    pub fn put_app_config(&self, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.put_json_typed("/config", body)
     }
 
     pub fn download_environment_tar(
@@ -1464,6 +1518,22 @@ impl Api {
         self.patch_json(path, body)
     }
 
+    pub fn put_value(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.put_json_typed(path, body)
+    }
+
+    pub fn post_value(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.post_json_typed(path, body)
+    }
+
     pub fn put_action(&self, path: &str, body: serde_json::Value) -> Result<(), String> {
         let url = format!("{}{}", self.base, path);
         match self.agent.put(&url).send_json(body) {
@@ -1496,64 +1566,55 @@ impl Api {
 
     pub fn toggle_model(
         &self,
-        config_id: &str,
+        provider_id: &str,
         model_name: &str,
         enabled: bool,
     ) -> Result<(), String> {
         self.patch_action(
             &format!(
-                "/llm/configs/{}/models/{}",
-                encode_query(config_id),
+                "/model-providers/{}/models/{}",
+                encode_query(provider_id),
                 encode_query(model_name)
             ),
             serde_json::json!({ "enabled": enabled }),
         )
     }
 
-    pub fn update_llm_config(
+    pub fn save_model_provider(
         &self,
-        config_id: &str,
-        input: &LLMConfigInput<'_>,
-    ) -> Result<(), String> {
-        self.put_action(&format!("/llm/configs/{config_id}"), input.body())
+        provider_id: &str,
+        input: &ModelProviderInput<'_>,
+    ) -> Result<ModelProviderDto, String> {
+        self.put_json_typed(
+            &format!("/model-providers/{}", encode_query(provider_id)),
+            input.body(),
+        )
     }
 
-    pub fn delete_llm_config(&self, config_id: &str) -> Result<(), String> {
-        self.delete_url(&format!("/llm/configs/{}", encode_query(config_id)))
+    pub fn delete_model_provider(&self, provider_id: &str) -> Result<(), String> {
+        self.delete_url(&format!("/model-providers/{}", encode_query(provider_id)))
     }
 
-    pub fn create_llm_config(&self, input: &LLMConfigInput<'_>) -> Result<LLMConfigDto, String> {
-        self.post_json_typed("/llm/configs", input.body())
-    }
-
-    /// Refresh the stored model list from the provider and return it.
-    pub fn refresh_llm_models(&self, config_id: &str) -> Result<Vec<LLMConfigModelDto>, String> {
-        let response: LLMConfigModelsDto = self.post_json_typed(
-            &format!("/llm/configs/{}/refresh-models", encode_query(config_id)),
+    pub fn refresh_model_provider(&self, provider_id: &str) -> Result<CatalogModelsDto, String> {
+        let response: CatalogModelsDto = self.post_json_typed(
+            &format!(
+                "/model-providers/{}/refresh-models",
+                encode_query(provider_id)
+            ),
             serde_json::json!({}),
         )?;
-        Ok(response.models)
+        Ok(response)
     }
 
-    /// Fetch models for an unsaved provider form without touching the store.
-    pub fn fetch_llm_models(
+    pub fn fetch_catalog_models(
         &self,
-        provider: &str,
-        name: &str,
-        base_url: &str,
-        api_key: &str,
-    ) -> Result<Vec<LLMConfigModelDto>, String> {
-        let response: LLMConfigModelsDto = self.post_json_typed(
-            "/llm/configs/fetch-models",
-            serde_json::json!({
-                "provider": provider,
-                "name": name,
-                "baseUrl": base_url,
-                "apiKey": api_key,
-                "models": [],
-            }),
-        )?;
-        Ok(response.models)
+        catalog_provider_id: &str,
+    ) -> Result<CatalogModelsDto, String> {
+        let response: CatalogModelsDto = self.get(&format!(
+            "/model-catalog/providers/{}/models",
+            encode_query(catalog_provider_id)
+        ))?;
+        Ok(response)
     }
 
     pub fn save_automation(
@@ -1593,8 +1654,14 @@ impl Api {
             .to_owned())
     }
 
-    pub fn llm_configs(&self) -> Result<Vec<LLMConfigDto>, String> {
-        self.get("/llm/configs")
+    pub fn model_providers(&self) -> Result<Vec<ModelProviderDto>, String> {
+        Ok(self
+            .get::<ModelProvidersResponse>("/model-providers")?
+            .providers)
+    }
+
+    pub fn model_catalog(&self) -> Result<Vec<CatalogProviderDto>, String> {
+        self.get("/model-catalog/providers")
     }
 
     pub fn environment_status(&self) -> Result<EnvironmentStatusDto, String> {
@@ -1602,15 +1669,11 @@ impl Api {
     }
 
     pub fn models(&self) -> Result<Vec<ModelDto>, String> {
-        self.get("/llm/models")
-    }
-
-    pub fn model_configs(&self) -> Result<ModelConfigsDto, String> {
-        self.get("/model-configs")
+        self.get("/models")
     }
 
     /// Create a session with its first message. The backend starts the first
-    /// turn in the background, exactly like the Web UI does.
+    /// turn in the background.
     pub fn create_session(
         &self,
         content: &str,
@@ -1803,7 +1866,7 @@ impl Api {
     }
 
     /// Start a turn with the existing `/turns` endpoint. The engine is
-    /// untouched; this is the same request the Web UI sends.
+    /// untouched; this is the same request shape the server expects.
     pub fn send_message(
         &self,
         session_id: &str,
@@ -2038,28 +2101,35 @@ impl Api {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct LLMConfigModelsDto {
+pub struct CatalogModelsDto {
     #[serde(default)]
-    models: Vec<LLMConfigModelDto>,
+    pub models: Vec<ProviderModelDto>,
+    #[serde(default)]
+    pub base_url: String,
 }
 
-/// Fields shared by provider create/update requests.
-pub struct LLMConfigInput<'a> {
-    pub provider: &'a str,
+/// Fields shared by models.dev-backed provider connection saves.
+pub struct ModelProviderInput<'a> {
+    pub catalog_provider_id: &'a str,
+    pub protocol: &'a str,
     pub name: &'a str,
     pub base_url: &'a str,
     pub api_key: &'a str,
-    pub models: &'a [LLMConfigModelDto],
+    pub models: &'a [ProviderModelDto],
     pub default_protocol_dialect: &'a str,
 }
 
-impl LLMConfigInput<'_> {
+impl ModelProviderInput<'_> {
     fn body(&self) -> serde_json::Value {
         let mut body = serde_json::json!({
-            "provider": self.provider,
+            "catalogProviderId": self.catalog_provider_id,
             "name": self.name,
+            "authMethod": "api-key",
             "models": self.models,
         });
+        if !self.protocol.trim().is_empty() {
+            body["protocol"] = serde_json::Value::String(self.protocol.trim().to_owned());
+        }
         if !self.base_url.trim().is_empty() {
             body["baseUrl"] = serde_json::Value::String(self.base_url.trim().to_owned());
         }

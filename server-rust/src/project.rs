@@ -183,7 +183,7 @@ impl Workspace for WorkWorkspace {
     }
     fn resolve_read_path(&self, path: &str) -> Result<PathBuf, String> {
         let expanded = expand_work_home_refs(path);
-        let home = crate::llm_config::default_work_home();
+        let home = crate::product_config::default_work_home();
         let plugins = home.join("plugins");
         resolve_read_path_with_plugins(&self.context.root, &plugins, path, &expanded)
     }
@@ -212,7 +212,7 @@ fn resolve_read_path_with_plugins(
 }
 
 fn expand_work_home_refs(path: &str) -> String {
-    let home = crate::llm_config::default_work_home();
+    let home = crate::product_config::default_work_home();
     let home = home.to_string_lossy();
     if path == "$WORK_HOME" || path == "${WORK_HOME}" {
         return home.into_owned();

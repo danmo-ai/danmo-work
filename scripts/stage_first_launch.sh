@@ -40,6 +40,6 @@ cp -f "$SRC" "$DEST/$DST_NAME"
 if [[ "$PLATFORM" != "windows" ]]; then
   chmod +x "$DEST/$DST_NAME"
 fi
-# Bust / track which platform was staged (consumed by the Go runner stamp).
+# Bust / track which platform was staged (consumed by the native runner stamp).
 printf '%s\n' "$PLATFORM" >"$DEST/PLATFORM"
 echo "==> Staged first-launch script: $DEST/$DST_NAME ($PLATFORM)"

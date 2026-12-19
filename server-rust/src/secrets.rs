@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::model_provider::SecretResolver;
 use aes_gcm::aead::{Aead, AeadCore, OsRng};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-use agent_provider::SecretResolver;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use danmo_agent::AgentError;
@@ -19,25 +19,13 @@ impl WorkSecretResolver {
         }
     }
     pub fn resolve_sync(&self, secret_ref: &str) -> Result<String, AgentError> {
-        let id = secret_ref
-            .strip_prefix("llm_config:")
-            .ok_or_else(|| AgentError::Provider("secret_ref must use llm_config:<id>".into()))?;
-        if id.is_empty() {
-            return Err(AgentError::Provider("llm_config id is required".into()));
+        if secret_ref.trim().is_empty() {
+            return Err(AgentError::Provider("secret_ref is required".into()));
         }
-        let conn =
-            Connection::open_with_flags(&self.db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|error| {
-                    AgentError::Provider(format!("open work secret store: {error}"))
-                })?;
-        conn.query_row(
-            "SELECT api_key FROM llm_configs WHERE id = ?1",
-            params![id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| AgentError::Provider(format!("read work secret: {error}")))?
-        .ok_or_else(|| AgentError::Provider(format!("secret not found: {secret_ref}")))
+        WorkSecretStore::new(&self.db_path)
+            .get(secret_ref)
+            .map_err(|error| AgentError::Provider(format!("read work secret: {error}")))?
+            .ok_or_else(|| AgentError::Provider(format!("secret not found: {secret_ref}")))
     }
 }
 
@@ -50,6 +38,10 @@ impl SecretResolver for WorkSecretResolver {
 
 pub fn work_db_path(data_dir: &Path) -> PathBuf {
     data_dir.join("work.db")
+}
+
+pub fn model_secret_ref(scope: &str, provider_config_id: &str) -> String {
+    format!("model_provider:{scope}:{provider_config_id}")
 }
 
 const SECRET_NONCE_LEN: usize = 12;
@@ -208,29 +200,23 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn resolves_existing_llm_config_secret_without_persisting_it() {
+    async fn resolves_model_provider_secret_from_encrypted_work_store() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("work.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE llm_configs (id TEXT PRIMARY KEY, api_key TEXT NOT NULL);\nINSERT INTO llm_configs VALUES ('llm-deepseek', 'secret-value');",
-        )
-        .unwrap();
-        drop(conn);
+        let store = WorkSecretStore::new(&path);
+        store
+            .put("model_provider:default:deepseek", "secret-value")
+            .unwrap();
         let resolver = WorkSecretResolver::new(&path);
         assert_eq!(
             resolver
-                .resolve("default", "llm_config:llm-deepseek")
+                .resolve("default", "model_provider:default:deepseek")
                 .await
                 .unwrap(),
             "secret-value"
         );
         assert!(resolver
-            .resolve("default", "secret/deepseek")
-            .await
-            .is_err());
-        assert!(resolver
-            .resolve("default", "llm_config:missing")
+            .resolve("default", "model_provider:default:missing")
             .await
             .is_err());
     }

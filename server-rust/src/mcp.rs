@@ -303,7 +303,7 @@ impl McpManager {
         self
     }
 
-    pub fn set_sandbox(&self, manager: crate::llm_config::ConfigManager) {
+    pub fn set_sandbox(&self, manager: crate::product_config::ConfigManager) {
         self.set_sandbox_runtime(crate::sandbox::SandboxRuntime::new(manager));
     }
 
@@ -1957,6 +1957,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, danmo_agent::AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -2039,11 +2041,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let dialer = Arc::new(MockDialer {

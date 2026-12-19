@@ -194,12 +194,16 @@ mod tests {
                     } else {
                         String::new()
                     },
-                    provider_id: "mock".into(),
-                    model_id: "model".into(),
+                    model: agent_core::ModelSelection {
+                        provider_config_id: "mock".into(),
+                        model_id: "model".into(),
+                        scope: String::new(),
+                    },
                     goal: "goal".into(),
                     ..Default::default()
                 },
                 provider_snapshot: None,
+                model_profile: Default::default(),
                 status: "completed".into(),
                 result: Some(RunResult {
                     run_id: id.into(),

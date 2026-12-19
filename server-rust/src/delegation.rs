@@ -24,7 +24,7 @@ struct DelegateAgentToolHandler {
     knowledge: Option<crate::knowledge::KnowledgeManager>,
     mcp: Option<crate::mcp::McpManager>,
     plugin_hooks: Vec<crate::hooks::ResolvedHook>,
-    config_manager: Option<crate::llm_config::ConfigManager>,
+    config_manager: Option<crate::product_config::ConfigManager>,
 }
 #[async_trait]
 impl ToolHandler for DelegateAgentToolHandler {
@@ -199,9 +199,11 @@ impl ToolHandler for DelegateAgentToolHandler {
                 parent_run_id: parent_run_id.clone(),
                 agent_id: worker.id.clone(),
                 agent_mode: "subagent".into(),
-                provider_id: context.provider_id.clone(),
-                model_id: context.model_id.clone(),
-                settings_scope: context.settings_scope.clone(),
+                model: agent_core::ModelSelection {
+                    provider_config_id: context.provider_id.clone(),
+                    model_id: context.model_id.clone(),
+                    scope: context.settings_scope.clone(),
+                },
                 project_id,
                 skill_grants: worker.skill_ids.clone().unwrap_or_default(),
                 plan_mode: context.plan_mode,
@@ -460,7 +462,7 @@ pub fn register_delegate_agent_tool_with_config(
     knowledge: Option<crate::knowledge::KnowledgeManager>,
     mcp: Option<crate::mcp::McpManager>,
     plugin_hooks: Vec<crate::hooks::ResolvedHook>,
-    config_manager: Option<crate::llm_config::ConfigManager>,
+    config_manager: Option<crate::product_config::ConfigManager>,
 ) -> Result<(), AgentError> {
     let handler = Arc::new(DelegateAgentToolHandler {
         agent: agent.downgrade(),
@@ -528,6 +530,8 @@ mod tests {
         ) -> Result<ProviderPreparation, AgentError> {
             Ok(ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -982,8 +986,11 @@ mod tests {
             external_session_id: "session-1".into(),
             external_turn_id: "parent-turn".into(),
             agent_id: "main".into(),
-            provider_id: "mock".into(),
-            model_id: "model".into(),
+            model: agent_core::ModelSelection {
+                provider_config_id: "mock".into(),
+                model_id: "model".into(),
+                scope: String::new(),
+            },
             goal: "parent".into(),
             turn_path: vec![TurnPathEntry {
                 turn_id: "parent-turn".into(),
@@ -997,6 +1004,7 @@ mod tests {
                 command_id: parent_request.command_id.clone(),
                 request: parent_request,
                 provider_snapshot: None,
+                model_profile: Default::default(),
                 status: "completed".into(),
                 result: Some(agent_core::RunResult {
                     run_id: "parent-run".into(),
@@ -1023,8 +1031,11 @@ mod tests {
             external_turn_id: "child-turn".into(),
             agent_id: "worker".into(),
             agent_mode: "subagent".into(),
-            provider_id: "mock".into(),
-            model_id: "model".into(),
+            model: agent_core::ModelSelection {
+                provider_config_id: "mock".into(),
+                model_id: "model".into(),
+                scope: String::new(),
+            },
             goal: "child".into(),
             turn_path: vec![
                 TurnPathEntry {
@@ -1044,6 +1055,7 @@ mod tests {
                 command_id: child_request.command_id.clone(),
                 request: child_request,
                 provider_snapshot: None,
+                model_profile: Default::default(),
                 status: "running".into(),
                 result: None,
                 created_at: timestamp,

@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::llm_config::now_rfc3339;
 use crate::product::ProductError;
+use crate::product_config::now_rfc3339;
 use crate::project::ProjectManager;
 
 pub const MAX_SNAPSHOT_BYTES: usize = 1 << 20;
@@ -967,6 +967,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, danmo_agent::AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }

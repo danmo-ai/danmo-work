@@ -27,13 +27,15 @@ pub struct AgentsModule {
     confirm_delete: bool,
 }
 
-const CATEGORY_ORDER: [(&str, &str); 5] = [
-    ("coding", "编码协作"),
-    ("research", "调研与自动化"),
-    ("office", "职场文档"),
-    ("creative", "创作"),
-    ("other", "其他"),
-];
+fn category_order() -> [(&'static str, &'static str); 5] {
+    [
+        ("coding", crate::i18n::tr("编码协作")),
+        ("research", crate::i18n::tr("调研与自动化")),
+        ("office", crate::i18n::tr("职场文档")),
+        ("creative", crate::i18n::tr("创作")),
+        ("other", crate::i18n::tr("其他")),
+    ]
+}
 
 impl AgentsModule {
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
@@ -83,18 +85,13 @@ impl AgentsModule {
             crate::i18n::tr("专家团"),
             crate::i18n::tr("主专家负责协调任务，专家团成员按需召集。"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh = true;
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -111,7 +108,7 @@ impl AgentsModule {
                             theme,
                             crate::i18n::tr("专家"),
                             agents.len(),
-                            Some("新建专家"),
+                            Some(crate::i18n::tr("新建专家")),
                         );
                         if agents.is_empty() {
                             super::list_empty(ui, theme, crate::i18n::tr("还没有专家"));
@@ -138,7 +135,7 @@ impl AgentsModule {
                                         );
                                     }
                                 }
-                                for (key, label) in CATEGORY_ORDER {
+                                for (key, label) in category_order() {
                                     let mut group: Vec<&AgentDto> = agents
                                         .iter()
                                         .filter(|a| {
@@ -147,7 +144,7 @@ impl AgentsModule {
                                                 && a.builtin
                                                 && a.market_source.is_empty()
                                                 && if key == "other" {
-                                                    !CATEGORY_ORDER[..4]
+                                                    !category_order()[..4]
                                                         .iter()
                                                         .any(|(k, _)| *k == category)
                                                 } else {
@@ -326,7 +323,7 @@ impl AgentsModule {
                             crate::i18n::tr("每次任务开始时发给模型的指令。"),
                             |ui| {
                                 TextInput::new(&mut form.system_prompt)
-                                    .accessible_name("系统提示词")
+                                    .accessible_name(crate::i18n::tr("系统提示词"))
                                     .multiline(18)
                                     .show(ui);
                             },
@@ -373,7 +370,8 @@ impl AgentsModule {
                                             (
                                                 b.id.clone(),
                                                 b.name.clone(),
-                                                format!("{} 篇文档", b.document_count),
+                                                crate::i18n::tr("{} 篇文档")
+                                                    .replace("{}", &b.document_count.to_string()),
                                             )
                                         })
                                         .collect::<Vec<_>>(),
@@ -385,39 +383,44 @@ impl AgentsModule {
                     }
                 });
             });
-        bottom_bar(ui, theme, if read_only { "" } else { "⌘S 保存" }, |ui| {
+        bottom_bar(
+            ui,
+            theme,
             if read_only {
-                ui.label(
-                    RichText::new(crate::i18n::tr("只读"))
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_tertiary),
-                );
+                None
             } else {
-                if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                    save = true;
+                Some(Keybinding::key(egui::Key::S).command())
+            },
+            |ui| {
+                if read_only {
+                    ui.label(
+                        RichText::new(crate::i18n::tr("只读"))
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_tertiary),
+                    );
+                } else {
+                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                        save = true;
+                    }
+                    if self.selected.is_none()
+                        && Button::new(crate::i18n::tr("取消")).show(ui).clicked()
+                    {
+                        cancel = true;
+                    }
+                    if self.busy {
+                        Spinner::new().show(ui);
+                    }
+                    if can_delete
+                        && Button::danger(crate::i18n::tr("删除专家"))
+                            .icon(Icon::Trash)
+                            .show(ui)
+                            .clicked()
+                    {
+                        delete = true;
+                    }
                 }
-                if can_delete
-                    && Button::danger(crate::i18n::tr("删除专家"))
-                        .icon(Icon::Trash)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                {
-                    delete = true;
-                }
-                if self.selected.is_none()
-                    && Button::new(crate::i18n::tr("取消"))
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                {
-                    cancel = true;
-                }
-                if self.busy {
-                    Spinner::new().show(ui);
-                }
-            }
-        });
+            },
+        );
         if cancel {
             self.selected = None;
             self.form = None;
@@ -445,6 +448,7 @@ impl AgentsModule {
                 crate::i18n::tr("删除专家"),
                 message.as_str(),
                 crate::i18n::tr("确认删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 self.confirm_delete = false;
@@ -534,7 +538,7 @@ impl AgentsModule {
                 },
                 |ui| {
                     TextInput::new(&mut form.id)
-                        .accessible_name("专家 ID")
+                        .accessible_name(crate::i18n::tr("专家 ID"))
                         .mono(true)
                         .enabled(creating)
                         .show(ui);
@@ -547,7 +551,7 @@ impl AgentsModule {
                 "",
                 |ui| {
                     TextInput::new(&mut form.name)
-                        .accessible_name("显示名称")
+                        .accessible_name(crate::i18n::tr("显示名称"))
                         .show(ui)
                 },
             );
@@ -604,13 +608,13 @@ impl AgentsModule {
         ui.add_space(12.0);
         field(ui, theme, crate::i18n::tr("人设"), "", |ui| {
             TextInput::new(&mut form.persona)
-                .accessible_name("人设")
+                .accessible_name(crate::i18n::tr("人设"))
                 .show(ui);
         });
         ui.add_space(12.0);
         field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
             TextInput::new(&mut form.description)
-                .accessible_name("描述")
+                .accessible_name(crate::i18n::tr("描述"))
                 .multiline(4)
                 .show(ui);
         });
@@ -701,7 +705,7 @@ impl AgentsModule {
                 let mut add_tool = false;
                 ui.horizontal(|ui| {
                     TextInput::new(&mut self.pending_tool_id)
-                        .accessible_name("工具 ID")
+                        .accessible_name(crate::i18n::tr("工具 ID"))
                         .placeholder(crate::i18n::tr("输入工具 ID"))
                         .width(200.0)
                         .show(ui);
@@ -746,10 +750,12 @@ impl AgentsModule {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if IconButton::new(Icon::Trash, crate::i18n::tr("删除"))
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
+                                            if crate::widgets::row_danger(
+                                                Icon::Trash,
+                                                crate::i18n::tr("删除"),
+                                            )
+                                            .show(ui)
+                                            .clicked()
                                             {
                                                 remove = Some(index);
                                             }
@@ -793,7 +799,7 @@ impl AgentsModule {
                 let mut add_mcp = false;
                 ui.horizontal(|ui| {
                     TextInput::new(&mut self.pending_mcp)
-                        .accessible_name("连接器 ID")
+                        .accessible_name(crate::i18n::tr("连接器 ID"))
                         .placeholder("blender")
                         .width(200.0)
                         .show(ui);
@@ -829,10 +835,12 @@ impl AgentsModule {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if IconButton::new(Icon::Trash, crate::i18n::tr("删除"))
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
+                                            if crate::widgets::row_danger(
+                                                Icon::Trash,
+                                                crate::i18n::tr("删除"),
+                                            )
+                                            .show(ui)
+                                            .clicked()
                                             {
                                                 remove = Some(index);
                                             }

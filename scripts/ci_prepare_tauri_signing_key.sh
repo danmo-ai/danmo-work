@@ -38,7 +38,7 @@ if ! base64 --decode < "$KEY_PATH" > "$DECODED" 2>/dev/null \
   && ! base64 -D < "$KEY_PATH" > "$DECODED" 2>/dev/null; then
   echo "::error::TAURI_SIGNING_PRIVATE_KEY is not valid base64 (Invalid padding usually means truncated/corrupt paste)."
   echo "::error::Re-set the repository secret from the local key file:"
-  echo "::error::  gh secret set TAURI_SIGNING_PRIVATE_KEY < desktop/src-tauri/keys/updater.key"
+  echo "::error::  gh secret set TAURI_SIGNING_PRIVATE_KEY < native/packaging/keys/updater.key"
   echo "::error::Do NOT paste the .pub file. Do NOT wrap in quotes. Use the full one-line .key contents."
   exit 1
 fi
@@ -51,7 +51,7 @@ case "$FIRST_LINE" in
     echo "::error::Decoded key does not look like a Tauri/minisign private key."
     echo "::error::First line was: ${FIRST_LINE:-<empty>}"
     echo "::error::Expected: 'untrusted comment: rsign encrypted secret key'"
-    echo "::error::Re-set with: gh secret set TAURI_SIGNING_PRIVATE_KEY < desktop/src-tauri/keys/updater.key"
+    echo "::error::Re-set with: gh secret set TAURI_SIGNING_PRIVATE_KEY < native/packaging/keys/updater.key"
     exit 1
     ;;
 esac

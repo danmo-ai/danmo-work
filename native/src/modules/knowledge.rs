@@ -106,18 +106,13 @@ impl KnowledgeModule {
             crate::i18n::tr("知识库"),
             crate::i18n::tr("把文档放进知识库，Agent 回答时按需检索。"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh = true;
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -175,10 +170,12 @@ impl KnowledgeModule {
                                                 delete_base = true;
                                             }
                                         });
-                                    if IconButton::new(Icon::Plus, "新建知识库")
-                                        .size(ControlSize::Small)
-                                        .show(ui)
-                                        .clicked()
+                                    if crate::widgets::row_action(
+                                        Icon::Plus,
+                                        crate::i18n::tr("新建知识库"),
+                                    )
+                                    .show(ui)
+                                    .clicked()
                                     {
                                         new_base = true;
                                     }
@@ -191,7 +188,7 @@ impl KnowledgeModule {
                             theme,
                             crate::i18n::tr("文档"),
                             docs.len(),
-                            Some("新建文档"),
+                            Some(crate::i18n::tr("新建文档")),
                         );
                         ScrollArea::vertical()
                             .id_salt("native-knowledge-docs")
@@ -299,6 +296,7 @@ impl KnowledgeModule {
                 crate::i18n::tr("删除知识库"),
                 message.as_str(),
                 crate::i18n::tr("确认删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 if let Some(kb) = kb_id {
@@ -382,7 +380,7 @@ impl KnowledgeModule {
                     section(ui, theme, crate::i18n::tr("文档"), "", |ui| {
                         field(ui, theme, crate::i18n::tr("标题"), "", |ui| {
                             TextInput::new(&mut self.edit_title)
-                                .accessible_name("标题")
+                                .accessible_name(crate::i18n::tr("标题"))
                                 .show(ui);
                         });
                         ui.add_space(12.0);
@@ -394,14 +392,19 @@ impl KnowledgeModule {
                         });
                     });
                 });
-            bottom_bar(ui, theme, "⌘S 保存", |ui| {
-                if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                    save = true;
-                }
-                if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
-                    cancel = true;
-                }
-            });
+            bottom_bar(
+                ui,
+                theme,
+                Some(Keybinding::key(egui::Key::S).command()),
+                |ui| {
+                    if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                        save = true;
+                    }
+                    if Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
+                        cancel = true;
+                    }
+                },
+            );
             if save {
                 self.save_current(ctx);
             }
@@ -465,8 +468,8 @@ impl KnowledgeModule {
             let controls_width = 252.0;
             let field_width = (ui.available_width() - controls_width).max(120.0);
             TextInput::new(&mut self.doc_query)
-                .accessible_name("文内搜索")
-                .placeholder("文内搜索")
+                .accessible_name(crate::i18n::tr("文内搜索"))
+                .placeholder(crate::i18n::tr("文内搜索"))
                 .icon(Icon::Search)
                 .clearable(false)
                 .width(field_width)
@@ -478,18 +481,14 @@ impl KnowledgeModule {
                 markdown.scroll_to_heading(index);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if Button::new(crate::i18n::tr("下一处"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::ArrowDown, crate::i18n::tr("下一处"))
                     .enabled(hits > 0)
                     .show(ui)
                     .clicked()
                 {
                     markdown.search_next();
                 }
-                if Button::new(crate::i18n::tr("上一处"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::ArrowUp, crate::i18n::tr("上一处"))
                     .enabled(hits > 0)
                     .show(ui)
                     .clicked()
@@ -540,7 +539,7 @@ impl KnowledgeModule {
                     markdown.show(ui);
                 });
         });
-        bottom_bar(ui, theme, "", |ui| {
+        bottom_bar(ui, theme, None, |ui| {
             if Button::primary(crate::i18n::tr("编辑"))
                 .icon(Icon::TextBox)
                 .show(ui)
@@ -550,7 +549,6 @@ impl KnowledgeModule {
             }
             if Button::danger(crate::i18n::tr("删除文档"))
                 .icon(Icon::Trash)
-                .size(ControlSize::Small)
                 .show(ui)
                 .clicked()
             {
@@ -579,6 +577,7 @@ impl KnowledgeModule {
                 crate::i18n::tr("删除文档"),
                 message.as_str(),
                 crate::i18n::tr("确认删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 let mut deleted = true;
@@ -708,12 +707,14 @@ impl KnowledgeModule {
             .width(440.0)
             .show(&egui_ctx, &mut open, |ui| {
                 field(ui, theme, crate::i18n::tr("名称"), "", |ui| {
-                    TextInput::new(name).accessible_name("名称").show(ui);
+                    TextInput::new(name)
+                        .accessible_name(crate::i18n::tr("名称"))
+                        .show(ui);
                 });
                 ui.add_space(10.0);
                 field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                     TextInput::new(description)
-                        .accessible_name("描述")
+                        .accessible_name(crate::i18n::tr("描述"))
                         .multiline(3)
                         .show(ui);
                 });

@@ -6,9 +6,6 @@
 *.so
 *.dylib
 
-# Go
-/vendor/
-
 # IDE
 .idea/
 .vscode/
@@ -19,34 +16,11 @@
 .env
 .env.local
 
-# Tauri
-/desktop/src-tauri/target/
-/desktop/src-tauri/keys/
-/desktop/src-tauri/resources/coreutils/coreutils.exe
-/desktop/src-tauri/resources/coreutils/VERSION
-/desktop/src-tauri/resources/codegraph/codegraph
-/desktop/src-tauri/resources/codegraph/codegraph.exe
-/desktop/src-tauri/resources/codegraph/codegraph.tar.gz
-/desktop/src-tauri/resources/codegraph/codegraph.zip
-/desktop/src-tauri/resources/codegraph/CODEGRAPH_VERSION
-/desktop/src-tauri/resources/rg/rg
-/desktop/src-tauri/resources/rg/rg.exe
-/desktop/src-tauri/resources/first_launch/
+# Native packaging secrets / fetched resources
+/native/packaging/keys/updater.key
 
 # SQLite / runtime data (local & test artifacts)
 /data/
-/desktop/data/
-/test/integration/data/
-
-/jobs/
-
-# Node (frontend, added later)
-node_modules/
-/desktop/src-tauri/bin/
-/evals/dq_harbor/compare_results/
-/evals/dq_harbor/jobs/
-/evals/dq_harbor/tasks/
-/jobs/
 
 # Python
 __pycache__/

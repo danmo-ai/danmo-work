@@ -85,18 +85,13 @@ impl PluginsModule {
             crate::i18n::tr("插件"),
             crate::i18n::tr("插件把技能、专家和连接器打包分发；已安装的插件在这里查看。"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh = true;
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -377,7 +372,7 @@ impl PluginsModule {
                                 }
                             });
                         if !plugin.builtin {
-                            bottom_bar(ui, theme, "", |ui| {
+                            bottom_bar(ui, theme, None, |ui| {
                                 if Button::danger(crate::i18n::tr("卸载"))
                                     .icon(Icon::Trash)
                                     .show(ui)
@@ -464,6 +459,7 @@ impl PluginsModule {
                 crate::i18n::tr("卸载插件"),
                 message.as_str(),
                 crate::i18n::tr("确认卸载"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 if ctx.network {

@@ -114,7 +114,7 @@ enum MemoryOperation {
 struct MemoryToolHandler {
     operation: MemoryOperation,
     store: Arc<ProductStore>,
-    config_manager: Option<crate::llm_config::ConfigManager>,
+    config_manager: Option<crate::product_config::ConfigManager>,
 }
 #[async_trait]
 impl ToolHandler for MemoryToolHandler {
@@ -345,7 +345,7 @@ pub fn register_memory_tools(
 pub fn register_memory_tools_with_config(
     agent: &EmbeddedAgent,
     store: Arc<ProductStore>,
-    config_manager: Option<crate::llm_config::ConfigManager>,
+    config_manager: Option<crate::product_config::ConfigManager>,
 ) -> Result<(), AgentError> {
     for operation in [MemoryOperation::Read, MemoryOperation::Update] {
         let handler = Arc::new(MemoryToolHandler {
@@ -485,6 +485,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -514,8 +516,11 @@ mod tests {
                     external_session_id: "s".into(),
                     external_turn_id: command.into(),
                     agent_id: "a".into(),
-                    provider_id: "mock".into(),
-                    model_id: "model".into(),
+                    model: agent_core::ModelSelection {
+                        provider_config_id: "mock".into(),
+                        model_id: "model".into(),
+                        scope: String::new(),
+                    },
                     goal: "memory".into(),
                     max_steps: 1,
                     plan_mode,

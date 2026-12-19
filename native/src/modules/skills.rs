@@ -153,18 +153,13 @@ impl SkillsModule {
             crate::i18n::tr("技能库"),
             crate::i18n::tr("用 SKILL.md 教 Agent 新的做事方法；内置技能只读，用户技能可编辑。"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh = true;
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -214,17 +209,21 @@ impl SkillsModule {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if IconButton::new(Icon::Plus, "新建技能")
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
+                                        if crate::widgets::row_action(
+                                            Icon::Plus,
+                                            crate::i18n::tr("新建技能"),
+                                        )
+                                        .show(ui)
+                                        .clicked()
                                         {
                                             new_request = true;
                                         }
-                                        if IconButton::new(Icon::Folder, "导入技能")
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
+                                        if crate::widgets::row_action(
+                                            Icon::Folder,
+                                            crate::i18n::tr("导入技能"),
+                                        )
+                                        .show(ui)
+                                        .clicked()
                                         {
                                             import_request = true;
                                         }
@@ -233,8 +232,8 @@ impl SkillsModule {
                             });
                             ui.add_space(8.0);
                             TextInput::new(&mut filter_input)
-                                .accessible_name("搜索技能")
-                                .placeholder("搜索技能")
+                                .accessible_name(crate::i18n::tr("搜索技能"))
+                                .placeholder(crate::i18n::tr("搜索技能"))
                                 .icon(Icon::Search)
                                 .show(ui);
                             ui.add_space(6.0);
@@ -447,14 +446,17 @@ impl SkillsModule {
                     let total = 250.0;
                     ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if Button::new(crate::i18n::tr("新建技能")).show(ui).clicked() {
+                    if Button::primary(crate::i18n::tr("新建技能"))
+                        .show(ui)
+                        .clicked()
+                    {
                         self.start_create();
                     }
                     if Button::new(crate::i18n::tr("导入技能")).show(ui).clicked() {
                         self.import_path.clear();
                         self.import_open = true;
                     }
-                    if Button::new(crate::i18n::tr("市场")).show(ui).clicked() {
+                    if Button::ghost(crate::i18n::tr("市场")).show(ui).clicked() {
                         self.request_market = true;
                     }
                 });
@@ -541,7 +543,7 @@ impl SkillsModule {
                             ui.columns(2, |columns| {
                                 field(&mut columns[0], theme, crate::i18n::tr("名称"), "", |ui| {
                                     TextInput::new(&mut form.name)
-                                        .accessible_name("名称")
+                                        .accessible_name(crate::i18n::tr("名称"))
                                         .show(ui)
                                 });
                                 field(&mut columns[1], theme, "License", "", |ui| {
@@ -560,7 +562,7 @@ impl SkillsModule {
                                 |ui| {
                                     let mut path = form.dir.clone();
                                     TextInput::new(&mut path)
-                                        .accessible_name("路径")
+                                        .accessible_name(crate::i18n::tr("路径"))
                                         .mono(true)
                                         .clearable(false)
                                         .enabled(false)
@@ -606,11 +608,10 @@ impl SkillsModule {
                                                                     theme.palette.label_secondary,
                                                                 ),
                                                         );
-                                                        if IconButton::new(
+                                                        if crate::widgets::row_action(
                                                             Icon::Close,
                                                             crate::i18n::tr("移除关键词"),
                                                         )
-                                                        .size(ControlSize::Small)
                                                         .show(ui)
                                                         .clicked()
                                                         {
@@ -627,7 +628,7 @@ impl SkillsModule {
                                 }
                                 ui.horizontal(|ui| {
                                     TextInput::new(&mut self.pending_keyword)
-                                        .accessible_name("关键词")
+                                        .accessible_name(crate::i18n::tr("关键词"))
                                         .placeholder("+")
                                         .width(160.0)
                                         .show(ui);
@@ -658,10 +659,12 @@ impl SkillsModule {
                                             .placeholder("value")
                                             .width((ui.available_width() * 0.55).max(120.0))
                                             .show(ui);
-                                        if IconButton::new(Icon::Trash, crate::i18n::tr("删除"))
-                                            .size(ControlSize::Small)
-                                            .show(ui)
-                                            .clicked()
+                                        if crate::widgets::row_danger(
+                                            Icon::Trash,
+                                            crate::i18n::tr("删除"),
+                                        )
+                                        .show(ui)
+                                        .clicked()
                                         {
                                             remove = Some(index);
                                         }
@@ -684,15 +687,15 @@ impl SkillsModule {
                             ui.add_space(12.0);
                             field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                                 TextInput::new(&mut form.description)
-                                    .accessible_name("描述")
-                                    .placeholder("一句话说明它什么时候该用。")
+                                    .accessible_name(crate::i18n::tr("描述"))
+                                    .placeholder(crate::i18n::tr("一句话说明它什么时候该用。"))
                                     .multiline(4)
                                     .show(ui);
                             });
                             ui.add_space(12.0);
                             field(ui, theme, crate::i18n::tr("系统提示"), "", |ui| {
                                 TextInput::new(&mut form.system_hint)
-                                    .accessible_name("系统提示")
+                                    .accessible_name(crate::i18n::tr("系统提示"))
                                     .multiline(4)
                                     .show(ui);
                             });
@@ -829,7 +832,7 @@ impl SkillsModule {
                             |ui| {
                                 ui.horizontal(|ui| {
                                     TextInput::new(&mut self.pending_tool)
-                                        .accessible_name("工具 ID")
+                                        .accessible_name(crate::i18n::tr("工具 ID"))
                                         .placeholder("search_kb")
                                         .width(220.0)
                                         .show(ui);
@@ -880,11 +883,10 @@ impl SkillsModule {
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            if IconButton::new(
+                                                            if crate::widgets::row_action(
                                                                 Icon::Trash,
                                                                 crate::i18n::tr("删除"),
                                                             )
-                                                            .size(ControlSize::Small)
                                                             .show(ui)
                                                             .clicked()
                                                             {
@@ -905,45 +907,47 @@ impl SkillsModule {
                     }
                 });
             });
-        bottom_bar(ui, theme, if read_only { "" } else { "⌘S 保存" }, |ui| {
-            if !read_only
-                && Button::primary(if creating {
-                    crate::i18n::tr("创建")
-                } else {
-                    crate::i18n::tr("保存")
-                })
-                .show(ui)
-                .clicked()
-            {
-                save = true;
-            }
-            if !creating
-                && Button::new(crate::i18n::tr("导出"))
-                    .icon(Icon::Download)
-                    .size(ControlSize::Small)
+        bottom_bar(
+            ui,
+            theme,
+            if read_only {
+                None
+            } else {
+                Some(Keybinding::key(egui::Key::S).command())
+            },
+            |ui| {
+                if !read_only
+                    && Button::primary(if creating {
+                        crate::i18n::tr("创建")
+                    } else {
+                        crate::i18n::tr("保存")
+                    })
                     .show(ui)
                     .clicked()
-            {
-                export = true;
-            }
-            if can_delete
-                && Button::danger(crate::i18n::tr("删除技能"))
-                    .icon(Icon::Trash)
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-            {
-                delete = true;
-            }
-            if creating
-                && Button::new(crate::i18n::tr("取消"))
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-            {
-                cancel = true;
-            }
-        });
+                {
+                    save = true;
+                }
+                if !creating
+                    && Button::new(crate::i18n::tr("导出"))
+                        .icon(Icon::Download)
+                        .show(ui)
+                        .clicked()
+                {
+                    export = true;
+                }
+                if creating && Button::new(crate::i18n::tr("取消")).show(ui).clicked() {
+                    cancel = true;
+                }
+                if can_delete
+                    && Button::danger(crate::i18n::tr("删除技能"))
+                        .icon(Icon::Trash)
+                        .show(ui)
+                        .clicked()
+                {
+                    delete = true;
+                }
+            },
+        );
         if cancel {
             self.form = None;
             self.selected = None;
@@ -991,6 +995,7 @@ impl SkillsModule {
                 crate::i18n::tr("删除技能"),
                 message.as_str(),
                 crate::i18n::tr("确认删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 let mut deleted = true;
@@ -1148,7 +1153,7 @@ impl SkillsModule {
                     crate::i18n::tr("相对于技能目录，例如 references/notes.md。"),
                     |ui| {
                         TextInput::new(&mut editor.path)
-                            .accessible_name("文件路径")
+                            .accessible_name(crate::i18n::tr("文件路径"))
                             .mono(true)
                             .enabled(!editor.editing)
                             .placeholder("references/")
@@ -1158,7 +1163,7 @@ impl SkillsModule {
                 ui.add_space(10.0);
                 field(ui, theme, crate::i18n::tr("文件内容"), "", |ui| {
                     TextInput::new(&mut editor.content)
-                        .accessible_name("文件内容")
+                        .accessible_name(crate::i18n::tr("文件内容"))
                         .mono(true)
                         .multiline(16)
                         .show(ui);
@@ -1268,7 +1273,7 @@ impl SkillsModule {
                         crate::i18n::tr("包含 SKILL.md 的技能目录。"),
                         |ui| {
                             TextInput::new(&mut path)
-                                .accessible_name("目录路径")
+                                .accessible_name(crate::i18n::tr("目录路径"))
                                 .placeholder("/path/to/skill-directory")
                                 .mono(true)
                                 .show(ui);
@@ -1319,6 +1324,7 @@ impl SkillsModule {
                 crate::i18n::tr("删除文件"),
                 message.as_str(),
                 crate::i18n::tr("删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 let id = self.selected.clone().unwrap_or_default();

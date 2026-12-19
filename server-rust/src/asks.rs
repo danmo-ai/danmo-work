@@ -204,6 +204,8 @@ mod tests {
         ) -> Result<ProviderPreparation, AgentError> {
             Ok(ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }

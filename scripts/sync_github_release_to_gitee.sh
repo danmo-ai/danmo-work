@@ -107,7 +107,7 @@ lines += [
     "",
     f"- GitHub Release: https://github.com/{gh_repo}/releases/tag/{tag}",
 ]
-# The native shell ships no Tauri updater; only link a manifest when one exists.
+# Only link an updater manifest when the release actually includes one.
 if any(a["name"] == "latest.json" for a in (rel.get("assets") or [])):
     lines.append(
         f"- 自动更新清单: https://gitee.com/{gitee_owner}/{gitee_repo}/releases/download/updater/latest.json"

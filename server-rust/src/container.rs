@@ -214,7 +214,7 @@ pub fn proxy_env_lines(proxy_url: &str, for_container: bool) -> Vec<String> {
 }
 
 fn ensure_work_home_env(env: &mut Vec<String>) {
-    let home = crate::llm_config::default_work_home();
+    let home = crate::product_config::default_work_home();
     let home = home.to_string_lossy().into_owned();
     if home.is_empty() {
         return;
@@ -844,7 +844,7 @@ impl ContainerManager {
             env.push(format!("DISPLAY_HEIGHT={height}"));
         }
         let mut binds = Vec::new();
-        let home = crate::llm_config::default_work_home()
+        let home = crate::product_config::default_work_home()
             .to_string_lossy()
             .into_owned();
         if !home.is_empty() && home != work_dir_string {

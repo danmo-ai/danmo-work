@@ -4,87 +4,56 @@
 
 | Item | Location |
 |------|----------|
-| API entry | `server/main.go` |
-| HTTP routes | `server/api/v1/` |
-| Bootstrap | `core/bootstrap/bootstrap.go` |
-| Domain model | `core/domain/` |
-| Port interfaces | `core/port/` |
-| Runtime | `core/runtime/` |
-| Services | `core/service/` |
-| Adapters | `core/adapter/` |
-| Store | `core/store/` |
-| CLI entry | `cli/main.go` |
-| TUI entry | `tui/main.go` |
-| Frontend | `frontend/` → build to `out/frontend/dist/` |
-| Builtin home pack | `core/resource/home/` (primary `team` + shared/orphan skills; `SyncBuiltinToFS`) |
-| Builtin plugins | `core/resource/plugins/` (all builtin subagent experts; `SyncBuiltinPlugins`) |
+| API entry | `server-rust/src/main.rs` |
+| HTTP routes | `server-rust/src/lib.rs`, `server-rust/src/route_patterns.rs` |
+| Model catalog / settings / auth | `server-rust/src/model_catalog.rs`, `model_metadata.rs`, `model_settings.rs`, `model_provider.rs`, `model_auth.rs`, `model_api.rs` |
+| Runtime | `server-rust/src/` (Rust backend + embedded `danmo-agent` from sibling `danmo-agent` repo) |
+| Builtin home pack | `server-rust/resources/home/` (primary `team` + shared/orphan skills) |
+| Builtin plugins | `server-rust/resources/plugins/` (all builtin subagent experts) |
 | Plugin hooks | `<plugin>/hooks.json` — Codex-style context hooks (`userPromptSubmit`/`subagentStart`, command handler, stdin JSON → stdout `additionalContext`); builtin-only, output joins `TurnContext.EphemeralContext` |
-| Protocol dialects | `core/adapter/llm/PROTOCOL_DIALECTS.md` + `domain.ProtocolDialectInfos` |
-| Optional OCI env | `environments/agent-base/` (cli) + `environments/agent-desktop/` (Xvfb+Chromium+noVNC) → CI Release assets; `make build-env-tar` / `make build-env-tar-desktop` |
-| Bundled ripgrep | `scripts/fetch_ripgrep.sh` → `out/rg/<target>/rg` + `~/.danmo-work/bin/rg`; desktop packs stage it into the bundle (`resources/rg/`); `make fetch-ripgrep` locally |
-| First-launch hooks | `scripts/first_launch/{darwin,linux,windows}/` — staged per platform; CodeGraph CLI via **market connector deps scripts** |
-| Native UI | `native/` — Rust + danmo-ui, sessions/SSE/composer (`make dev-native`); Rust backend `server-rust/` is the default API (`make backend`), packaged app spawns the Rust backend sidecar itself (`native/src/backend.rs`) |
+| Native UI | `native/` — Rust + `danmo-ui`, sessions/SSE/composer (`make dev`); packaged app spawns the Rust backend sidecar itself (`native/src/backend.rs`) |
+| Native packaging assets | `native/packaging/{icons,computer,keys,windows}/` |
 | Native desktop packs | `scripts/pack_native_{macos,linux,windows}.sh` (+ shared `scripts/native_pack_common.sh`) → `out/desktop/native/`; `make pack-native-*` |
-| Dev scripts | `scripts/start_rust_backend.sh` (default), `scripts/start_web.sh`, `scripts/start_desktop.sh`, `scripts/start_native.sh`, `scripts/stop.sh`; legacy Go reference `scripts/start_backend.sh` |
+| Dev scripts | `scripts/start_rust_backend.sh`, `scripts/start_native.sh`, `scripts/stop.sh` |
+| Optional OCI env | `environments/agent-base/` (cli) + `environments/agent-desktop/` (Xvfb+Chromium+noVNC) → CI Release assets; `make build-env-tar` / `make build-env-tar-desktop` |
+| Bundled ripgrep | `scripts/fetch_ripgrep.sh` → `out/rg/<target>/rg` + `~/.danmo-work/bin/rg`; desktop packs stage it into the bundle (`rg/rg`); `make fetch-ripgrep` locally |
+| First-launch hooks | `scripts/first_launch/{darwin,linux,windows}/` — staged per platform; CodeGraph CLI via **market connector deps scripts** |
 | Paths | `scripts/out_paths.sh` |
 
 ## Commands
 
 ```bash
-make dev-web              # Rust backend :7801 + Vite :5801
-make dev-desktop          # Rust backend + Tauri webview (Rust sidecar)
-make dev-native           # Rust backend + native Rust UI (SSE + composer)
-make backend              # Rust backend only (:7801, server-rust + embedded agent)
-make backend-go           # legacy Go reference backend only (:7801)
-make dev-cli              # Go CLI (legacy reference)
-make dev-tui              # Go TUI (legacy reference)
+make dev                  # Rust backend :7801 + native Rust UI (SSE + composer)
+make dev-server           # Rust backend only (:7801, server-rust + embedded agent)
 make stop                 # stop all dev processes
-make test                 # Rust server + native tests (= test-rust)
-make test-rust-server     # cargo test server-rust
-make test-rust-native     # cargo test native
-make fmt-rust             # cargo fmt --check (server-rust + native)
-make clippy-rust          # cargo clippy -D warnings (server-rust + native + sandbox features)
-make check-rust           # fmt-rust + clippy-rust + test-rust
-make test-go              # legacy Go reference tests
-make test-frontend        # this-repo frontend helper scripts only (not product UI Test)
-make test-integration     # legacy Go integration tests
-make build                # out/frontend/dist + Rust server + native shell
-make build-server         # Rust server -> out/server/danmo-work-server
-make build-rust-server    # cargo build server-rust (debug)
-make build-rust-server-release # cargo build server-rust (release)
+make test                 # Rust server + native tests
+make test-server          # cargo test server-rust
+make test-native          # cargo test native
+make fmt                  # cargo fmt --check (server-rust + native)
+make clippy               # cargo clippy -D warnings (server-rust + native + sandbox features)
+make check                # fmt + clippy + test
+make build                # Rust server + native shell (debug)
+make build-server         # cargo build server-rust (debug) -> out/server/danmo-work-server
+make build-server-release # cargo build server-rust (release) -> out/server/danmo-work-server
 make build-native         # cargo build native (debug)
-make build-rust           # Rust server + native shell
-make build-sidecar        # Rust Tauri sidecar
-make build-go             # legacy Go reference binaries (server/cli/tui)
-make build-cli            # legacy Go CLI
-make build-tui            # legacy Go TUI
-make diff-rest            # Go/Rust REST differential
-make diff-turn            # Go/Rust Turn E2E differential
-make diff-sandbox         # Go/Rust sandbox differential
 make build-env-tar        # optional OCI env tar → out/env/*.tar (Release asset; not in app packs)
 make pack-native-macos    # native shell + backend → dmg (macOS; signed/notarized in CI)
 make pack-native-linux    # native shell + backend → AppImage + .deb
 make pack-native-windows  # native shell + backend → NSIS setup.exe + portable zip
-# Reference (web UI + Tauri shell, no longer released):
-make pack-macos-desktop
-make pack-linux-desktop
-make pack-windows-desktop
 make clean                # rm -rf out/
+make clean-cargo          # cargo clean server-rust + native
 ```
 
 ## Dev ports
 
-Backend **7801**, frontend **5801** (`78xx` / `58xx`, suffix `01` = Teams). See `scripts/out_paths.sh`.
+Backend **7801** (`78xx`; suffix `01` = Teams). See `scripts/out_paths.sh`.
 
 ## Build layout (`out/`)
 
 ```
-out/frontend/dist/   # Vite production
-out/server/          # Rust server (danmo-work-server) + legacy Go binaries (danmo-work-go, cli, tui)
+out/server/          # Rust server (danmo-work-server)
 out/native/          # native shell: staging/ (backend, rg, first_launch) + cargo/ target
 out/desktop/native/  # native desktop installers (dmg / AppImage+deb / setup.exe+zip)
-out/desktop/bundle/  # Tauri installers (reference web build only)
-out/desktop/cargo/   # Cargo intermediate (reference web build only)
 out/env/             # optional OCI image tar (dev/CI; user downloads to ~/.danmo-work/env/)
 out/run/             # dev PIDs, logs, wrappers (DQ_DEV markers)
 ```
@@ -104,12 +73,11 @@ it always sits next to the control DB (or set `data.history_database` in YAML).
 | `WORK_STORE_DB_PATH` | `$WORK_HOME/store.db` | SQLite agent table-store (data plane) |
 | `WORK_DATA_DIR` | `$WORK_HOME/data` | Projects (turn history lives in `history.db`; JSONL is export-only) |
 | `DQ_BACKEND_PORT` | `7801` | Injected by dev scripts |
-| `DQ_FRONTEND_PORT` | `5801` | Injected by dev scripts |
 | `DQ_APP_NAME` | `danmo-work` | App name for build scripts |
 
 ### User data (`~/.danmo-work/`)
 
-Server, CLI, TUI, and desktop all use the same home by default:
+Server and desktop use the same home by default:
 
 ```
 ~/.danmo-work/
@@ -167,17 +135,13 @@ Windows  {danmo-work-native.exe, danmo-work-backend.exe, rg, coreutils, first_la
 already answering `/api/v1/version` is reused, a previous app-spawned one
 (pidfile in the data home) is reclaimed on upgrade.
 
-The Web UI + Tauri shell (`frontend/`, `desktop/`) stay in the repo as the
-reference implementation (`make dev-desktop`, `make pack-*-desktop`); it no
-longer builds in CI.
-
 ## Self-update
 
-`native/src/updater.rs` checks the **Tauri updater manifest** (`latest.json`,
-GitHub `releases/latest/download` with the Gitee `updater` tag as fallback),
-compares `DANMO_APP_VERSION` (baked by `native/build.rs` from
-`DQ_APP_VERSION`), downloads the platform payload, verifies it with the same
-minisign key as Tauri (`plugins.updater.pubkey`) and hands the swap to a
+`native/src/updater.rs` checks the **Tauri-compatible updater manifest**
+(`latest.json`, GitHub `releases/latest/download` with the Gitee `updater`
+tag as fallback), compares `DANMO_APP_VERSION` (baked by `native/build.rs` from
+`DQ_APP_VERSION`), downloads the platform payload, verifies it with the
+minisign key in `native/packaging/keys/updater.key.pub` and hands the swap to a
 detached helper:
 
 | Platform | Payload | Install |
@@ -207,7 +171,8 @@ downloaded archive for support/repair.
 
 Native jobs check out `danmo-ai/danmo-ui` as a sibling (`../danmo-ui`, path
 dependency) at ref `vars.DANMO_UI_REF` (default `feat/ui-layer-foundation`;
-set the variable to a commit SHA for reproducible releases).
+set the variable to a commit SHA for reproducible releases). CI also needs the
+sibling `danmo-agent` checkout next to the repo (same convention as local dev).
 
 Homebrew cask: `Casks/danmo-work.rb` (bumped on `v*` release; URL =
 GitHub Releases `.dmg`). Short tap: `brew tap danmo-ai/tap` via repo
@@ -223,49 +188,32 @@ brew tap danmo-ai/tap
 brew install --cask danmo-work
 ```
 
-Release jobs check out `danmo-ai/danmo-ui` alongside the repo (native shell
-dependency); `danmo-ai/dq-ui` is only needed for the reference Web build.
-
 ## Architecture
 
 ```
-server/   cli/   tui/    frontend/ (Vue 3 + Vite)
-    \       \     /       /
-     \       \   /       /
-      ---- core/bootstrap ----
-              |
-  core/service ─── core/runtime ─── core/adapter
-       |              |                 |
-  core/port ←─────────┘    core/adapter/llm
-       |                  (Anthropic / Mock)
-  core/store/sqlite
-  core/store/turnlog
+native/ (Rust + egui + danmo-ui)
+    │  REST / SSE (/api/v1)
+    ▼
+server-rust/ (axum REST API + embedded danmo-agent)
+    ├── model_*.rs (models.dev v2 catalog, provider settings, auth)
+    ├── product/turn/runtime services
+    ├── SQLite control/history/store DBs
+    └── sandbox / browser / computer / channels / market
 ```
 
-### Layer descriptions
+### Workspace layout
 
-| Layer | Directory | Role |
-|-------|-----------|------|
-| Entry points | `server/`, `cli/`, `tui/` | HTTP API (Gin), CLI, TUI |
-| Bootstrap | `core/bootstrap/` | DI wiring, global config assembly |
-| Services | `core/service/` | SessionManager, ProjectManager, AgentManager, SkillManager, LLMConfigManager, etc. |
-| Runtime | `core/runtime/` | SessionRunner, TurnRunner, PromptBuilder, Compaction, Permission, Tool exec |
-| Domain | `core/domain/` | Agent, Session, Project, Skill, Knowledge, MCPServer, LLMConfig, Turn, StreamEvent, etc. |
-| Ports | `core/port/` | Engine, LLMProvider, Repository, Stream interfaces |
-| Adapters | `core/adapter/` | LLM providers (Anthropic, mock), config loader |
-| Store | `core/store/` | SQLite persistence, turn log |
-
-### Request flow
-
-```
-HTTP Request → server/api/v1 handler → port interface
-    → service impl (core/service/)
-    → port.Repository interface
-    → core/store/sqlite (SQLite)
-```
+| Path | Role |
+|------|------|
+| `native/` | Rust + egui product UI shell (`danmo-ui` widgets), sidecar bootstrap, updater |
+| `server-rust/` | Rust REST API backend, embedded `danmo-agent`, SQLite stores, builtin resources |
+| `native/packaging/` | Icons, macOS input helper C source, updater key, entitlements, NSIS installer |
+| `scripts/` | Dev, build, pack, release, signing and updater helper scripts |
+| `environments/` | Optional OCI environment images (alpine CLI + Ubuntu desktop) |
+| `docs/` | Design and user documentation |
 
 ## Notes
 
-- Static UI served from `./out/frontend/dist` at `/app/` when built
 - Process stop uses `DQ_DEV` / `DQ_DEV_ROOT` markers (`scripts/stop.sh`)
-- Requires sibling `dq-ui` repo for frontend (`file:../../dq-ui/packages/*`)
+- Requires sibling `danmo-ui` and `danmo-agent` repos (path dependencies in `native/Cargo.toml` and `server-rust/Cargo.toml`)
+- `native` and `server-rust` pin Rust 1.100.1 via `rust-toolchain.toml`

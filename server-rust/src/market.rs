@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-use crate::llm_config::ConfigManager;
 use crate::mcp::{ConnectorCatalogEntry, McpManager};
 use crate::plugins::PluginManager;
+use crate::product_config::ConfigManager;
 use crate::skill_library::SkillManager;
 
 const DEFAULT_CLAWHUB_BASE: &str = "https://clawhub.ai";
@@ -40,8 +40,11 @@ pub struct MarketSource {
     pub ref_: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub catalog_path: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing)]
     pub token: String,
+    /// Presence marker for editor UIs; the token itself is never serialized.
+    #[serde(skip_deserializing)]
+    pub has_token: bool,
     pub enabled: bool,
     pub priority: i64,
 }
@@ -1594,6 +1597,10 @@ impl MarketManager {
     pub fn list_sources(&self) -> Result<Vec<MarketSource>, String> {
         let (mut sources, _) = self.config_sources()?;
         sources.sort_by_key(|source| source.priority);
+        for source in &mut sources {
+            source.has_token = !source.token.is_empty();
+            source.token.clear();
+        }
         Ok(sources)
     }
 
@@ -2294,7 +2301,7 @@ async fn run_deps_script(
     script_abs: &Path,
     connector_id: &str,
 ) -> Result<String, String> {
-    let home = crate::llm_config::default_work_home()
+    let home = crate::product_config::default_work_home()
         .to_string_lossy()
         .into_owned();
     let mut command = if cfg!(windows)
@@ -2361,6 +2368,63 @@ pub(crate) struct MarketCatalogQuery {
 
 fn market_error(error: String) -> crate::ApiError {
     crate::ApiError::new(StatusCode::BAD_REQUEST, error)
+}
+
+pub(crate) fn redact_config_tokens(config: &mut Value) {
+    if let Some(sources) = config
+        .get_mut("market")
+        .and_then(|market| market.get_mut("sources"))
+        .and_then(Value::as_array_mut)
+    {
+        for source in sources {
+            let has_token = source
+                .get("token")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.trim().is_empty());
+            source["hasToken"] = json!(has_token);
+            source["token"] = json!("");
+        }
+    }
+}
+
+pub(crate) fn preserve_config_tokens(patch: &mut Value, existing: &Value) {
+    let existing_tokens = existing
+        .get("market")
+        .and_then(|market| market.get("sources"))
+        .and_then(Value::as_array)
+        .map(|sources| {
+            sources
+                .iter()
+                .filter_map(|source| {
+                    let id = source.get("id").and_then(Value::as_str)?.trim();
+                    let token = source.get("token").and_then(Value::as_str)?;
+                    (!id.is_empty() && !token.is_empty()).then(|| (id.to_owned(), token.to_owned()))
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let Some(sources) = patch
+        .get_mut("market")
+        .and_then(|market| market.get_mut("sources"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for source in sources {
+        if let Some(object) = source.as_object_mut() {
+            object.remove("hasToken");
+            let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+            let blank = object
+                .get("token")
+                .and_then(Value::as_str)
+                .is_none_or(|token| token.trim().is_empty());
+            if blank {
+                if let Some(token) = existing_tokens.get(id) {
+                    object.insert("token".into(), json!(token));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) async fn list_sources(
@@ -2915,5 +2979,29 @@ mod tests {
             .map(|file| file.path)
             .collect();
         assert!(paths.contains(&"scripts/run.sh".to_string()));
+    }
+
+    #[test]
+    fn config_editor_redacts_and_preserves_market_tokens() {
+        let mut config = json!({"market":{"sources":[{
+            "id":"private","token":"secret-token","enabled":true
+        }]}});
+        let mut patch = json!({"market":{"sources":[{
+            "id":"private","name":"Renamed","token":"","hasToken":true
+        }]}});
+        preserve_config_tokens(&mut patch, &config);
+        assert_eq!(patch["market"]["sources"][0]["token"], "secret-token");
+        assert!(patch["market"]["sources"][0].get("hasToken").is_none());
+        redact_config_tokens(&mut config);
+        assert_eq!(config["market"]["sources"][0]["token"], "");
+        assert_eq!(config["market"]["sources"][0]["hasToken"], true);
+        let source = MarketSource {
+            token: "secret-token".into(),
+            has_token: true,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(source).unwrap();
+        assert!(encoded.get("token").is_none());
+        assert_eq!(encoded["hasToken"], true);
     }
 }

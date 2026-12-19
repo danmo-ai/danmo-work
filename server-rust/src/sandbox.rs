@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::netproxy::AllowlistProxy;
 
-use crate::llm_config::ConfigManager;
+use crate::product_config::ConfigManager;
 
 #[cfg(any(target_os = "linux", feature = "sandbox_linux_check"))]
 #[path = "sandbox_linux.rs"]
@@ -1251,7 +1251,7 @@ pub fn status_value(manager: &ConfigManager) -> Result<Value, String> {
 }
 
 fn work_home_path() -> PathBuf {
-    crate::llm_config::default_work_home()
+    crate::product_config::default_work_home()
 }
 
 fn safe_env() -> Vec<(String, String)> {
@@ -1681,7 +1681,7 @@ fn agent_store_now_nanos() -> u128 {
 pub(crate) fn sandbox_status_value(state: &crate::AppState) -> Result<Value, crate::ApiError> {
     let runtime = state.sandbox.clone().unwrap_or_else(|| {
         SandboxRuntime::new(state.config.clone().unwrap_or_else(|| {
-            ConfigManager::open(crate::llm_config::default_work_home().join("config.yaml"))
+            ConfigManager::open(crate::product_config::default_work_home().join("config.yaml"))
                 .expect("default config manager")
         }))
     });

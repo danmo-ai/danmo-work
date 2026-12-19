@@ -8,7 +8,7 @@ description: >-
 
 # Build Release
 
-Cut a Danmo Work release: bump desktop version files → commit → annotated tag → push → GitHub release notes → CI artifacts.
+Cut a Danmo Work release: bump Rust crate versions → commit → annotated tag → push → GitHub release notes → CI artifacts.
 
 ## Script (required)
 
@@ -47,15 +47,16 @@ When the user asks to build/release:
 4. After `--push`, report:
    - tag `vX.Y.Z`
    - Actions run URL: `gh run list --workflow=release.yml -L 1`
-5. Do **not** invent a second versioning path — do not hand-edit `Cargo.toml` / `tauri.conf.json` for releases.
+5. Do **not** invent a second versioning path — do not hand-edit `Cargo.toml` files for releases.
 
 ## What the script bumps
 
-- `desktop/src-tauri/Cargo.toml` → `version`
-- `desktop/src-tauri/Cargo.lock` → `danmo-work-desktop` package version only
-- `desktop/src-tauri/tauri.conf.json` → `version`
+- `native/Cargo.toml` → `version`
+- `native/Cargo.lock` → `danmo-work-native` package version only
+- `server-rust/Cargo.toml` → `version`
+- `server-rust/Cargo.lock` → `danmo-work-server` package version only
 
-CI (`release.yml` on `v*` tags) injects the same version into `frontend/package.json` at build time and publishes dmg / app.tar.gz / AppImage / deb / exe.
+CI (`release.yml` on `v*` tags) injects the tag version through `RELEASE_VERSION` / `DQ_APP_VERSION` / `DANMO_APP_VERSION` and publishes dmg / app.tar.gz / AppImage / deb / exe.
 
 ## Notes
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Danmo Work — Screenshot Tour</title>
-  <meta name="description" content="Bilingual screenshot carousel: multi-agent Plan, Trajectory, Document Stage, preview annotate, experts, skills, runtime, IM." />
+  <meta name="description" content="Bilingual screenshot carousel: native Rust workspace, Plan, Trajectory, File Stage, Office surfaces, Diff, experts, skills, MCP, providers, IM, approvals." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -293,7 +293,7 @@
       <div class="carousel-bar">
         <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
         <strong data-i18n="barTitle"></strong>
-        <em id="counter">1 / 9</em>
+        <em id="counter">1 / 13</em>
       </div>
       <div class="progress"><i id="progress"></i></div>
       <div class="viewport" id="viewport"></div>
@@ -310,75 +310,107 @@
   <script>
     const SLIDES = [
       {
-        img: "ui-team-plan.png",
-        title: { zh: "多 Agent + Plan", en: "Multi-agent + Plan" },
+        img: "ui-workspace.png",
+        title: { zh: "工作台 + Plan", en: "Workspace + Plan" },
         caption: {
-          zh: "主链边跑边规划，Plan 面板实时追踪进行中 / 待办步骤。",
-          en: "Lead agent plans while running — Plan panel tracks in-progress and pending steps.",
+          zh: "原生 Rust 工作台：主链运行、计划面板、文件 / 记忆 / 变更 / 终端 / 轨迹同屏。",
+          en: "Native Rust workspace — live agent turn, Plan panel, and files / memory / changes / terminal / trajectory in one frame.",
         },
       },
       {
         img: "ui-trajectory.png",
         title: { zh: "Trajectory 可观测", en: "Trajectory observability" },
         caption: {
-          zh: "工具调用、思考与子专家委派时间线一目了然，可回放整条 Turn。",
-          en: "Tool calls, thinking, and specialist delegation on one timeline — replay any turn.",
+          zh: "工具调用、思考、审批与子专家委派时间线一目了然，可回放整条 Turn。",
+          en: "Tool calls, thinking, approvals, and specialist delegation on one timeline — replay any turn.",
         },
       },
       {
-        img: "ui-document-stage.png",
-        title: { zh: "Document Stage", en: "Document Stage" },
+        img: "ui-markdown.png",
+        title: { zh: "File Stage · Markdown", en: "File Stage · Markdown" },
         caption: {
-          zh: "调研报告落盘为 Markdown，同台 View / Edit / 导出 PDF。",
-          en: "Research lands as Markdown — View / Edit / Export PDF on one canvas.",
+          zh: "报告与文档在原生 Markdown 视图 / 源码 / 编辑模式间切换，文件树与变更同步。",
+          en: "Reports and docs switch between native Markdown view / source / edit with the file tree and changes in sync.",
         },
       },
       {
-        img: "ui-preview-game.png",
-        title: { zh: "代码即预览", en: "Code → preview" },
+        img: "ui-office-word.png",
+        title: { zh: "Office · Word", en: "Office · Word" },
         caption: {
-          zh: "Agent 写完网页小游戏，Document Stage 预览里立刻能玩。",
-          en: "Agent ships a web game — play it instantly in Document Stage preview.",
+          zh: "BetterOffice 原生排版与编辑：段落 / 样式 / 表格 / 批注修订 / 页眉页脚 / 搜索替换。",
+          en: "BetterOffice layout and editing — paragraphs, styles, tables, review comments, headers/footers, search and replace.",
         },
       },
       {
-        img: "ui-browser-annotate.png",
-        title: { zh: "预览 + 标注", en: "Preview + annotate" },
+        img: "ui-office-sheet.png",
+        title: { zh: "Office · Sheet", en: "Office · Sheet" },
         caption: {
-          zh: "点选 DOM 元素标注，精确 HTML/CSS 上下文发回 Composer。",
-          en: "Click a DOM element, send exact HTML/CSS context back to Composer.",
+          zh: "公式重算、区域编辑、格式刷、排序、条件格式与查找替换，全部走原生编辑会话。",
+          en: "Formula recalculation, range editing, format painter, sorting, conditional formats, and find/replace on native edit sessions.",
         },
       },
       {
-        img: "ui-expert-prompts.png",
-        title: { zh: "专家提示词", en: "Expert prompts" },
+        img: "ui-office-slides.png",
+        title: { zh: "Office · Slides", en: "Office · Slides" },
         caption: {
-          zh: "内置与自定义专家，应用内编辑 Prompt / Skills / Tools / Knowledge。",
-          en: "Built-in and custom experts — edit Prompt, Skills, Tools, and Knowledge in-app.",
+          zh: "逐页栅格化、缩略图排序、形状 / 文本 / 表格编辑、批注回复与跨页替换。",
+          en: "Per-page rasterization, thumbnail reordering, shape / text / table editing, comment replies, and deck-wide replace.",
         },
       },
       {
-        img: "ui-skill-editor.png",
+        img: "ui-changes.png",
+        title: { zh: "Changes + Diff", en: "Changes + Diff" },
+        caption: {
+          zh: "回合内文件变更汇总与统一 / 分栏 Diff，保留 / 回滚逐个 hunk 决策。",
+          en: "Per-turn file changes with unified / split diff — keep or revert hunk by hunk.",
+        },
+      },
+      {
+        img: "ui-experts.png",
+        title: { zh: "专家团", en: "Experts & teams" },
+        caption: {
+          zh: "内置专家（Team / Document / Implementer / Reviewer / UI Test…）与自定义专家统一管理。",
+          en: "Built-in experts (Team / Document / Implementer / Reviewer / UI Test…) and custom experts in one place.",
+        },
+      },
+      {
+        img: "ui-skills.png",
         title: { zh: "技能库", en: "Skills library" },
         caption: {
-          zh: "内置、自定义与市场技能，预览并编辑 SKILL.md 指令。",
-          en: "Built-in, custom, and market skills — preview and edit SKILL.md instructions.",
+          zh: "内置、自定义与市场技能，SKILL.md 指令 / 文件 / 工具绑定清晰可见。",
+          en: "Built-in, custom, and market skills — SKILL.md instructions, files, and tool bindings at a glance.",
         },
       },
       {
-        img: "ui-runtime-settings.png",
-        title: { zh: "沙箱与运行时", en: "Sandbox & runtime" },
+        img: "ui-connectors.png",
+        title: { zh: "连接器 / MCP", en: "Connectors / MCP" },
         caption: {
-          zh: "Turn 上限、委派深度、记忆 TopK、工具输出硬限与 OS 沙箱。",
-          en: "Turn limits, delegation depth, memory TopK, tool output caps, and OS sandbox.",
+          zh: "MCP 连接器统一配置、刷新动作并按 Agent 绑定，工具走同一审批门禁。",
+          en: "Configure MCP connectors, refresh tools, bind per agent — every tool goes through the same approval gate.",
         },
       },
       {
-        img: "ui-wechat-channel.png",
+        img: "ui-provider-catalog.png",
+        title: { zh: "模型目录与提供商", en: "Model catalog & providers" },
+        caption: {
+          zh: "models.dev v2 目录、多账号连接实例、API Key / 环境变量 / OAuth 认证与逐模型覆盖。",
+          en: "models.dev v2 catalog, multi-account provider instances, API key / env / OAuth auth, and per-model overrides.",
+        },
+      },
+      {
+        img: "ui-channel-weixin.png",
         title: { zh: "IM 通道", en: "IM channels" },
         caption: {
-          zh: "微信 / 飞书 / QQ / 企微同一条 Loop — 默认 Agent、自动审批可配。",
-          en: "WeChat · Feishu · QQ · WeCom — same loop; default agent and auto-approve configurable.",
+          zh: "微信 / 飞书 / QQ / 企微同一条 Loop——进度、提问与审批都在聊天里。",
+          en: "WeChat · Feishu · QQ · WeCom on the same loop — progress, questions, and approvals inside the chat.",
+        },
+      },
+      {
+        img: "ui-request-permission.png",
+        title: { zh: "人在回路审批", en: "Human-in-the-loop approval" },
+        caption: {
+          zh: "危险 Shell、桌面控制与外部 MCP 执行前明确审批，可选一次 / 本会话。",
+          en: "Risky shell, desktop control, and external MCP ask first — approve once or for the session.",
         },
       },
     ];

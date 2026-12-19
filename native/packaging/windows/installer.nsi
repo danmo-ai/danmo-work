@@ -5,7 +5,7 @@
 ;   -DAPP_VERSION_QUAD=x.y.z.0  -DAPP_ICON=<icon.ico>
 ;
 ; Per-user install (no UAC): $LOCALAPPDATA\DanmoWork. The payload already
-; contains danmo-work-native.exe, the Go backend, ripgrep, coreutils and the
+; contains danmo-work-native.exe, the Rust backend, ripgrep, coreutils and the
 ; first-launch hook, so the app starts its own backend on launch.
 
 !include "MUI2.nsh"

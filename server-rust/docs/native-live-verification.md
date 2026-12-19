@@ -33,6 +33,6 @@ Additional HTTP checks passed for `/version`, Session Usage (16 total tokens / o
 - New model-backed turns against a live provider.
 - Knowledge, Skills, Plugins, MCP, Automations, and LLM-config module endpoints.
 - Legacy Terminal WebSocket test; Native's local PTY was not changed.
-- Full Go/Rust differential parity or production cutover.
+- Full historical Go/Rust differential parity (legacy oracle removed).
 
 The macOS linker emitted its existing compact-unwind `__eh_frame` size warning; all seven tests passed.

@@ -344,6 +344,7 @@ mod tests {
                     ..Default::default()
                 },
                 provider_snapshot: None,
+                model_profile: Default::default(),
                 status: "completed".into(),
                 result: Some(RunResult {
                     run_id: "run-z".into(),

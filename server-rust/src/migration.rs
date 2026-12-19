@@ -27,8 +27,6 @@ pub struct MigrationReport {
     pub turn_log_entries: usize,
     pub stream_events: usize,
     pub checkpoints: usize,
-    pub providers: usize,
-    pub enabled_models: usize,
     pub memories: usize,
     pub file_changes: usize,
     pub knowledge_bases: usize,
@@ -48,7 +46,6 @@ pub struct MigrationPaths {
     pub history_db: PathBuf,
     pub product_db: PathBuf,
     pub agent_db: PathBuf,
-    pub settings_file: PathBuf,
     pub backup_dir: PathBuf,
 }
 
@@ -62,7 +59,6 @@ struct SourceData {
     events: Vec<EventRow>,
     entries: Vec<EntryRow>,
     checkpoints: Vec<CheckpointRow>,
-    llm_configs: Vec<LlmConfigRow>,
     memories: Vec<MemoryRow>,
     file_changes: Vec<FileChangeRow>,
     knowledge_bases: Vec<KnowledgeBaseRow>,
@@ -245,16 +241,6 @@ struct WeixinBindingRow {
     created_at: String,
     updated_at: String,
 }
-#[derive(Debug, Serialize)]
-struct LlmConfigRow {
-    id: String,
-    provider: String,
-    base_url: String,
-    default_dialect: String,
-    models: String,
-    has_api_key: bool,
-}
-
 pub fn inspect(paths: &MigrationPaths) -> Result<MigrationReport, ProductError> {
     let source = read_source(paths)?;
     Ok(report(&source, checksum(&source)?, String::new()))
@@ -300,14 +286,6 @@ pub fn migrate(paths: &MigrationPaths) -> Result<MigrationReport, ProductError> 
     if let Err(error) = result {
         restore_destination(&paths.product_db, &backup.product);
         restore_destination(&paths.agent_db, &backup.agent);
-        match &backup.settings {
-            Some(settings) => {
-                let _ = std::fs::copy(settings, &paths.settings_file);
-            }
-            None => {
-                let _ = std::fs::remove_file(&paths.settings_file);
-            }
-        }
         restore_knowledge(paths, &backup);
         restore_mcp(paths, &backup);
         return Err(ProductError::Invalid(format!(
@@ -348,21 +326,6 @@ fn report(source: &SourceData, checksum: String, backup_dir: String) -> Migratio
         channel_bindings: source.channel_bindings.len(),
         weixin_accounts: source.weixin_accounts.len(),
         weixin_bindings: source.weixin_bindings.len(),
-        providers: source.llm_configs.len(),
-        enabled_models: source
-            .llm_configs
-            .iter()
-            .filter(|config| config.provider != "mock")
-            .map(|config| {
-                serde_json::from_str::<Value>(&config.models)
-                    .ok()
-                    .and_then(|value| value.as_array().cloned())
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|model| model["enabled"].as_bool().unwrap_or(false))
-                    .count()
-            })
-            .sum(),
         warnings: migration_warnings(source),
         backup_dir,
         ..Default::default()
@@ -373,36 +336,7 @@ fn migration_warnings(source: &SourceData) -> Vec<String> {
     if source.mcp_invalid {
         warnings.push("source data/mcp.json is invalid JSON and was not migrated".into());
     }
-    for config in &source.llm_configs {
-        if config.provider == "mock" {
-            warnings.push(format!(
-                "provider {} uses mock protocol and was not migrated",
-                config.id
-            ));
-        }
-        if config.has_api_key {
-            warnings.push(format!(
-                "provider {} credential remains in read-only work.db secret storage",
-                config.id
-            ));
-        }
-        if let Ok(models) = serde_json::from_str::<Value>(&config.models) {
-            for model in models.as_array().into_iter().flatten() {
-                let dialect = model["protocolDialect"]
-                    .as_str()
-                    .or_else(|| model["reasoningDialect"].as_str())
-                    .unwrap_or_default();
-                if !dialect.is_empty() && dialect != config.default_dialect {
-                    warnings.push(format!(
-                        "provider {} model {} dialect override {:?} requires manual review",
-                        config.id,
-                        model["name"].as_str().unwrap_or_default(),
-                        dialect
-                    ));
-                }
-            }
-        }
-    }
+
     warnings
 }
 
@@ -616,22 +550,6 @@ fn read_source(paths: &MigrationPaths) -> Result<SourceData, ProductError> {
             })?
             .collect::<Result<Vec<_>, _>>()?;
     }
-    if table_exists(&work, "llm_configs")? {
-        let mut statement = work.prepare("SELECT id, provider, base_url, default_dialect, models, api_key FROM llm_configs ORDER BY id")?;
-        data.llm_configs = statement
-            .query_map([], |row| {
-                let api_key: String = row.get(5)?;
-                Ok(LlmConfigRow {
-                    id: row.get(0)?,
-                    provider: row.get(1)?,
-                    base_url: row.get(2)?,
-                    default_dialect: row.get(3)?,
-                    models: row.get(4)?,
-                    has_api_key: !api_key.is_empty(),
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-    }
     if table_exists(&work, "channel_bindings")? {
         let mut statement = work.prepare(
             "SELECT COALESCE(channel_type,''), COALESCE(account_id,''), COALESCE(peer_id,''), COALESCE(session_id,''), COALESCE(meta_json,'{}'), COALESCE(created_at,''), COALESCE(updated_at,'') FROM channel_bindings ORDER BY channel_type, account_id, peer_id",
@@ -755,67 +673,10 @@ fn import(source: &SourceData, paths: &MigrationPaths, checksum: &str) -> Result
         .iter()
         .map(|session| (session.id.clone(), session))
         .collect();
-    import_settings(source, paths)?;
     migrate_mcp_config(source, paths)?;
     import_product(source, paths, &run_ids, checksum)?;
     copy_knowledge_files(source, paths)?;
     import_agent(source, paths, &run_ids, &sessions, checksum)?;
-    Ok(())
-}
-
-fn import_settings(source: &SourceData, paths: &MigrationPaths) -> Result<(), ProductError> {
-    let mut settings = agent_settings::ModelSettings {
-        version: 1,
-        ..Default::default()
-    };
-    for config in &source.llm_configs {
-        if config.provider == "mock" {
-            continue;
-        }
-        let provider_id = config
-            .id
-            .strip_prefix("llm-")
-            .unwrap_or(&config.id)
-            .to_owned();
-        let protocol = match config.provider.as_str() {
-            "local" => "openai",
-            other => other,
-        };
-        settings.providers.insert(
-            provider_id.clone(),
-            agent_settings::ProviderSettings {
-                base_url: (!config.base_url.is_empty()).then(|| config.base_url.clone()),
-                secret_ref: config
-                    .has_api_key
-                    .then(|| format!("llm_config:{}", config.id)),
-                protocol: (!protocol.is_empty()).then(|| protocol.into()),
-                dialect: (!config.default_dialect.is_empty())
-                    .then(|| config.default_dialect.clone()),
-                upstream_model_id: None,
-                auth_style: None,
-            },
-        );
-        let models = if config.models.trim().is_empty() {
-            Value::Array(vec![])
-        } else {
-            serde_json::from_str::<Value>(&config.models)?
-        };
-        for model in models.as_array().into_iter().flatten() {
-            if model["enabled"].as_bool().unwrap_or(false) {
-                if let Some(name) = model["name"].as_str() {
-                    settings
-                        .enabled_models
-                        .insert(agent_settings::ModelSettings::key(&provider_id, name));
-                }
-            }
-        }
-    }
-    if let Some(parent) = paths.settings_file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = paths.settings_file.with_extension("json.migrating");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(&settings)?)?;
-    std::fs::rename(temporary, &paths.settings_file)?;
     Ok(())
 }
 
@@ -1110,8 +971,7 @@ fn import_agent(
             } else {
                 "primary".into()
             },
-            provider_id,
-            model_id,
+            model: agent_core::ModelSelection::new(provider_id, model_id),
             project_id: turn.project_id.clone(),
             plan_mode: session.map(|value| value.plan_mode).unwrap_or(false),
             goal: turn.goal.clone(),
@@ -1122,6 +982,7 @@ fn import_agent(
             command_id: turn.id.clone(),
             request,
             provider_snapshot: None,
+            model_profile: Default::default(),
             status,
             result: Some(result),
             created_at: timestamp,
@@ -1228,13 +1089,6 @@ fn ensure_empty_destinations(paths: &MigrationPaths) -> Result<(), ProductError>
     })?;
     let agent = Connection::open(&paths.agent_db)?;
     let runs: i64 = agent.query_row("SELECT COUNT(*) FROM runs", [], |row| row.get(0))?;
-    let settings_nonempty = if paths.settings_file.exists() {
-        let settings: agent_settings::ModelSettings =
-            serde_json::from_slice(&std::fs::read(&paths.settings_file)?)?;
-        !settings.providers.is_empty() || !settings.enabled_models.is_empty()
-    } else {
-        false
-    };
     let knowledge_nonempty = if table_exists(&product, "knowledge_bases")? {
         let count: i64 =
             product.query_row("SELECT COUNT(*) FROM knowledge_bases", [], |row| row.get(0))?;
@@ -1242,7 +1096,7 @@ fn ensure_empty_destinations(paths: &MigrationPaths) -> Result<(), ProductError>
     } else {
         false
     };
-    if sessions > 0 || runs > 0 || settings_nonempty || knowledge_nonempty {
+    if sessions > 0 || runs > 0 || knowledge_nonempty {
         return Err(ProductError::Invalid(
             "migration destinations must be empty".into(),
         ));
@@ -1254,7 +1108,6 @@ struct Backups {
     directory: PathBuf,
     product: PathBuf,
     agent: PathBuf,
-    settings: Option<PathBuf>,
     knowledge: Option<PathBuf>,
     mcp: Option<PathBuf>,
 }
@@ -1271,13 +1124,6 @@ fn create_backups(paths: &MigrationPaths) -> Result<Backups, ProductError> {
         let conn = Connection::open(source)?;
         conn.execute("VACUUM INTO ?1", [destination.to_string_lossy()])?;
     }
-    let settings = if paths.settings_file.exists() {
-        let backup = directory.join("settings-default.json");
-        std::fs::copy(&paths.settings_file, &backup)?;
-        Some(backup)
-    } else {
-        None
-    };
     let knowledge = if knowledge_source_dir(paths) != knowledge_target_dir(paths)
         && knowledge_target_dir(paths).exists()
     {
@@ -1299,7 +1145,6 @@ fn create_backups(paths: &MigrationPaths) -> Result<Backups, ProductError> {
     Ok(Backups {
         product: directory.join("product.db"),
         agent: directory.join("agent.db"),
-        settings,
         knowledge,
         mcp,
         directory,
@@ -1415,14 +1260,13 @@ mod tests {
                 history_db: root.join("history.db"),
                 product_db: root.join("product.db"),
                 agent_db: root.join("agent.db"),
-                settings_file: root.join("settings/default.json"),
                 backup_dir: root.join("backups"),
             },
         )
     }
     fn source(paths: &MigrationPaths, checkpoint: &str) {
         let work = Connection::open(&paths.work_db).unwrap();
-        work.execute_batch("CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT,directory TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT,project_id TEXT,agent_id TEXT,model_id TEXT,plan_mode INTEGER,content TEXT,status TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE turns(id TEXT PRIMARY KEY,session_id TEXT,project_id TEXT,agent_id TEXT,status TEXT,goal TEXT,nested INTEGER); CREATE TABLE pending_messages(id TEXT PRIMARY KEY,session_id TEXT,content TEXT,attachments_json TEXT,position INTEGER,status TEXT,agent_id TEXT,model_id TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE approvals(id TEXT PRIMARY KEY,session_id TEXT,turn_id TEXT,tool_name TEXT,summary TEXT,status TEXT,created_at TEXT); CREATE TABLE compaction_checkpoints(session_id TEXT PRIMARY KEY,data TEXT,updated_at TEXT); CREATE TABLE llm_configs(id TEXT PRIMARY KEY,provider TEXT,name TEXT,api_key TEXT,base_url TEXT,default_dialect TEXT,models TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE memories(id TEXT PRIMARY KEY,scope TEXT,scope_id TEXT,key TEXT,content TEXT,updated_at TEXT); CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,name TEXT,description TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE knowledge_docs(id TEXT PRIMARY KEY,kb_id TEXT,title TEXT,rel_path TEXT,content TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE channel_bindings(id TEXT PRIMARY KEY,channel_type TEXT,account_id TEXT,peer_id TEXT,session_id TEXT,meta_json TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE weixin_accounts(account_id TEXT PRIMARY KEY,token TEXT,base_url TEXT,user_id TEXT,project_id TEXT,sync_buf TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE weixin_bindings(id TEXT PRIMARY KEY,account_id TEXT,peer_user_id TEXT,session_id TEXT,context_token TEXT,meta_json TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE automations(id TEXT PRIMARY KEY,name TEXT,description TEXT,enabled INTEGER,trigger TEXT,schedule TEXT,event_type TEXT,webhook_path TEXT,agent_id TEXT,project_id TEXT,model_id TEXT,prompt TEXT,last_run_at TEXT,next_run_at TEXT,last_turn_id TEXT,last_status TEXT,created_at INTEGER,updated_at INTEGER);").unwrap();
+        work.execute_batch("CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT,directory TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT,project_id TEXT,agent_id TEXT,model_id TEXT,plan_mode INTEGER,content TEXT,status TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE turns(id TEXT PRIMARY KEY,session_id TEXT,project_id TEXT,agent_id TEXT,status TEXT,goal TEXT,nested INTEGER); CREATE TABLE pending_messages(id TEXT PRIMARY KEY,session_id TEXT,content TEXT,attachments_json TEXT,position INTEGER,status TEXT,agent_id TEXT,model_id TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE approvals(id TEXT PRIMARY KEY,session_id TEXT,turn_id TEXT,tool_name TEXT,summary TEXT,status TEXT,created_at TEXT); CREATE TABLE compaction_checkpoints(session_id TEXT PRIMARY KEY,data TEXT,updated_at TEXT); CREATE TABLE product_configs(id TEXT PRIMARY KEY,provider TEXT,name TEXT,api_key TEXT,base_url TEXT,default_dialect TEXT,models TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE memories(id TEXT PRIMARY KEY,scope TEXT,scope_id TEXT,key TEXT,content TEXT,updated_at TEXT); CREATE TABLE knowledge_bases(id TEXT PRIMARY KEY,name TEXT,description TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE knowledge_docs(id TEXT PRIMARY KEY,kb_id TEXT,title TEXT,rel_path TEXT,content TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE channel_bindings(id TEXT PRIMARY KEY,channel_type TEXT,account_id TEXT,peer_id TEXT,session_id TEXT,meta_json TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE weixin_accounts(account_id TEXT PRIMARY KEY,token TEXT,base_url TEXT,user_id TEXT,project_id TEXT,sync_buf TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE weixin_bindings(id TEXT PRIMARY KEY,account_id TEXT,peer_user_id TEXT,session_id TEXT,context_token TEXT,meta_json TEXT,created_at TEXT,updated_at TEXT); CREATE TABLE automations(id TEXT PRIMARY KEY,name TEXT,description TEXT,enabled INTEGER,trigger TEXT,schedule TEXT,event_type TEXT,webhook_path TEXT,agent_id TEXT,project_id TEXT,model_id TEXT,prompt TEXT,last_run_at TEXT,next_run_at TEXT,last_turn_id TEXT,last_status TEXT,created_at INTEGER,updated_at INTEGER);").unwrap();
         work.execute("INSERT INTO knowledge_bases VALUES('kb-team','Team KB','shared docs','2026-01-01','2026-01-01')", []).unwrap();
         work.execute("INSERT INTO knowledge_docs VALUES('doc-1','kb-team','Team Guide','kb-team/doc-1.md','','2026-01-01','2026-01-01')", []).unwrap();
         let knowledge_root = paths.work_db.parent().unwrap().join("knowledge/kb-team");
@@ -1449,7 +1293,7 @@ mod tests {
         )
         .unwrap();
         work.execute(
-            "INSERT INTO llm_configs VALUES('llm-deepseek','openai','DeepSeek','super-secret-key','https://api.example.com/v1','deepseek','[{\"name\":\"chat\",\"enabled\":true,\"protocolDialect\":\"qwen\"},{\"name\":\"disabled\",\"enabled\":false}]','2026-01-01','2026-01-01')",
+            "INSERT INTO product_configs VALUES('llm-deepseek','openai','DeepSeek','super-secret-key','https://api.example.com/v1','deepseek','[{\"name\":\"chat\",\"enabled\":true,\"protocolDialect\":\"qwen\"},{\"name\":\"disabled\",\"enabled\":false}]','2026-01-01','2026-01-01')",
             [],
         )
         .unwrap();
@@ -1516,16 +1360,10 @@ mod tests {
         assert_eq!(report.knowledge_bases, 1);
         assert_eq!(report.knowledge_docs, 1);
         assert_eq!(report.turns, 2);
-        assert_eq!(report.providers, 1);
         assert_eq!(report.memories, 1);
         assert_eq!(report.automations, 1);
         assert_eq!(report.mcp_servers, 1);
         assert_eq!(report.file_changes, 1);
-        assert_eq!(report.enabled_models, 1);
-        assert!(report
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("dialect override")));
         assert_eq!(report.stream_events, 1);
         assert!(Path::new(&report.backup_dir).join("work.db").is_file());
         let products = ProductStore::open(&paths.product_db).unwrap();
@@ -1569,18 +1407,6 @@ mod tests {
             .unwrap()
             .summary
             .contains("not resumed"));
-        let settings_text = std::fs::read_to_string(&paths.settings_file).unwrap();
-        assert!(!settings_text.contains("super-secret-key"));
-        let settings: agent_settings::ModelSettings = serde_json::from_str(&settings_text).unwrap();
-        assert_eq!(
-            settings.providers["deepseek"].secret_ref.as_deref(),
-            Some("llm_config:llm-deepseek")
-        );
-        assert_eq!(
-            settings.providers["deepseek"].dialect.as_deref(),
-            Some("deepseek")
-        );
-        assert!(settings.enabled_models.contains("deepseek/chat"));
         let knowledge_dir = paths.product_db.parent().unwrap().join("knowledge");
         let knowledge = crate::knowledge::KnowledgeManager::open(
             &paths.product_db,
@@ -1712,7 +1538,6 @@ mod tests {
         assert!(products.session("s").is_err());
         let agent = agent_store::SqliteRunStore::open(&paths.agent_db).unwrap();
         assert!(agent.list_runs().unwrap().is_empty());
-        assert!(!paths.settings_file.exists());
         assert!(!paths.product_db.parent().unwrap().join("mcp.json").exists());
     }
 }

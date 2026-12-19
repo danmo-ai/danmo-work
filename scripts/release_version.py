@@ -18,7 +18,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import subprocess
 import sys
@@ -27,9 +26,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
-CARGO_TOML = ROOT / "desktop" / "src-tauri" / "Cargo.toml"
-CARGO_LOCK = ROOT / "desktop" / "src-tauri" / "Cargo.lock"
-TAURI_CONF = ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
+NATIVE_CARGO_TOML = ROOT / "native" / "Cargo.toml"
+NATIVE_CARGO_LOCK = ROOT / "native" / "Cargo.lock"
+SERVER_CARGO_TOML = ROOT / "server-rust" / "Cargo.toml"
+SERVER_CARGO_LOCK = ROOT / "server-rust" / "Cargo.lock"
 
 
 def run(
@@ -110,10 +110,8 @@ def commit_summary(version: str, prev_tag: str | None) -> str:
     return f"Changes:\n\n{bullets}"
 
 
-def bump_files(version: str) -> list[Path]:
-    changed: list[Path] = []
-
-    text = CARGO_TOML.read_text(encoding="utf-8")
+def bump_cargo_toml(path: Path, version: str, changed: list[Path]) -> None:
+    text = path.read_text(encoding="utf-8")
     new, n = re.subn(
         r'(?m)^version = "[^"]*"',
         f'version = "{version}"',
@@ -121,30 +119,36 @@ def bump_files(version: str) -> list[Path]:
         count=1,
     )
     if n != 1:
-        die(f"failed to bump version in {CARGO_TOML}")
+        die(f"failed to bump version in {path}")
     if new != text:
-        CARGO_TOML.write_text(new, encoding="utf-8")
-        changed.append(CARGO_TOML)
+        path.write_text(new, encoding="utf-8")
+        changed.append(path)
 
-    text = CARGO_LOCK.read_text(encoding="utf-8")
+
+def bump_cargo_lock(
+    path: Path, package: str, version: str, changed: list[Path]
+) -> None:
+    text = path.read_text(encoding="utf-8")
+    pattern = rf'(name = "{re.escape(package)}"\nversion = ")[^"]*(")'
     new, n = re.subn(
-        r'(name = "danmo-work-desktop"\n)version = "[^"]*"',
-        rf'\1version = "{version}"',
+        pattern,
+        lambda m: f"{m.group(1)}{version}{m.group(2)}",
         text,
         count=1,
     )
     if n != 1:
-        die(f"failed to bump danmo-work-desktop in {CARGO_LOCK}")
+        die(f"failed to bump {package} in {path}")
     if new != text:
-        CARGO_LOCK.write_text(new, encoding="utf-8")
-        changed.append(CARGO_LOCK)
+        path.write_text(new, encoding="utf-8")
+        changed.append(path)
 
-    conf = json.loads(TAURI_CONF.read_text(encoding="utf-8"))
-    if conf.get("version") != version:
-        conf["version"] = version
-        TAURI_CONF.write_text(json.dumps(conf, indent=2) + "\n", encoding="utf-8")
-        changed.append(TAURI_CONF)
 
+def bump_files(version: str) -> list[Path]:
+    changed: list[Path] = []
+    bump_cargo_toml(NATIVE_CARGO_TOML, version, changed)
+    bump_cargo_toml(SERVER_CARGO_TOML, version, changed)
+    bump_cargo_lock(NATIVE_CARGO_LOCK, "danmo-work-native", version, changed)
+    bump_cargo_lock(SERVER_CARGO_LOCK, "danmo-work-server", version, changed)
     return changed
 
 

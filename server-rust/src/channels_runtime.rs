@@ -19,12 +19,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     channels::current_wecom_channel,
-    llm_config::ConfigManager,
     pending::EnqueuePendingRequest,
     product::{
         CreateSessionRequest, ProductChannelBinding, ProductManager, SendMessageRequest,
         UpdateSessionRequest,
     },
+    product_config::ConfigManager,
     AppState,
 };
 
@@ -1195,7 +1195,7 @@ fn save_channel_media(
     } else {
         day
     };
-    let directory = crate::llm_config::default_work_home()
+    let directory = crate::product_config::default_work_home()
         .join("data")
         .join("channels")
         .join(channel_type)
@@ -6209,6 +6209,8 @@ mod tests {
         ) -> Result<ProviderPreparation, AgentError> {
             Ok(ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }

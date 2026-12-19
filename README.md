@@ -4,20 +4,20 @@
 
 [![Release](https://img.shields.io/github/v/release/danmo-ai/danmo-work?label=release)](https://github.com/danmo-ai/danmo-work/releases/latest)
 [![License](https://img.shields.io/github/license/danmo-ai/danmo-work)](LICENSE)
-[![Go](https://img.shields.io/github/go-mod/go-version/danmo-ai/danmo-work?filename=go.mod)](go.mod)
+[![Rust](https://img.shields.io/badge/runtime-Rust%201.100-orange)](https://www.rust-lang.org/)
 [![Stars](https://img.shields.io/github/stars/danmo-ai/danmo-work?style=social)](https://github.com/danmo-ai/danmo-work)
 
-**Open-source AI work agent** — multi-agent, long-horizon work on your own machine. Coding, research, reports, slides, sheets, fiction, and **UI tests for the Web apps you build here** — one agent loop you can watch, correct, and resume. Self-hosted, MIT.
+**Open-source AI work agent** — multi-agent, long-horizon work on your own machine, built as a native Rust desktop app (**egui / eframe + wgpu**, no Chromium). Coding, research, reports, slides, sheets, real Office files, fiction, and **UI tests for the Web apps you build here** — one agent loop you can watch, correct, and resume. Self-hosted, MIT.
 
 - **The model orchestrates.** No workflow graphs to configure. Subagents (`delegate_agent`), questions (`ask_user`), and MCP connectors are all just tools the agent calls as it plans.
-- **Turn Log is state.** Every tool call lands in SQLite (`history.db`). Recover from a crash, replay a turn, edit a tool result, or resume days later — JSONL is export-only.
-- **Everywhere.** Web · Desktop (native Rust shell) · CLI · TUI · Feishu / QQ / WeChat / WeCom — one engine, tools always running on your machine.
+- **The Event Journal is state.** Every run is an append-only journal in SQLite (`agent.db`): model history and UI timeline are projections of the same facts. Crash recovery, checkpoints, compaction, and resume are built in.
+- **One engine, many surfaces.** Native desktop workspace · browser/computer live preview · Feishu / QQ / WeChat / WeCom — tools always run on your machine.
 
-[![Screenshot tour — multi-agent Plan, Trajectory, File Stage, web annotate, experts, skills, sandbox, IM](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=en)
+[![Screenshot tour — native workspace, Plan, Trajectory, File Stage, Office surfaces, Diff, experts, skills, MCP, providers, IM, approvals](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=en)
 
 [Interactive carousel (captions)](docs/screenshots/carousel.html?lang=en) · [Architecture tour](docs/demo/product-tour.html?lang=en) · [Office co-edit tour](docs/demo/office-coedit-tour.html?lang=en&tour=1)
 
-> Code, reports, decks, sheets, novels, demos, UI tests for your apps — on one trail.
+> Code, reports, decks, sheets, novels, Office files, demos, UI tests for your apps — on one trail.
 
 ---
 
@@ -25,28 +25,43 @@
 
 | | |
 |--|--|
-| **Multi-agent teams** | **Team** lead delegates built-in specialists — Document, Implementer, Researcher, Reviewer, Browser, Computer, UI Test, GitHub, Danmo Make, Danmo Novel… — each in an isolated sub-turn; main context stays lean |
+| **Native Rust workspace** | Three-pane desktop shell (egui + `danmo-ui`): session/project rail, streaming agent turn, right panel tabs — **Plan / Files / Memory / Tables / Changes / Terminal / Trajectory / Inspector / Browser**. 47 built-in themes (light / dark), command palette, image attachments, pending-message queue (steer / reorder / delete), inline approvals and `ask_user` docks, AI review with snapshots and hunk accept / revert |
+| **Multi-agent teams** | **Team** lead delegates built-in specialists — **Office, Implementer, Explorer, Researcher, Reviewer, Browser, Computer, UI Test, Data, GitHub, Danmo Make, Danmo Novel, Blender** — each in an isolated sub-turn; the main context stays lean and KV-cache friendly |
 | **Plan → Execute** | Plan mode publishes via `create_plan` / `update_plan` into the right-hand Plan panel; hit **Execute** to send the plan into Composer. Day-to-day checklists still use `todowrite` |
-| **File Stage + AI Diff** | Docs, slides, sheets, code, web, media, and diff on one canvas — routed by `routeProjectFile`; local HTML opens through app preview; pre-turn snapshot → review hunks → keep / revert / accept |
-| **UI tests for your projects** | From **your project's code changes**, the **UI Test** expert auto-authors Markdown specs into that project's `ui-tests/`, then runs them with **browser use** (`browser_*`) and **computer use** (`computer`) in the Linux **desktop** sandbox — PASS/FAIL with evidence. Not a suite for Danmo Work itself |
+| **File panel + native document surfaces** | Project file tree with read / edit / save for Markdown, source code and plain text; native **PDF** (search, selection, thumbnails, outlines, rotation), **Word / Sheet / Slides** via BetterOffice (layout, formula recalculation, editing, save), images, and an embedded WebView browser panel with element annotation + **Agent browser live preview** |
+| **Real Office work** | Built-in **Office** expert owns `office_read` / `office_edit` / `office_create` / `office_render` for `.docx` / `.xlsx` / `.pptx` / `.pdf` / `.csv`; edits are batch + atomic, and pre-turn snapshots feed **AI Review** (diff, accept hunks, revert) |
+| **UI tests for your projects** | From **your project's code changes**, the **UI Test** expert auto-authors Markdown specs into that project's `ui-tests/`, then runs them with **browser use** (`browser_*`) and **computer use** (`computer`) on the Linux **desktop** sandbox — PASS/FAIL with evidence. Not a suite for Danmo Work itself |
 | **Humans in the loop** | `ask_user` with options and forms; approval gates before risky shell, desktop control, or external MCP — same flow in desktop and IM chats |
-| **Plans that stay alive** | `todowrite` is the plan: status updates as work proceeds, items marked done only after verification, rewritten when scope drifts |
-| **Memory, tables & knowledge** | `memory_*` across user / project / agent scopes; schema-free `table_*` rows in `store.db`; Markdown knowledge bases with chapter-level FTS |
-| **Skills, plugins & connectors** | Skill / plugin market (official catalog, Tech Leads Club, ClawHub, ArtCraft office CLIs); ambient disk skills; MCP connectors bound per agent; Codex-style plugin `hooks.json` |
-| **Real sandbox** | OS-level isolation (Seatbelt / Landlock / bwrap / WSL2) or Podman/Docker env; `cli` Alpine shell or `desktop` (Xvfb + Chromium CDP + noVNC) profile; network deny / domain allowlist; four permission modes |
-| **Long-horizon sessions** | Turn log + stream events in `history.db`; compaction checkpoints; `RecoverRunning` after crashes; sessions can span days or weeks |
-| **Automations & IM** | Cron schedules and webhooks; Feishu / QQ / WeChat / WeCom outbound — progress cards, questions, and approvals in-channel |
-| **Your model, your data** | Anthropic-native + OpenAI-compatible with per-vendor **protocol dialects** (DeepSeek, GLM, Qwen, Kimi, Gemini, Grok, MiniMax, Ollama…). Everything under `~/.danmo-work/` |
+| **Plans that stay alive** | `todowrite` tracks progress while work proceeds, items are marked done only after verification, and plans are rewritten when scope drifts |
+| **Memory, tables & knowledge** | `memory_*` across user / project / agent scopes; schema-free `table_*` rows in `store.db`; Markdown knowledge bases with chapter-level full-text search |
+| **Skills, plugins & connectors** | Skill / plugin market (official catalog, Tech Leads Club, ClawHub); built-in skills such as brainstorming, debugging, deep-research, TDD, git-workflow, writing-plans, requesting-code-review, skill-creator; ambient disk skills; MCP connectors bound per agent; Codex-style plugin `hooks.json` |
+| **Real sandbox** | OS-level isolation (Seatbelt / Landlock / bwrap / WSL2) or Podman / Docker container env; `cli` Alpine shell or `desktop` (Xvfb + Chromium CDP + noVNC) profile; network deny / open / domain allowlist; four permission modes (`discuss` / `plan` / `interactive` / `auto`) |
+| **Long-horizon sessions** | Append-only Event Journal in `agent.db`; turn/session compaction checkpoints; `recover_running` after crashes; timeline replay; sessions can span days or weeks |
+| **Automations & IM** | Cron schedules and webhooks; Feishu / QQ / WeChat / WeCom outbound connections — progress cards, questions, and approvals in-channel |
+| **Your model, your data** | models.dev v2 catalog with multi-account provider instances, API key / environment / local / OAuth auth (incl. GitHub Copilot device flow), sparse per-model overrides. Protocols: OpenAI Chat Completions + Responses, Anthropic Messages, Gemini GenerateContent, with per-vendor **protocol dialects** (DeepSeek, GLM, Qwen, Kimi, Gemini, Grok, MiniMax, Ollama…). Everything under `~/.danmo-work/` |
 
 ---
 
 ## Design
 
-Three ideas run through the whole system (full architecture: [docs/core-design.md](docs/core-design.md)):
+Three ideas run through the whole system (architecture notes: [docs/core-design.md](docs/core-design.md), backend notes: [server-rust/README.md](server-rust/README.md), UI shell notes: [native/README.md](native/README.md)):
 
-1. **Everything is a tool.** Files, shell, browser, desktop, memory, tables, knowledge, subagents (`delegate_agent`), even humans (`ask_user`) share one interface. The model decides what to call and when.
-2. **The model orchestrates.** No developer-written control flow: the lead agent plans, delegates, and checks in with you on its own. Code and long-running work are the same loop at different depths — there is no mode switch.
-3. **Logs are state.** Each turn is an append-only trail in SQLite (`history.db`). Compaction checkpoints, crash recovery, and replay are built in — not bolted on.
+1. **Everything is a tool.** Files, shell, browser, desktop, memory, tables, knowledge, office documents, subagents (`delegate_agent`), even humans (`ask_user`) share one interface. The model decides what to call and when.
+2. **The model orchestrates.** No developer-written control flow: the lead agent plans, delegates, and checks in with you on its own. Code and long-horizon work are the same loop at different depths — there is no mode switch.
+3. **Journal is state.** The embedded `danmo-agent` runtime records every fact in an append-only SQLite journal (`agent.db`). `ModelHistory` and UI `Timeline` are projections; checkpoints, compaction, recovery, and resume all operate on persisted facts rather than in-memory chat history.
+
+```text
+danmo-work native (egui + danmo-ui)
+  │ REST / SSE (/api/v1)
+  ▼
+server-rust (axum) + embedded danmo-agent
+  ├─ models.dev v2 catalog / provider settings / SecretStore
+  ├─ WorkRunProviderFactory  ─► llm-client (Protocol + Dialect)
+  ├─ EmbeddedAgent: Run / Agent Loop / Tool Registry / Journal / Recovery
+  └─ product tools: files / shell / browser / computer / office / memory / tables / MCP
+```
+
+Related repositories: [danmo-agent](https://github.com/danmo-ai/danmo-agent) (embedded agent loop + `llm-client`), [danmo-ui](https://github.com/danmo-ai/danmo-ui) (design system + document surfaces), [danmo-hub](https://github.com/danmo-ai/danmo-hub) (remote pairing).
 
 ### Experts & teams
 
@@ -54,9 +69,9 @@ The lead agent runs the session; specialists do focused work on demand, each in 
 
 | Agent | Role |
 |-------|------|
-| **Team** (lead) | Multi-agent by default; collaboration toggle |
-| **Document** | Workplace writing: reports default to Markdown; slides/sheets via bound skills; message polish (Comms folded in) |
-| **Implementer** | Code changes from specs (TDD / debugging skills); `edit_batch` for ordered same-file edits |
+| **Team** (lead) | Multi-agent by default; collaboration toggle, relay or self-coordinated delegation |
+| **Office** | Real `.docx` / `.xlsx` / `.pptx` / `.pdf` / `.csv` work through BetterOffice tools: structured read, batch edit, workbook / CSV creation, page render |
+| **Implementer** | Code changes from specs (bound to TDD / debugging skills); `edit_batch` for ordered same-file edits |
 | **Explorer** | Read-only codebase exploration |
 | **Researcher** | Deep research and retrieval |
 | **Reviewer** | Code and artifact review |
@@ -64,59 +79,57 @@ The lead agent runs the session; specialists do focused work on demand, each in 
 | **Computer** | Desktop GUI control — windows, click, type, screenshot (approval-gated) |
 | **UI Test** | Diff → auto Markdown specs in **your** project → automate with `browser_*` + `computer` on the Linux desktop sandbox |
 | **Data** | CSV / JSON analysis and reporting |
-| **GitHub** | Issues, PRs, Actions, releases |
-| **Danmo Make** | Local image / video / audio generation (separate app) |
-| **Danmo Novel** | Long-form fiction via Danmo Novel: 立项 → 规划 → 一批细纲 → 写单元 → 定稿 (candidate-accept; separate app) |
+| **GitHub** | Issues, PRs, Actions, releases (bound MCP → `gh` → `git` degrade path) |
+| **Danmo Make** | Local image / video / audio generation (separate app via MCP) |
+| **Danmo Novel** | Long-form fiction via Danmo Novel MCP: 立项 → 规划 → 细纲 → 写单元 → 定稿 (candidate-accept; separate app) |
+| **Blender** | Blender MCP bridge, `bpy` scene control, headless renders, storyboard white-model previz |
 | **CodeGraph** (market) | Code intelligence — definitions, references, impact |
-| **ArtCraft** (market) | Headless Word / Grid / Deck / Pdf craft CLIs as a plugin + MCP bundle |
 
-Summon a specialist with `@` in the Composer, or just ask in plain language ("delegate the Document expert…"). Expert chips use **relay** mode — the lead forwards your goal verbatim. Without a chip, Team coordinates and splits work itself. The lead only sees the subagent's report, so the main context stays lean and KV-cache friendly. You can also build your own subagents in Teams, binding skills, tools, knowledge bases, and connectors.
+Summon a specialist with `@` in the Composer, or just ask in plain language ("delegate to the Office expert…"). Expert chips use **relay** mode — the lead forwards your goal verbatim. Without a chip, Team coordinates and splits work itself. The lead only sees the subagent's report, so the main context stays lean. You can build your own subagents in **Experts**, binding skills, tools, knowledge bases, and connectors.
 
-Beyond experts, the same library hosts **skills** (workflows — document-writing, playable-slides, TDD, deep-research, writing-plans…) and **connectors** (MCP integrations). Install from the market (`kind: plugin` preferred), bind per agent, or drop skills into `~/.danmo-work/skills/` or `~/.agents/skills/`. Builtin specialists ship as plugins under `~/.danmo-work/plugins/` with optional `hooks.json` context injection.
+Beyond experts, the same library hosts **skills** (workflows — brainstorming, debugging, deep-research, git-workflow, mcp-connectors, requesting-code-review, skill-creator, skill-installer, test-driven-development, writing-plans, plus plugin skills) and **connectors** (MCP integrations). Install from the market (official catalog / Tech Leads Club / ClawHub), bind per agent, or drop skills into `~/.danmo-work/skills/`, `~/.agents/skills/`, or a project's skill directories. Builtin specialists ship as plugins under `~/.danmo-work/plugins/` with optional `hooks.json` context injection.
 
 ### Plan mode
 
-Flip **Plan** in the Composer to keep the turn read-only (plus `create_plan` / `update_plan`). The model publishes markdown + todos into the right-hand **Plan** panel; **Execute** exits plan mode and prefills the Composer so implementation starts from an agreed plan — not a chat dump that gets lost.
+Flip **Plan** in the Composer to keep the turn read-only (plus `create_plan` / `update_plan`). The model publishes Markdown + todos into the right-hand **Plan** panel; **Execute** exits plan mode and prefills the Composer so implementation starts from an agreed plan — not a chat dump that gets lost.
 
-### File Stage
+### Native workspace
 
-Three panes — projects · agent stream · right panel (Plan / Files / Memory / Table Store / Git / Terminal / Trajectory) — around a central **File Stage** routed by `routeProjectFile`: `.md` / `.csv` use built-in editors; `.udoc.json` / `.uslides.json` / `.usheet.json` are editable Univer IR; `.docx` / `.pptx` / `.xlsx` are view-only until converted to IR; source code opens in CodeMirror; HTML / images open as **web** / **media** (local pages go through app preview routes). On a web page you can click a DOM element, annotate it, and send exact HTML/CSS context to the Composer.
+- **Left rail** — projects and sessions (list / board views), status dots, search, collapse, context actions; **New session** is a draft composer with agent / model pickers.
+- **Center** — streamed user / assistant / thinking / tool cards, inline diffs and file-change groups, nested specialist turns, pending-message queue (interject / reorder / delete), composer status chips (Agent running · Browser activity · Computer activity · current plan step), model & effort picker, skill / expert pickers, slash commands, attachments.
+- **Right panel** — draggable icon tabs: **Plan**, **Files**, **Memory**, **Tables**, **Changes** (git status + unified / split diff), **Terminal** (PTY with find), **Trajectory** (filterable per-turn event log), **Inspector** (usage, file changes, AI review, pending queue, approvals), **Browser**.
+- **Surface polish** — 47 built-in themes (light / dark, JSON token system), reduce-motion support, keyboard navigation and accessible names, platform keybindings, confirm dialogs for destructive actions, i18n (zh / en).
 
-Office files are co-edited as a normal agent turn with a review step:
+### File panel & document surfaces
 
-1. **Intent** — select text, a slide, or cells, type an instruction → `[office-edit]`
-2. **Propose** — the agent edits; a snapshot is taken before the turn
-3. **Review** — view the diff; keep, revert, or accept individual hunks
-4. **Commit** — keep persists, revert restores the snapshot; the trail stays in the Turn Log
+Open **Files** on the right to browse the project tree and preview without leaving the session:
 
-### Novel workbench
-
-Open **Workbench** in the session chrome (or type `/novel`). Same three-pane layout as Office, purpose-built for long fiction:
-
-- **Left** — book → volume → unit queue (status · unit id · chapter span · one-line function)
-- **Center** — volume index / unit outline card / draft / **cast wall** / zoomable **relation graph**
-- **Right** — one primary CTA inferred from disk state + injection preview (genre craft / unit card / on-stage cast)
-- **Bottom** — Composer spanning the width; write and finalize are separate turns so you can switch models
-
-Pipeline: `novel-setup` → `novel-plan` (cast + outlines, human-approved volumes) → `novel-write` (unit outlines / drafts with packed CONTEXT) → `novel-review` (qc-pack → review → commit). Craft lives in `kb-novel-craft` (shared + eight genre articles, plus crime-human flavor when needed); machine gates keep continuity, word quotas, and anti-AI style checks honest.
+- **Markdown** — read view, source view, edit + save, TOC, search, selection copy, Mermaid diagrams (flowchart, sequence, class, state, ER, pie, gantt, mindmap, timeline, journey, quadrant, gitGraph, sankey, block, requirement, xychart, kanban, packet, architecture), math, safe HTML, remote image loader with retry.
+- **Code / text / CSV** — virtualized `CodeView` with tree-sitter highlighting, search & replace (case-sensitive / whole-word options), go-to-line, bracket matching, line editing shortcuts, undo / redo, edit + save.
+- **PDF** — pure-Rust rendering (hayro), continuous scroll, zoom modes, page rotation, thumbnails + outline, text search, geometric selection and copy, clickable links.
+- **Word / Sheet / Slides** — BetterOffice paginated layout, formula recalculation, and rich native editing (styles, tables, comments / revisions, headers & footers, conditional formats, format painter, slide shapes / tables / notes / comments, search & replace), with read-only toggle and save.
+- **Image** — zoom / pan / fit.
+- **Browser** — "My browser" wry WebView with address bar, zoom, find-in-page, print and **element annotation** (send exact HTML/CSS context to Composer); **Agent browser** live view streams the agent's CDP screencast with reconnect and last-frame retention.
+- **Office co-edit loop** — the Office expert edits real files through BetterOffice tools; pre-turn snapshots are recorded, **Changes / Inspector → AI review** shows the diff, and you can accept hunks or revert to the snapshot. The document surfaces themselves edit via BetterOffice edit sessions; the host decides when to save.
 
 ### UI tests for apps you build
 
 Danmo Work is the workshop **and** the change-driven UI test runner for **your** Web project:
 
-1. **Ship UI in the project** — pages/SPA as usual (Implementer / Team)
+1. **Ship UI in the project** — pages / SPA as usual (Implementer / Team)
 2. **Ask for change-driven tests** — e.g. "根据这次改动写 UI 测试并跑一遍" / `@` **UI Test**
-3. **Auto specs from the diff** — expert reads git/working-tree changes, maps UI impact, writes/updates Markdown under the project's `ui-tests/specs/`
-4. **Automate with browser + computer use** — `browser_*` (a11y refs) first; headed layout/canvas via `computer` on `runtime.sandbox.profile=desktop`
-5. **Evidence back** — `ui-tests/runs/<stamp>/report.md` with per-scenario PASS/FAIL (optional screenshots)
+3. **Auto specs from the diff** — expert reads git / working-tree changes, maps UI impact, writes / updates Markdown under the project's `ui-tests/specs/`
+4. **Automate with browser + computer use** — `browser_*` (a11y refs) first; headed layout / canvas via `computer` on `runtime.sandbox.profile=desktop`
+5. **Evidence back** — `ui-tests/runs/<stamp>/report.md` with per-scenario PASS / FAIL (optional screenshots)
 
 Target your running app via `/api/v1/proxy/…` or static pages via `/api/v1/projects/<id>/raw/…`. Product capability for apps developed with Danmo Work — not an in-repo CI suite for Danmo Work itself. Not Playwright codegen; Web only. Details: [docs/experts.md](docs/experts.md), [docs/agent-desktop-sandbox.md](docs/agent-desktop-sandbox.md).
 
 ### Safety
 
-- **Soft gate** — permission modes (`discuss` / `plan` / `interactive` / `auto`); risky commands, desktop control, and external MCP ask before running
-- **Hard sandbox** — OS-level isolation or Podman/Docker container env (`cli` or `desktop` profile); network `deny`, open, or domain allowlist
-- `auto_approve` never silently approves dangerous commands; approvals render inside IM chats too
+- **Soft gate** — permission modes (`discuss` / `plan` / `interactive` / `auto`); risky commands, desktop control, and external MCP ask before running; approvals render in desktop docks and IM chats
+- **Hard sandbox** — OS-level isolation or Podman / Docker container env (`cli` or `desktop` profile); network `deny`, open, or domain allowlist through a loopback proxy; four sandbox modes (`read-only` / `workspace-write` / `danger-full-access`)
+- `auto_approve` never silently approves dangerous commands or unsandboxed runs
+- Secrets stay in the backend SecretStore; provider catalog responses only expose env variable names and presence, never values
 
 ### Channels, remote & automations
 
@@ -154,32 +167,49 @@ Or download `Danmo.Work_*_arm64.dmg` from Releases. Not Apple-notarized yet — 
 
 ### First run
 
-Open the app, add an LLM API key in the UI (or `~/.danmo-work/config.yaml`), and pick a model. Projects, sessions, and memories land under `~/.danmo-work/` (`work.db` control plane, `history.db` turn log, `store.db` table store).
+Open the app, add a provider and LLM API key in **Settings → Providers** (or `~/.danmo-work/config.yaml`), and enable a model. Projects, sessions, memories, and caches live under `~/.danmo-work/`:
+
+```text
+~/.danmo-work/
+  config.yaml
+  work.db         # control-plane settings + encrypted secrets
+  store.db        # agent table store (schema-free rows)
+  knowledge/      # Markdown knowledge base source
+  plugins/        # builtin + installed plugins / experts
+  skills/         # optional custom skills
+  data/           # WORK_DATA_DIR (projects, model catalog cache & provider settings)
+    agent.db      # Runs, append-only Event Journal, checkpoints, recovery
+    product.db    # sessions / turns, memories, knowledge metadata, automations, channels
+    projects/…
+```
+
+Legacy Go workspaces (`work.db` / `history.db`) can be migrated once with `WORK_RUN_STARTUP_MIGRATION=1`; old LLM keys and provider aliases are not imported.
 
 ### From source
 
-Needs sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui) for the native Rust UI (and [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI). All frontends now default to the Rust backend (`server-rust` + embedded `danmo-agent`). Then:
+Needs sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui) and [`danmo-agent`](https://github.com/danmo-ai/danmo-agent) repos next to this checkout. The Rust backend is `server-rust` + embedded `danmo-agent`, and the native Rust UI in `native/` is the product frontend. Then:
 
 ```bash
-make dev-web      # Rust backend :7801 + Vite :5801 → http://localhost:5801/app/
-make dev-native   # Rust backend :7801 + native Rust UI (SSE + composer)
-make backend      # Rust backend only (:7801)
+make dev          # Rust backend :7801 + native Rust UI (SSE + composer)
+make dev-server   # Rust backend only (:7801)
 ```
 
 ---
 
 ## Development
 
-**Prerequisites:** Rust 1.100.1 (pinned in `server-rust/rust-toolchain.toml`), Node.js 20+, sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui) for native, and sibling [`dq-ui`](https://github.com/danmo-ai/dq-ui) for the Web UI. Go 1.26+ is only needed for the frozen reference backend and differential tests.
+**Prerequisites:** Rust 1.100.1 (pinned in `server-rust/rust-toolchain.toml` and `native/rust-toolchain.toml`) and sibling [`danmo-ui`](https://github.com/danmo-ai/danmo-ui) + [`danmo-agent`](https://github.com/danmo-ai/danmo-agent) repos. Node.js 20 is only needed for release updater signing.
 
 ```bash
-make dev-web          # backend :7801 + Vite :5801 → http://localhost:5801/app/
-make dev-native       # Rust backend :7801 + native Rust UI (SSE + composer)
+make dev              # Rust backend :7801 + native Rust UI (SSE + composer)
+make dev-server       # Rust backend only (:7801)
 make stop             # stop all DQ_DEV processes
+make test             # server-rust + native tests
+make check            # fmt + clippy + test
 mkdir -p ~/.danmo-work && cp config.example.yaml ~/.danmo-work/config.yaml
 ```
 
-Build, pack, test, env vars, and CI: [`AGENTS.md`](AGENTS.md). Architecture: [`docs/core-design.md`](docs/core-design.md).
+Build, pack, test, env vars, and CI: [`AGENTS.md`](AGENTS.md). Architecture: [`docs/core-design.md`](docs/core-design.md). Screenshot regeneration: [`docs/screenshots/README.md`](docs/screenshots/README.md).
 
 ---
 
@@ -187,15 +217,16 @@ Build, pack, test, env vars, and CI: [`AGENTS.md`](AGENTS.md). Architecture: [`d
 
 | Doc | Description |
 |-----|-------------|
-| [docs/core-design.md](docs/core-design.md) | Agent architecture, tool system, channels, File Stage |
-| [docs/experts.md](docs/experts.md) | Expert usage, builtin roster, novel workbench, UI Test |
+| [docs/core-design.md](docs/core-design.md) | Agent architecture, tool system, channels, workspace concepts |
+| [docs/experts.md](docs/experts.md) | Expert usage, builtin roster, delegation, UI Test |
 | [docs/agent-desktop-sandbox.md](docs/agent-desktop-sandbox.md) | Desktop sandbox profile (Chromium CDP + computer + noVNC) |
+| [docs/native-browser-preview.md](docs/native-browser-preview.md) | Native browser / computer preview design |
+| [docs/native-ui-actions.md](docs/native-ui-actions.md) | Native UI action / button conventions |
 | [docs/remote/README.md](docs/remote/README.md) | Remote Hub pairing and tunnel protocol |
-| [docs/screenshots/README.md](docs/screenshots/README.md) | Screenshot carousel (README hero) |
+| [docs/screenshots/README.md](docs/screenshots/README.md) | Screenshot carousel (README hero) and regeneration |
 | [docs/demo/README.md](docs/demo/README.md) | Architecture tour HTML / GIF / MP4 |
-| [evals/dq_harbor/README.md](evals/dq_harbor/README.md) | Terminal-Bench 2.0 eval harness |
 | [AGENTS.md](AGENTS.md) | Contributor quick reference |
-| [config.example.yaml](config.example.yaml) | Full config reference |
+| [config.example.yaml](config.example.yaml) | Config reference |
 
 ## License
 

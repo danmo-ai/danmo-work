@@ -208,8 +208,8 @@ fn preview_composer_popups() {
             harness.run_steps(2);
         }
     }
-    if harness.query_all_by_label("取消运行").next().is_some() {
-        harness.get_by_label("取消运行").click_accesskit();
+    if harness.query_all_by_label("停止").next().is_some() {
+        harness.get_by_label("停止").click_accesskit();
         harness.run_steps(6);
     }
     if harness.query_all_by_label("清空队列").next().is_some() {
@@ -453,19 +453,41 @@ fn preview_settings() {
     image.save(&path).expect("save preview");
     println!("wrote {}", path.display());
 
-    harness.get_all_by_label("编辑").next().unwrap().click();
+    harness.get_by_label("添加提供商").click();
     harness.run_steps(3);
-    let image = harness.render().expect("render provider dialog");
+    let image = harness.render().expect("render provider catalog");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-provider-catalog.png");
+    image.save(&path).expect("save provider catalog preview");
+    println!("wrote {}", path.display());
+    harness.get_by_label("关闭").click();
+    harness.run_steps(12);
+
+    harness
+        .get_all_by_label("连接设置")
+        .next()
+        .unwrap()
+        .click_accesskit();
+    harness.run_steps(3);
+    let image = harness.render().expect("render provider connection");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../out/run/preview-native-settings-provider.png");
     image.save(&path).expect("save provider preview");
     println!("wrote {}", path.display());
 
-    harness.get_by_label("关闭").click_accesskit();
-    harness.run_steps(2);
-    harness.get_by_label("搜索").click();
+    harness.get_by_label("连接").click();
     harness.run_steps(3);
-    harness.get_by_label("高级选项").click();
+    let image = harness.render().expect("render provider models");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-provider-models.png");
+    image.save(&path).expect("save provider models preview");
+    println!("wrote {}", path.display());
+
+    harness.get_by_label("关闭").click();
+    harness.run_steps(12);
+    harness.get_by_label("搜索").click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("高级选项").click_accesskit();
     harness.run_steps(2);
     let image = harness.render().expect("render search settings");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -483,7 +505,24 @@ fn preview_settings() {
     image.save(&path).expect("save runtime preview");
     println!("wrote {}", path.display());
 
-    harness.get_by_label("外观").click();
+    for (tab, name) in [
+        ("飞书", "channel-feishu"),
+        ("微信", "channel-weixin"),
+        ("Hub", "channel-hub"),
+        ("市场", "market"),
+    ] {
+        harness
+            .get_by_role_and_label(egui::Role::Button, tab)
+            .click_accesskit();
+        harness.run_steps(3);
+        let image = harness.render().expect("render settings detail");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../out/run/preview-native-settings-{name}.png"));
+        image.save(&path).expect("save settings detail preview");
+        println!("wrote {}", path.display());
+    }
+
+    harness.get_by_label("外观").click_accesskit();
     harness.run_steps(3);
     let image = harness.render().expect("render appearance settings");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -492,7 +531,7 @@ fn preview_settings() {
     println!("wrote {}", path.display());
 
     harness
-        .get_by_role_and_label(egui::Role::Button, "主题")
+        .get_by_role_and_label(egui::Role::ComboBox, "主题")
         .click_accesskit();
     harness.run_steps(3);
     let image = harness.render().expect("render theme picker");
@@ -900,6 +939,38 @@ fn preview_live_browser_testing_fold() {
     }
 }
 
+#[test]
+#[ignore = "renders the current real session without changing its selection"]
+fn preview_live_current_session() {
+    use std::time::Duration;
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_pixels_per_point(1.0)
+        .allow_missing_glyphs()
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::new(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/live-current-session.png")
+        .unwrap();
+    if let Some(footer) = harness.get_all_by_label("复制报告").last() {
+        footer.scroll_to_me();
+        harness.run_steps(24);
+        harness
+            .render()
+            .unwrap()
+            .save("../out/run/live-current-footer.png")
+            .unwrap();
+    }
+}
 #[test]
 #[ignore = "renders live weather session root turns"]
 fn preview_live_weather_root_turns() {
@@ -1385,11 +1456,9 @@ fn preview_plan_panel() {
         .save("../out/run/plan-panel.png")
         .unwrap();
     harness
-        .get_by_label_contains("已完成 / 已取消 · 2")
+        .get_by_label_contains("已完成 · 2")
         .click_accesskit();
     harness.run_steps(3);
-    harness.get_by_label("计划详情").click_accesskit();
-    harness.run_steps(4);
     harness
         .render()
         .unwrap()
@@ -1484,6 +1553,63 @@ fn preview_markdown_emoji() {
 }
 
 #[test]
+#[ignore = "renders the pending six-step plan in the light theme"]
+fn preview_plan_pending() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut seeded = false;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(2.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            if app.theme_dark() {
+                app.seed_demo_theme(false);
+            }
+            if !seeded {
+                seeded = true;
+                app.seed_demo_idle();
+                app.seed_demo_event(danmo_work_native::api::EventDto {
+                    seq: 101,
+                    kind: "tool.completed".to_owned(),
+                    payload: serde_json::json!({
+                        "name": "create_plan",
+                        "input": {
+                            "name": "深圳天气可视化网页（雨夜玻璃拟态 · 单文件）",
+                            "overview": "用刚才查询到的 wttr.in 深圳实时快照数据，生成一个零依赖、可离线双击打开的暗色玻璃拟态天气展示页（当前天气 + 关键指标 + 分时 SVG 图表 + 三日预报）。",
+                            "plan": "## 交付\n\n- files/weather/index.html，单文件内联 CSS/JS，零外链、零依赖，双击即可打开\n\n## 页面内容\n\n- 首屏大字当前温度、雨云 SVG 和摘要信息条；8 张关键指标卡（湿度、风、气压、能见度、降水、UV、云量、日出日落）\n- 手写 SVG 分时图（温度曲线、降水柱、降雨概率），支持三日 tab 切换、鼠标悬停提示和键盘聚焦\n- 三日预报卡与温度对比条；按阈值生成的生活建议；页脚标注数据源和观测点\n\n## 数据\n\n- 使用 wttr.in / WorldWeatherOnline 深圳实时快照（观测 2026-12-18；当前 16°、体感 15°、湿度 88%、零星小雨）\n- 包含 3 天分时数据（12-18 / 12-19 / 12-20），不编造 7 天数据\n\n## 验证\n\n- 本地静态服务在 1440 和 390 像素宽度下截图核对，确认控制台无报错\n- 验证 file:// 直接打开可用",
+                            "todos": [
+                                {"content": "抓取 wttr.in 并裁剪为内嵌 JSON 快照（#weather-data）", "status": "pending"},
+                                {"content": "设计系统与骨架：玻璃拟态令牌、雨夜背景动画、响应式栅格", "status": "pending"},
+                                {"content": "Hero 当前天气 + 8 张关键指标卡（JS 渲染自 JSON）", "status": "pending"},
+                                {"content": "手写 SVG 分时图：温度线 / 降水柱 / 降雨概率 + hover tooltip + 三日 tab", "status": "pending"},
+                                {"content": "三日预报卡 + 生活建议 + 页脚数据源标注", "status": "pending"},
+                                {"content": "本地 http server + browser 截图验证 1440/390 宽度与控制台零报错", "status": "pending"}
+                            ]
+                        }
+                    }),
+                    created_at: Some("2026-12-18T15:00:00Z".to_owned()),
+                    ..Default::default()
+                });
+            }
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/plan-pending.png")
+        .unwrap();
+    harness.get_by_label("展开全部").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/plan-pending-expanded.png")
+        .unwrap();
+}
+
+#[test]
 #[ignore = "renders a finished plan without redundant status chrome"]
 fn preview_plan_finished() {
     std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
@@ -1494,6 +1620,9 @@ fn preview_plan_finished() {
         .with_pixels_per_point(2.0)
         .build_ui(move |ui| {
             let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            if app.theme_dark() {
+                app.seed_demo_theme(false);
+            }
             if !seeded {
                 seeded = true;
                 app.seed_demo_event(danmo_work_native::api::EventDto {
@@ -1588,6 +1717,331 @@ fn preview_computer_window() {
         .unwrap()
         .save("../out/run/computer-window.png")
         .unwrap();
+}
+
+#[test]
+#[ignore = "renders polished workspace in light, dark and narrow layouts"]
+fn preview_workspace_polish() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    for (dark, width, height, name) in [
+        (true, 1280.0, 860.0, "polish-dark"),
+        (false, 1280.0, 860.0, "polish-light"),
+        (false, 980.0, 640.0, "polish-narrow"),
+    ] {
+        let mut app: Option<NativeApp> = None;
+        let mut harness = Harness::builder()
+            .with_size([width, height])
+            .with_pixels_per_point(1.0)
+            .build_ui(move |ui| {
+                let app = app.get_or_insert_with(|| {
+                    let mut app = NativeApp::demo(ui.ctx());
+                    app.seed_demo_idle();
+                    app
+                });
+                if app.theme_dark() != dark {
+                    app.seed_demo_theme(dark);
+                }
+                app.show_ui(ui);
+            });
+        harness.run_steps(8);
+        let image = harness.render().expect("render polished workspace");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../out/run/{name}.png"));
+        image.save(&path).expect("save polished workspace");
+        println!("wrote {}", path.display());
+    }
+}
+
+fn settle_demo(harness: &mut Harness<'static, ()>) {
+    for _ in 0..8 {
+        let clicked = if let Some(button) = harness.query_all_by_label("允许一次").last() {
+            button.click_accesskit();
+            true
+        } else if let Some(button) = harness.query_all_by_label("开始").last() {
+            button.click_accesskit();
+            true
+        } else if let Some(button) = harness.query_all_by_label("清空队列").next() {
+            button.click_accesskit();
+            true
+        } else {
+            false
+        };
+        harness.run_steps(4);
+        if !clicked {
+            break;
+        }
+    }
+    harness.run_steps(4);
+    // Let transient action toasts expire before capturing.
+    harness.run_steps(24);
+}
+
+fn click_label(harness: &mut Harness<'static, ()>, label: &str) -> bool {
+    if let Some(node) = harness.query_all_by_label(label).next() {
+        node.click_accesskit();
+        true
+    } else {
+        false
+    }
+}
+
+fn click_label_last(harness: &mut Harness<'static, ()>, label: &str) -> bool {
+    if let Some(node) = harness.query_all_by_label(label).last() {
+        node.click_accesskit();
+        true
+    } else {
+        false
+    }
+}
+
+fn click_label_contains(harness: &mut Harness<'static, ()>, label: &str) -> bool {
+    if let Some(node) = harness.query_all_by_label_contains(label).next() {
+        node.click_accesskit();
+        true
+    } else {
+        false
+    }
+}
+
+fn readme_harness(width: f32, height: f32, dark: bool) -> Harness<'static, ()> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+    let handle = app.clone();
+    let mut harness = Harness::builder()
+        .with_size([width, height])
+        .with_pixels_per_point(1.0)
+        .allow_missing_glyphs()
+        .build_ui(move |ui| {
+            let mut guard = handle.borrow_mut();
+            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            if app.theme_dark() != dark {
+                app.seed_demo_theme(dark);
+            }
+            app.show_ui(ui);
+        });
+    for _ in 0..8 {
+        harness.step();
+    }
+    settle_demo(&mut harness);
+    harness
+}
+
+fn save_readme_shot(harness: &mut Harness<'static, ()>, name: &str) {
+    let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/run/readme");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let image = harness.render().expect("render README gallery");
+    image.save(out_dir.join(format!("{name}.png"))).unwrap();
+    println!("wrote {name}");
+}
+
+#[test]
+#[ignore = "renders the refreshed README product screenshot gallery"]
+fn preview_readme_gallery() {
+    use danmo_work_native::modules::Module;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // Main workspace + right-panel tabs on the dark theme.
+    for (label, name) in [
+        (None, "workspace-plan"),
+        (Some("轨迹"), "trajectory"),
+        (Some("变更"), "changes"),
+        (Some("记忆"), "memory"),
+        (Some("表格"), "tables"),
+        (Some("终端"), "terminal"),
+        (Some("检查器"), "inspector"),
+    ] {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        if let Some(label) = label {
+            open_panel(&mut harness, label);
+            harness.run_steps(6);
+            if name == "changes" && click_label(&mut harness, "README.md") {
+                harness.run_steps(4);
+            }
+            if name == "tables" && click_label(&mut harness, "release_checklist") {
+                harness.run_steps(4);
+            }
+            if name == "terminal" && click_label_contains(&mut harness, "test result: ok") {
+                harness.run_steps(2);
+            }
+        }
+        save_readme_shot(&mut harness, name);
+    }
+
+    // Markdown + code files.
+    for (file, name) in [("README.md", "markdown"), ("src", "code-tree")] {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        open_panel(&mut harness, "文件");
+        harness.run_steps(4);
+        if click_label(&mut harness, file) {
+            harness.run_steps(4);
+        }
+        if name == "code-tree" && click_label(&mut harness, "main.rs") {
+            harness.run_steps(4);
+        }
+        save_readme_shot(&mut harness, name);
+    }
+
+    // Read-only Office and document previews.
+    for (file, name) in [
+        ("sample.docx", "office-word"),
+        ("sample.xlsx", "office-sheet"),
+        ("sample.pptx", "office-slides"),
+        ("sample.pdf", "office-pdf"),
+    ] {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        open_panel(&mut harness, "文件");
+        harness.run_steps(4);
+        if click_label(&mut harness, "samples") {
+            harness.run_steps(4);
+        }
+        if click_label(&mut harness, file) {
+            harness.run_steps(20);
+        }
+        save_readme_shot(&mut harness, name);
+    }
+
+    // Light theme hero and board view.
+    {
+        let mut harness = readme_harness(1440.0, 900.0, false);
+        save_readme_shot(&mut harness, "workspace-light");
+        if click_label(&mut harness, "看板") {
+            harness.run_steps(4);
+        }
+        save_readme_shot(&mut harness, "board");
+    }
+
+    // Approval dock and ask_user dock.
+    {
+        std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+        let mut app: Option<NativeApp> = None;
+        let mut harness = Harness::builder()
+            .with_size([1440.0, 900.0])
+            .with_pixels_per_point(1.0)
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+                app.show_ui(ui);
+            });
+        harness.run_steps(8);
+        save_readme_shot(&mut harness, "request-permission");
+        if click_label_last(&mut harness, "允许一次") {
+            harness.run_steps(12);
+        }
+        save_readme_shot(&mut harness, "request-question");
+    }
+
+    // Product modules.
+    for (module, name) in [
+        (Module::Workers, "experts"),
+        (Module::Skills, "skills"),
+        (Module::Plugins, "plugins"),
+        (Module::Knowledge, "knowledge"),
+        (Module::Mcp, "connectors"),
+        (Module::Automations, "automations"),
+        (Module::Usage, "usage"),
+    ] {
+        let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+        let handle = app.clone();
+        std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+        let mut harness = Harness::builder()
+            .with_size([1440.0, 900.0])
+            .with_pixels_per_point(1.0)
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let mut guard = handle.borrow_mut();
+                let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+                app.show_ui(ui);
+            });
+        harness.run_steps(6);
+        app.borrow_mut().as_mut().unwrap().open_module(module);
+        harness.run_steps(6);
+        if name == "knowledge" && click_label(&mut harness, "开源 Web UI 自动化路线与选型")
+        {
+            harness.run_steps(4);
+        }
+        save_readme_shot(&mut harness, name);
+        if matches!(name, "skills" | "plugins" | "connectors") && click_label(&mut harness, "市场")
+        {
+            harness.run_steps(5);
+            save_readme_shot(&mut harness, &format!("{name}-market"));
+        }
+    }
+
+    // Settings: provider catalog, connection, runtime, channels, appearance.
+    {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        harness.get_by_label("模块与设置").click();
+        harness.run_steps(3);
+        harness.get_by_label("设置").click();
+        harness.run_steps(6);
+        save_readme_shot(&mut harness, "settings");
+        if click_label(&mut harness, "添加提供商") {
+            harness.run_steps(4);
+            save_readme_shot(&mut harness, "provider-catalog");
+            if click_label_last(&mut harness, "关闭") {
+                harness.run_steps(12);
+            }
+        }
+        if click_label(&mut harness, "连接设置") {
+            harness.run_steps(4);
+            save_readme_shot(&mut harness, "settings-provider");
+            if click_label_last(&mut harness, "连接") {
+                harness.run_steps(4);
+                save_readme_shot(&mut harness, "provider-models");
+            }
+            if click_label_last(&mut harness, "关闭") {
+                harness.run_steps(12);
+            }
+        }
+        for (tab, name) in [
+            ("运行时", "settings-runtime"),
+            ("飞书", "channel-feishu"),
+            ("微信", "channel-weixin"),
+            ("Hub", "hub"),
+            ("外观", "appearance"),
+        ] {
+            if click_label(&mut harness, tab) {
+                harness.run_steps(4);
+                save_readme_shot(&mut harness, name);
+            }
+        }
+    }
+
+    // Composer pickers and browser / computer live windows.
+    {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        if click_label(&mut harness, "选择技能") {
+            harness.run_steps(4);
+            save_readme_shot(&mut harness, "composer-skills");
+            let _ = click_label(&mut harness, "选择技能");
+            harness.run_steps(3);
+        }
+        if click_label(&mut harness, "选择专家") {
+            harness.run_steps(4);
+            save_readme_shot(&mut harness, "composer-experts");
+            let _ = click_label(&mut harness, "选择专家");
+            harness.run_steps(3);
+        }
+    }
+    for (label, name) in [
+        ("浏览器活动中", "browser-live"),
+        ("Computer 活动中", "computer-window"),
+    ] {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        if click_label(&mut harness, label) {
+            harness.run_steps(4);
+            save_readme_shot(&mut harness, name);
+        }
+    }
+    {
+        let mut harness = readme_harness(1440.0, 900.0, true);
+        open_panel(&mut harness, "浏览器");
+        harness.run_steps(4);
+        save_readme_shot(&mut harness, "browser-panel");
+    }
 }
 
 #[test]

@@ -1,5 +1,4 @@
-//! Product modules mirrored from the Web UI (Workers, Knowledge, Skills,
-//! Plugins, MCP, Automations, Usage).
+//! Product modules (Workers, Knowledge, Skills, Plugins, MCP, Automations, Usage).
 //!
 //! Each module keeps its own state and loads through `Remote`, so the shell
 //! only wires navigation. API DTOs stay local to the modules.
@@ -21,7 +20,7 @@ use danmo_ui::prelude::*;
 
 use crate::api::Api;
 
-/// Top-level app modules, matching `frontend/src/router/index.ts`.
+/// Top-level app modules.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Module {
     Sessions,
@@ -51,7 +50,7 @@ impl Module {
     pub fn label(self) -> &'static str {
         match self {
             Module::Sessions => crate::i18n::tr("会话"),
-            Module::Workers => crate::i18n::tr("Workers"),
+            Module::Workers => crate::i18n::tr("专家团"),
             Module::Knowledge => crate::i18n::tr("知识库"),
             Module::Skills => crate::i18n::tr("技能"),
             Module::Plugins => crate::i18n::tr("插件"),
@@ -551,8 +550,7 @@ pub fn list_header(
         Badge::new(count.to_string()).bordered(false).show(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(label) = add {
-                if IconButton::new(Icon::Plus, label)
-                    .size(ControlSize::Small)
+                if crate::widgets::row_action(Icon::Plus, label)
                     .show(ui)
                     .clicked()
                 {
@@ -782,11 +780,25 @@ pub fn nav_row(
 
 /// Title and description at the top of a detail pane.
 pub fn pane_title(ui: &mut egui::Ui, theme: &Theme, title: &str, description: &str) {
-    ui.add(egui::Label::new(
-        RichText::new(title)
-            .font(theme.font_id(TextRole::Title))
-            .color(theme.palette.label_primary),
-    ));
+    pane_title_action(ui, theme, title, description, |_| {});
+}
+
+/// Detail pane title with its page-level primary action aligned to the right.
+pub fn pane_title_action(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    description: &str,
+    action: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(
+            RichText::new(title)
+                .font(theme.font_id(TextRole::Title))
+                .color(theme.palette.label_primary),
+        ));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
+    });
     if !description.is_empty() {
         ui.add_space(2.0);
         ui.add(
@@ -942,11 +954,13 @@ pub fn read_only_banner(ui: &mut egui::Ui, theme: &Theme, title: &str, body: &st
         });
 }
 
-/// Bottom action bar: shortcut hint on the left, actions on the right.
+/// Bottom action bar: platform-aware shortcut chip on the left, actions on
+/// the right. Callers pass canonical 28px actions so a footer never mixes
+/// control heights.
 pub fn bottom_bar(
     ui: &mut egui::Ui,
     theme: &Theme,
-    hint: &str,
+    shortcut: Option<Keybinding>,
     actions: impl FnOnce(&mut egui::Ui),
 ) {
     ui.add_space(12.0);
@@ -960,11 +974,10 @@ pub fn bottom_bar(
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if !hint.is_empty() {
+        if let Some(shortcut) = shortcut {
             // The shortcut chip only: a trailing word would repeat the primary
             // button's label for assistive tech.
-            let keys = hint.split_once(' ').map(|(keys, _)| keys).unwrap_or(hint);
-            danmo_ui::widgets::feedback::kbd(ui, keys);
+            danmo_ui::widgets::feedback::kbd(ui, shortcut.current_platform());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
     });
@@ -1162,8 +1175,7 @@ pub fn market_rail(
         );
         Badge::new(items.len().to_string()).bordered(false).show(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if IconButton::new(Icon::Refresh, crate::i18n::tr("刷新市场"))
-                .size(ControlSize::Small)
+            if crate::widgets::row_action(Icon::Refresh, crate::i18n::tr("刷新市场"))
                 .enabled(!loading)
                 .show(ui)
                 .clicked()
@@ -1326,11 +1338,20 @@ impl MarketUiState {
                 let display = if name.is_empty() { id } else { name };
                 let has_deps = !result.deps_runs.is_empty() || !result.deps_script.is_empty();
                 let message = if kind == "connector" && has_deps {
-                    format!("已安装连接器「{display}」（如有依赖脚本已执行）")
+                    crate::i18n::fill(
+                        crate::i18n::tr("已安装连接器「{display}」（如有依赖脚本已执行）"),
+                        &[("display", display.to_owned())],
+                    )
                 } else if overwrite {
-                    format!("已重新安装「{display}」")
+                    crate::i18n::fill(
+                        crate::i18n::tr("已重新安装「{display}」"),
+                        &[("display", display.to_owned())],
+                    )
                 } else {
-                    format!("已安装「{display}」")
+                    crate::i18n::fill(
+                        crate::i18n::tr("已安装「{display}」"),
+                        &[("display", display.to_owned())],
+                    )
                 };
                 self.log = Some(MarketLogData {
                     id: id.to_owned(),
@@ -1361,7 +1382,7 @@ impl MarketUiState {
             &pending.source_id,
         ) {
             Ok(result) => {
-                let message = format!("已卸载「{}」", pending.name);
+                let message = crate::i18n::tr("已卸载「{}」").replace("{}", &pending.name);
                 self.log = Some(MarketLogData {
                     id: pending.id,
                     name: pending.name,
@@ -1384,7 +1405,7 @@ impl MarketUiState {
         let mut changed = false;
         if let Some(pending) = self.pending_uninstall.clone() {
             let mut open = true;
-            let message = format!("确定卸载「{}」？", pending.name);
+            let message = crate::i18n::tr("确定卸载「{}」？").replace("{}", &pending.name);
             let confirmed = danmo_ui::widgets::confirm(
                 ui.ctx(),
                 "native-market-uninstall-confirm",
@@ -1392,6 +1413,7 @@ impl MarketUiState {
                 crate::i18n::tr("卸载"),
                 message.as_str(),
                 crate::i18n::tr("确认卸载"),
+                crate::i18n::tr("取消"),
                 true,
             );
             if confirmed {
@@ -1407,9 +1429,9 @@ impl MarketUiState {
         }
         if let Some(pending) = self.pending_cleanup.clone() {
             let mut open = true;
-            let message = format!(
-                "是否同时运行「{}」的清理脚本？可能会删除已下载的 CLI/二进制。",
-                pending.name
+            let message = crate::i18n::fill(
+                crate::i18n::tr("是否同时运行「{}」的清理脚本？可能会删除已下载的 CLI/二进制。"),
+                &[("", pending.name.clone())],
             );
             let confirmed = danmo_ui::widgets::confirm(
                 ui.ctx(),
@@ -1418,6 +1440,7 @@ impl MarketUiState {
                 crate::i18n::tr("运行清理"),
                 message.as_str(),
                 crate::i18n::tr("运行清理"),
+                crate::i18n::tr("取消"),
                 true,
             );
             if confirmed {

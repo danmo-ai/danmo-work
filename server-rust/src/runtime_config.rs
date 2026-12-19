@@ -6,9 +6,11 @@ pub(crate) async fn get_config(
     State(state): State<crate::AppState>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let manager = crate::config_manager(&state)?;
-    Ok(Json(manager.get_config().map_err(|error| {
-        crate::ApiError::internal(error.to_string())
-    })?))
+    let mut config = manager
+        .get_config()
+        .map_err(|error| crate::ApiError::internal(error.to_string()))?;
+    crate::market::redact_config_tokens(&mut config);
+    Ok(Json(config))
 }
 
 pub(crate) async fn update_config(
@@ -22,9 +24,13 @@ pub(crate) async fn update_config(
             format!("json: cannot unmarshal {kind} into Go value of type domain.UpdateConfigFileRequest"),
         ));
     }
-    let sanitized = crate::config_schema::sanitize_update_config(&patch)
+    let mut sanitized = crate::config_schema::sanitize_update_config(&patch)
         .map_err(|message| crate::ApiError::new(axum::http::StatusCode::BAD_REQUEST, message))?;
     let manager = crate::config_manager(&state)?;
+    let existing_config = manager
+        .get_config()
+        .map_err(|error| crate::ApiError::internal(error.to_string()))?;
+    crate::market::preserve_config_tokens(&mut sanitized, &existing_config);
     let Some(sanitized_object) = sanitized.as_object() else {
         return Err(crate::ApiError::internal(
             "config request shape changed after validation".into(),
@@ -37,12 +43,11 @@ pub(crate) async fn update_config(
         .filter(|rules| rules.as_array().is_some_and(|items| !items.is_empty()));
     let mut effective = serde_json::Map::new();
     let mut raw_sections = serde_json::Map::new();
-    let mut llm_patch: Option<Value> = None;
     for (key, value) in sanitized_object {
         if key == "search" {
             effective.insert(key.clone(), value.clone());
             if let Ok(search_config) =
-                serde_json::from_value::<crate::llm_config::SearchConfig>(value.clone())
+                serde_json::from_value::<crate::product_config::SearchConfig>(value.clone())
             {
                 if let Ok(raw_search) = serde_json::to_value(search_config) {
                     raw_sections.insert(key.clone(), raw_search);
@@ -51,9 +56,10 @@ pub(crate) async fn update_config(
             continue;
         }
         if key == "llm" {
-            effective.insert(key.clone(), value.clone());
-            llm_patch = Some(value.clone());
-            continue;
+            return Err(crate::ApiError::new(
+                axum::http::StatusCode::BAD_REQUEST,
+                "legacy llm config is removed; use /api/v1/model-providers".into(),
+            ));
         }
         let mut section = manager
             .zero_config_section(key)
@@ -77,23 +83,9 @@ pub(crate) async fn update_config(
         for (key, value) in raw_sections {
             object.insert(key, value);
         }
-        if let Some(providers) = llm_patch
-            .as_ref()
-            .and_then(|patch| patch.get("providers"))
-            .cloned()
-        {
-            if let Ok(typed) =
-                serde_json::from_value::<Vec<crate::llm_config::LlmProviderPreset>>(providers)
-            {
-                if let Ok(raw_providers) = serde_json::to_value(typed) {
-                    if let Some(llm) = object.get_mut("llm").and_then(Value::as_object_mut) {
-                        llm.insert("providers".into(), raw_providers);
-                    }
-                }
-            }
-        }
     }
     crate::sync_runtime_settings(&state, &manager);
+    crate::market::redact_config_tokens(&mut updated);
     Ok(Json(updated))
 }
 
@@ -112,42 +104,8 @@ fn merge_config_value(base: &mut Value, overlay: &Value) {
     }
 }
 
-fn model_generation_params(
-    registry: &crate::llm_config::ModelConfigRegistry,
-) -> Vec<agent_runtime::ModelGenerationParams> {
-    registry
-        .all()
-        .into_iter()
-        .filter(|model| !model.model.is_empty())
-        .map(|model| agent_runtime::ModelGenerationParams {
-            model: model.model,
-            max_tokens: (model.max_output > 0).then_some(model.max_output as u64),
-            temperature: (model.temperature != 0.0).then_some(model.temperature),
-            top_p: (model.top_p != 0.0).then_some(model.top_p),
-            frequency_penalty: (model.frequency_penalty != 0.0).then_some(model.frequency_penalty),
-            presence_penalty: (model.presence_penalty != 0.0).then_some(model.presence_penalty),
-            stop: (!model.stop.is_empty()).then_some(model.stop),
-        })
-        .collect()
-}
-
-fn model_context_limits(
-    registry: &crate::llm_config::ModelConfigRegistry,
-) -> Vec<agent_runtime::ModelContextLimit> {
-    registry
-        .all()
-        .into_iter()
-        .filter(|model| !model.model.is_empty())
-        .map(|model| agent_runtime::ModelContextLimit {
-            model: model.model,
-            context_window: model.context_window.max(0) as u64,
-            max_output_tokens: model.max_output.max(0) as u64,
-        })
-        .collect()
-}
-
 pub fn run_config_from_manager(
-    manager: &crate::llm_config::ConfigManager,
+    manager: &crate::product_config::ConfigManager,
 ) -> agent_runtime::RunConfig {
     let runtime = manager.runtime_config().unwrap_or_else(|_| json!({}));
     let auto_approve = runtime
@@ -228,12 +186,12 @@ pub fn run_config_from_manager(
     {
         config.keep_recent_tool_steps = value as usize;
     }
-    config.model_limits = model_context_limits(&manager.registry());
-    config.model_generation = model_generation_params(&manager.registry());
     config
 }
 
-pub fn runtime_environment_prompt(manager: Option<&crate::llm_config::ConfigManager>) -> String {
+pub fn runtime_environment_prompt(
+    manager: Option<&crate::product_config::ConfigManager>,
+) -> String {
     let status = manager
         .and_then(|manager| crate::sandbox::status_value(manager).ok())
         .unwrap_or(Value::Null);
@@ -281,7 +239,7 @@ pub fn runtime_environment_prompt(manager: Option<&crate::llm_config::ConfigMana
 }
 
 pub fn session_compaction_config_from_manager(
-    manager: &crate::llm_config::ConfigManager,
+    manager: &crate::product_config::ConfigManager,
 ) -> crate::product::SessionCompactionConfig {
     let runtime = manager.runtime_config().unwrap_or_else(|_| json!({}));
     let mut config = crate::product::SessionCompactionConfig::default();
@@ -329,7 +287,6 @@ pub fn session_compaction_config_from_manager(
     {
         config.tool_truncate = value as usize;
     }
-    config.model_limits = model_context_limits(&manager.registry());
     config
 }
 
@@ -370,15 +327,21 @@ mod tests {
     fn test_app(temp: &tempfile::TempDir) -> axum::Router {
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let config =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         crate::AppState::local(catalog, settings)
             .with_config_manager(config)
             .router()
@@ -416,8 +379,7 @@ mod tests {
         assert_eq!(config["runtime"]["turn"]["maxStepsDefault"], 200);
         assert_eq!(config["runtime"]["turn"]["maxLLMFailures"], 3);
         assert_eq!(config["runtime"]["sandbox"]["mode"], "workspace-write");
-        assert_eq!(config["llm"]["providers"][0]["id"], "openai");
-        assert!(!config["llm"]["models"].as_array().unwrap().is_empty());
+        assert!(config.get("llm").is_none());
         assert_eq!(config["market"]["sources"][0]["id"], "official-github");
 
         let response = call(
@@ -534,7 +496,7 @@ mod tests {
     fn runtime_config_builders_match_go_defaults_and_custom_values() {
         let temp = tempfile::tempdir().unwrap();
         let manager =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let default_run = super::run_config_from_manager(&manager);
         assert!(default_run.interactive_permissions);
         assert_eq!(default_run.permission_mode, "interactive");
@@ -544,20 +506,13 @@ mod tests {
         assert_eq!(default_run.max_tool_output_chars, 50_000);
         assert_eq!(default_run.tool_truncate_chars, 8192);
         assert_eq!(default_run.keep_recent_tool_steps, 3);
-        assert!(!default_run.model_limits.is_empty());
-        let gpt4o = default_run
-            .model_generation
-            .iter()
-            .find(|params| params.model == "gpt-4o")
-            .unwrap();
-        assert_eq!(gpt4o.max_tokens, Some(16384));
+
         let default_session = super::session_compaction_config_from_manager(&manager);
         assert!(default_session.enabled);
         assert_eq!(default_session.cut_tokens, 16_000);
         assert_eq!(default_session.turn_interval, 6);
         assert_eq!(default_session.sub_interval, 4);
         assert_eq!(default_session.tool_truncate, 8192);
-        assert!(!default_session.model_limits.is_empty());
 
         manager
             .update_config(&json!({
@@ -577,11 +532,6 @@ mod tests {
                         "toolTruncate": 321,
                         "keepRecentToolSteps": 5
                     }
-                },
-                "llm": {
-                    "models": [
-                        {"model": "deepseek-v4-flash", "context_window": 1000000, "max_output": 384000}
-                    ]
                 }
             }))
             .unwrap();
@@ -596,19 +546,6 @@ mod tests {
         assert_eq!(run.compaction_low_water_ratio, 0.3);
         assert_eq!(run.tool_truncate_chars, 321);
         assert_eq!(run.keep_recent_tool_steps, 5);
-        let limit = run
-            .model_limits
-            .iter()
-            .find(|limit| limit.model == "deepseek-v4-flash")
-            .unwrap();
-        let generation = run
-            .model_generation
-            .iter()
-            .find(|params| params.model == "deepseek-v4-flash")
-            .unwrap();
-        assert_eq!(generation.max_tokens, Some(384000));
-        assert_eq!(limit.context_window, 1_000_000);
-        assert_eq!(limit.max_output_tokens, 384_000);
         let session = super::session_compaction_config_from_manager(&manager);
         assert_eq!(session.model, "summary-x");
         assert_eq!(session.trigger_ratio, 0.7);
@@ -616,13 +553,6 @@ mod tests {
         assert_eq!(session.turn_interval, 2);
         assert_eq!(session.sub_interval, 1);
         assert_eq!(session.tool_truncate, 321);
-        let limit = session
-            .model_limits
-            .iter()
-            .find(|limit| limit.model == "deepseek-v4-flash")
-            .unwrap();
-        assert_eq!(limit.context_window, 1_000_000);
-        assert_eq!(limit.max_output_tokens, 384_000);
     }
 
     #[tokio::test]
@@ -641,15 +571,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let manager =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let agent = danmo_agent::EmbeddedAgent::new(
             Arc::new(agent_store::SqliteRunStore::in_memory().unwrap()),
             Arc::new(Factory),

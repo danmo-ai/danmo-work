@@ -20,12 +20,11 @@ use std::time::Duration;
 /// Version baked in by `build.rs` from `DQ_APP_VERSION`.
 pub const APP_VERSION: &str = env!("DANMO_APP_VERSION");
 
-/// minisign public key, base64 of the `updater.key.pub` file content.
-/// Same value as `desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey`;
-/// rotating it means updating both places.
+/// minisign public key, base64 of `native/packaging/keys/updater.key.pub`.
+/// Rotating it means updating both the key file and this constant.
 const PUBLIC_KEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE3NjFEOUQ3RUQzQkNEOUUKUldTZXpUdnQxOWxocHdya3Y3OVhXTzRESUV3WVc3enZwcUsvTkNQZTRJaUppNmNkdjJrYTMvbksK";
 
-/// Same endpoints as the Tauri updater config (GitHub first, Gitee mirror second).
+/// Updater endpoints (GitHub first, Gitee mirror second).
 const ENDPOINTS: [&str; 2] = [
     "https://github.com/danmo-ai/danmo-work/releases/latest/download/latest.json",
     "https://gitee.com/danmo-ai/danmo-work/releases/download/updater/latest.json",

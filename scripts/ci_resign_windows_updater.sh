@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# After Authenticode rewrites the NSIS setup.exe PE, regenerate Tauri updater
+# After Authenticode rewrites the NSIS setup.exe PE, regenerate updater
 # signatures (.sig) so latest.json / auto-update cover the signed bytes.
 #
 # Usage (from repo root, after SignPath writes the signed installer back):
@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=out_paths.sh
 source "$SCRIPT_DIR/out_paths.sh"
 
-BUNDLE_DIR="${1:-$DQ_DESKTOP_BUNDLE}"
+BUNDLE_DIR="${1:-$DQ_OUT/desktop/native}"
 if [[ ! -d "$BUNDLE_DIR" ]]; then
   echo "ERROR: bundle dir not found: $BUNDLE_DIR" >&2
   exit 1
@@ -37,13 +37,8 @@ if [[ -z "$SETUP_EXE" || ! -f "$SETUP_EXE" ]]; then
   exit 1
 fi
 
-cd "$DQ_ROOT/desktop"
-if [[ ! -d node_modules ]]; then
-  npm install --no-audit --no-fund
-fi
-
 echo "==> Re-signing updater payload for Authenticode-touched installer: $SETUP_EXE"
-npx tauri signer sign "$SETUP_EXE" -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
+npx --yes @tauri-apps/cli@2 signer sign "$SETUP_EXE" -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 
 # Tauri auto-update prefers *.nsis.zip. Refresh zip contents from the signed exe
 # so the updater downloads the same Authenticode-signed installer.
@@ -65,7 +60,7 @@ if [[ -n "$NSIS_ZIP" && -f "$NSIS_ZIP" ]]; then
     fi
   )
   echo "==> Rebuilt $NSIS_ZIP from signed setup.exe"
-  npx tauri signer sign "$NSIS_ZIP" -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
+  npx --yes @tauri-apps/cli@2 signer sign "$NSIS_ZIP" -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 fi
 
 echo "==> Updater signatures refreshed after Authenticode"

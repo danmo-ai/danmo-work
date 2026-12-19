@@ -246,7 +246,7 @@ impl KnowledgeManager {
         let description = meta.get("description").cloned().unwrap_or_default();
         let mut conn = self.inner.db.lock().expect("knowledge db lock");
         if get_base_conn(&conn, &kb_id).is_err() {
-            let timestamp = crate::llm_config::now_rfc3339();
+            let timestamp = crate::product_config::now_rfc3339();
             conn.execute(
                 "INSERT INTO knowledge_bases(id,name,description,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
                 params![kb_id, name, description, timestamp, timestamp],
@@ -282,7 +282,7 @@ impl KnowledgeManager {
                 continue;
             };
             let title = extract_markdown_title(&content).unwrap_or_else(|| doc_id.clone());
-            let timestamp = crate::llm_config::now_rfc3339();
+            let timestamp = crate::product_config::now_rfc3339();
             let doc = KnowledgeDoc {
                 id: doc_id,
                 kb_id: kb_id.clone(),
@@ -353,7 +353,7 @@ impl KnowledgeManager {
         }
         let conn = self.inner.db.lock().expect("knowledge db lock");
         let id = unique_id(&conn, "knowledge_bases", "kb")?;
-        let timestamp = crate::llm_config::now_rfc3339();
+        let timestamp = crate::product_config::now_rfc3339();
         let base = KnowledgeBase {
             id,
             name: name.to_string(),
@@ -383,7 +383,7 @@ impl KnowledgeManager {
         }
         base.name = name.to_string();
         base.description = request.description.trim().to_string();
-        base.updated_at = crate::llm_config::now_rfc3339();
+        base.updated_at = crate::product_config::now_rfc3339();
         conn.execute(
             "UPDATE knowledge_bases SET name=?2, description=?3, updated_at=?4 WHERE id=?1",
             params![base.id, base.name, base.description, base.updated_at],
@@ -472,7 +472,7 @@ impl KnowledgeManager {
             return Err(KnowledgeError::Invalid("title required".into()));
         }
         let id = unique_id(&conn, "knowledge_docs", "doc")?;
-        let timestamp = crate::llm_config::now_rfc3339();
+        let timestamp = crate::product_config::now_rfc3339();
         let path = format!("{kb_id}/{id}.md");
         let doc = KnowledgeDoc {
             id,
@@ -511,7 +511,7 @@ impl KnowledgeManager {
             return Err(KnowledgeError::Invalid("title required".into()));
         }
         doc.title = title.to_string();
-        doc.updated_at = crate::llm_config::now_rfc3339();
+        doc.updated_at = crate::product_config::now_rfc3339();
         if doc.path.is_empty() {
             doc.path = format!("{}/{}.md", doc.kb_id, doc.id);
         }
@@ -759,7 +759,7 @@ fn ensure_default_base_conn(
         chosen.document_count = count_docs_conn(conn, &chosen.id)?;
         return Ok(chosen);
     }
-    let timestamp = crate::llm_config::now_rfc3339();
+    let timestamp = crate::product_config::now_rfc3339();
     let base = KnowledgeBase {
         id: DEFAULT_KNOWLEDGE_BASE_ID.into(),
         name: "默认知识库".into(),
@@ -883,7 +883,7 @@ fn upsert_doc_meta_conn(conn: &Connection, doc: &KnowledgeDoc) -> Result<(), Kno
 }
 
 fn touch_base_conn(conn: &Connection, kb_id: &str) -> Result<(), KnowledgeError> {
-    let timestamp = crate::llm_config::now_rfc3339();
+    let timestamp = crate::product_config::now_rfc3339();
     conn.execute(
         "UPDATE knowledge_bases SET updated_at=?2 WHERE id=?1",
         params![kb_id, timestamp],
@@ -1029,7 +1029,7 @@ fn truncate_snippet(content: &str, max_bytes: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Markdown chapter splitter (ported from core/runtime/knowledge/splitter.go)
+// Markdown chapter splitter.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2158,6 +2158,8 @@ mod tests {
         ) -> Result<ProviderPreparation, danmo_agent::AgentError> {
             Ok(ProviderPreparation {
                 provider: Arc::new(TraceChatProvider::default()),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -2173,6 +2175,8 @@ mod tests {
         ) -> Result<ProviderPreparation, danmo_agent::AgentError> {
             Ok(ProviderPreparation {
                 provider: self.0.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -2434,16 +2438,17 @@ mod tests {
         )
         .unwrap();
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(
+            crate::model_catalog::ModelCatalog::with_base_url(
                 temp.path().join("catalog"),
                 None,
                 "http://localhost:1",
             )
             .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
             Arc::new(
-                agent_settings::FileModelSettingsStore::new(temp.path().join("settings")).unwrap(),
+                crate::model_settings::FileModelSettingsStore::new(temp.path().join("settings"))
+                    .unwrap(),
             ),
             catalog.clone(),
         ));

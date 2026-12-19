@@ -19,11 +19,11 @@ pub enum ToolStatus {
 impl ToolStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pending => "等待",
-            Self::Running => "运行中",
-            Self::Completed => "完成",
-            Self::Error => "失败",
-            Self::Cancelled => "已取消",
+            Self::Pending => crate::i18n::tr("等待"),
+            Self::Running => crate::i18n::tr("运行中"),
+            Self::Completed => crate::i18n::tr("完成"),
+            Self::Error => crate::i18n::tr("失败"),
+            Self::Cancelled => crate::i18n::tr("已取消"),
         }
     }
 }
@@ -190,7 +190,7 @@ impl<'a> ToolCard<'a> {
             Some((
                 self.awaiting_label
                     .filter(|label| !label.is_empty())
-                    .unwrap_or("等待处理"),
+                    .unwrap_or(crate::i18n::tr("等待处理")),
                 palette.warning,
                 palette.warning_surface,
             ))

@@ -62,18 +62,13 @@ impl AutomationsModule {
             crate::i18n::tr("自动化"),
             crate::i18n::tr("定时、事件或 Webhook 触发一次 Agent 任务。"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh = true;
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -99,7 +94,7 @@ impl AutomationsModule {
                             theme,
                             crate::i18n::tr("自动化"),
                             items.len(),
-                            Some("新建自动化"),
+                            Some(crate::i18n::tr("新建自动化")),
                         );
                         ScrollArea::vertical()
                             .id_salt("native-automations-list")
@@ -219,13 +214,13 @@ impl AutomationsModule {
                 section(ui, theme, crate::i18n::tr("基本信息"), "", |ui| {
                     setting_row(ui, theme, crate::i18n::tr("名称"), "", |ui| {
                         TextInput::new(&mut form.name)
-                            .accessible_name("名称")
+                            .accessible_name(crate::i18n::tr("名称"))
                             .show(ui)
                     });
                     ui.add_space(12.0);
                     setting_row(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                         TextInput::new(&mut form.description)
-                            .accessible_name("描述")
+                            .accessible_name(crate::i18n::tr("描述"))
                             .show(ui)
                     });
                     ui.add_space(12.0);
@@ -304,7 +299,7 @@ impl AutomationsModule {
                             "event" => {
                                 setting_row(ui, theme, crate::i18n::tr("事件类型"), "", |ui| {
                                     TextInput::new(&mut form.event_type)
-                                        .accessible_name("事件类型")
+                                        .accessible_name(crate::i18n::tr("事件类型"))
                                         .show(ui)
                                 });
                             }
@@ -316,7 +311,7 @@ impl AutomationsModule {
                                     "",
                                     |ui| {
                                         TextInput::new(&mut form.webhook_path)
-                                            .accessible_name("Webhook 路径")
+                                            .accessible_name(crate::i18n::tr("Webhook 路径"))
                                             .show(ui)
                                     },
                                 );
@@ -350,49 +345,48 @@ impl AutomationsModule {
                     },
                 );
             });
-        bottom_bar(ui, theme, "⌘S 保存", |ui| {
-            if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
-                save = true;
-            }
-            if can_delete
-                && Button::danger(crate::i18n::tr("删除自动化"))
-                    .icon(Icon::Trash)
-                    .size(ControlSize::Small)
+        bottom_bar(
+            ui,
+            theme,
+            Some(Keybinding::key(egui::Key::S).command()),
+            |ui| {
+                if Button::primary(crate::i18n::tr("保存")).show(ui).clicked() {
+                    save = true;
+                }
+                if !form.id.is_empty()
+                    && Button::new(if form.enabled {
+                        crate::i18n::tr("停用")
+                    } else {
+                        crate::i18n::tr("启用")
+                    })
                     .show(ui)
                     .clicked()
-            {
-                delete = true;
-            }
-            if !form.id.is_empty()
-                && Button::new(if form.enabled {
-                    crate::i18n::tr("停用")
-                } else {
-                    crate::i18n::tr("启用")
-                })
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                toggle = true;
-            }
-            if !form.id.is_empty()
-                && Button::new(crate::i18n::tr("立即运行"))
-                    .icon(Icon::Play)
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-            {
-                run = true;
-            }
-            if self.selected.is_none()
-                && Button::new(crate::i18n::tr("取消"))
-                    .size(ControlSize::Small)
-                    .show(ui)
-                    .clicked()
-            {
-                cancel = true;
-            }
-        });
+                {
+                    toggle = true;
+                }
+                if !form.id.is_empty()
+                    && Button::new(crate::i18n::tr("立即运行"))
+                        .icon(Icon::Play)
+                        .show(ui)
+                        .clicked()
+                {
+                    run = true;
+                }
+                if self.selected.is_none()
+                    && Button::new(crate::i18n::tr("取消")).show(ui).clicked()
+                {
+                    cancel = true;
+                }
+                if can_delete
+                    && Button::danger(crate::i18n::tr("删除自动化"))
+                        .icon(Icon::Trash)
+                        .show(ui)
+                        .clicked()
+                {
+                    delete = true;
+                }
+            },
+        );
         if cancel {
             self.selected = None;
             self.form = None;
@@ -452,6 +446,7 @@ impl AutomationsModule {
                 crate::i18n::tr("删除自动化"),
                 message.as_str(),
                 crate::i18n::tr("确认删除"),
+                crate::i18n::tr("取消"),
                 true,
             ) {
                 let mut deleted = true;

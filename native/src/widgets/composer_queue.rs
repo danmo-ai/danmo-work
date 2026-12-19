@@ -255,8 +255,7 @@ fn queue_icon(
     enabled: bool,
     _index: usize,
 ) -> egui::Response {
-    IconButton::new(icon, label)
-        .size(ControlSize::Small)
+    crate::widgets::row_action(icon, label)
         .enabled(enabled)
         .show(ui)
 }

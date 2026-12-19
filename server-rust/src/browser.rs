@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 
-use crate::llm_config::ConfigManager;
+use crate::product_config::ConfigManager;
 use crate::sandbox::SandboxRuntime;
 
 const DEFAULT_CDP_URL: &str = "http://127.0.0.1:9222";
@@ -1631,7 +1631,6 @@ impl ToolHandler for BrowserActTool {
 
 struct BrowserScreenshotTool {
     browser: BrowserManager,
-    config: ConfigManager,
 }
 
 #[async_trait]
@@ -1666,9 +1665,7 @@ impl ToolHandler for BrowserScreenshotTool {
         context: &ToolContext,
         _cancellation: CancellationToken,
     ) -> Result<ToolResult, RunError> {
-        if !context.model_id.trim().is_empty()
-            && !crate::web_tools::model_supports_image(&self.config.registry(), context)
-        {
+        if !context.model_id.trim().is_empty() && !crate::web_tools::model_supports_image(context) {
             return Err(RunError::Tool(format!(
                 "the current model ({}) does not accept image input — browser_screenshot is unavailable",
                 context.model_ref()
@@ -1797,7 +1794,6 @@ pub fn browser_tool_ids() -> Vec<String> {
 
 pub fn register_browser_tools(
     agent: &EmbeddedAgent,
-    config: ConfigManager,
     sandbox: SandboxRuntime,
     manager: BrowserManager,
 ) -> Result<(), AgentError> {
@@ -1844,7 +1840,6 @@ pub fn register_browser_tools(
         vec![],
         Arc::new(BrowserScreenshotTool {
             browser: manager.clone(),
-            config,
         }),
     )?;
     register_descriptor(

@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::llm_config::ConfigManager;
+use crate::product_config::ConfigManager;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -756,15 +756,21 @@ mod tests {
     fn test_app(temp: &tempfile::TempDir) -> axum::Router {
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let config =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let agents = crate::agents::AgentManager::new(data.clone());
         crate::AppState::local(catalog, settings)
             .with_config_manager(config)
@@ -810,6 +816,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, danmo_agent::AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -873,15 +881,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let config =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let store = Arc::new(crate::product::ProductStore::in_memory().unwrap());
         let projects = crate::project::ProjectManager::new(store.clone(), data.clone());
         let project = projects
@@ -1080,15 +1094,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let config =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let store = Arc::new(crate::product::ProductStore::in_memory().unwrap());
         let projects = crate::project::ProjectManager::new(store.clone(), data.clone());
         let project = projects
@@ -1342,15 +1362,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let config =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let store = Arc::new(crate::product::ProductStore::in_memory().unwrap());
         let projects = crate::project::ProjectManager::new(store.clone(), data.clone());
         let project = projects
@@ -1570,15 +1596,21 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(data.join("catalog"), None, "http://localhost:1")
-                .unwrap(),
+            crate::model_catalog::ModelCatalog::with_base_url(
+                data.join("catalog"),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
-            Arc::new(agent_settings::FileModelSettingsStore::new(data.join("settings")).unwrap()),
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
+            Arc::new(
+                crate::model_settings::FileModelSettingsStore::new(data.join("settings")).unwrap(),
+            ),
             catalog.clone(),
         ));
         let config =
-            crate::llm_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
+            crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();
         let store = Arc::new(crate::product::ProductStore::in_memory().unwrap());
         let projects = crate::project::ProjectManager::new(store.clone(), data.clone());
         let project = projects

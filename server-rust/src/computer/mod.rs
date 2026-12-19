@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::llm_config::ConfigManager;
+use crate::product_config::ConfigManager;
 use crate::sandbox::SandboxRuntime;
 use backend::{
     BackendStatus, ComputerBackend, ComputerConfig, ComputerSession, RawImage, ScreenRect,
@@ -424,10 +424,7 @@ impl ComputerManager {
     }
 
     fn model_supports_image(&self, context: &ToolContext) -> bool {
-        if context.model_id.trim().is_empty() {
-            return true;
-        }
-        self.config.registry().supports_vision(&context.model_ref())
+        context.supports_vision()
     }
 }
 

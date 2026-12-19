@@ -208,7 +208,7 @@ impl AutomationManager {
         } else {
             request.trigger
         };
-        let now = crate::llm_config::now_rfc3339();
+        let now = crate::product_config::now_rfc3339();
         let mut automation = Automation {
             id,
             name: request.name,
@@ -261,7 +261,7 @@ impl AutomationManager {
         if !request.prompt.is_empty() {
             existing.prompt = request.prompt;
         }
-        existing.updated_at = crate::llm_config::now_rfc3339();
+        existing.updated_at = crate::product_config::now_rfc3339();
         if existing.trigger == "schedule" && !existing.schedule.is_empty() {
             existing.next_run_at = next_recorded_run(&existing.schedule);
         }
@@ -277,7 +277,7 @@ impl AutomationManager {
         let conn = self.inner.db.lock().expect("automation db lock");
         let mut automation = get_conn(&conn, id)?;
         automation.enabled = !automation.enabled;
-        automation.updated_at = crate::llm_config::now_rfc3339();
+        automation.updated_at = crate::product_config::now_rfc3339();
         upsert_conn(&conn, &automation)?;
         Ok(automation)
     }
@@ -333,7 +333,7 @@ impl AutomationManager {
             automation.agent_id.clone()
         };
         let title = format!("Automation: {}", automation.name);
-        automation.last_run_at = crate::llm_config::now_rfc3339();
+        automation.last_run_at = crate::product_config::now_rfc3339();
         let created = products
             .create_session(crate::product::CreateSessionRequest {
                 title,
@@ -669,6 +669,8 @@ mod tests {
                 provider: Arc::new(TraceChatProvider::with_responses(vec![
                     TraceChatProvider::text("done"),
                 ])),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -837,16 +839,17 @@ mod tests {
         manager.set_products(products);
         manager.set_projects(projects.clone());
         let catalog = Arc::new(
-            agent_catalog::Catalog::with_base_url(
+            crate::model_catalog::ModelCatalog::with_base_url(
                 temp.path().join("catalog"),
                 None,
                 "http://localhost:1",
             )
             .unwrap(),
         );
-        let settings = Arc::new(agent_settings::ModelSettingsManager::new(
+        let settings = Arc::new(crate::model_settings::ModelSettingsManager::new(
             Arc::new(
-                agent_settings::FileModelSettingsStore::new(temp.path().join("settings")).unwrap(),
+                crate::model_settings::FileModelSettingsStore::new(temp.path().join("settings"))
+                    .unwrap(),
             ),
             catalog.clone(),
         ));

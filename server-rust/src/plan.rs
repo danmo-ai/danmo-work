@@ -384,6 +384,8 @@ mod tests {
         ) -> Result<ProviderPreparation, AgentError> {
             Ok(ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -460,8 +462,11 @@ mod tests {
                 external_session_id: "session-1".into(),
                 external_turn_id: "turn-1".into(),
                 agent_id: "agent-1".into(),
-                provider_id: "mock".into(),
-                model_id: "mock/model".into(),
+                model: agent_core::ModelSelection {
+                    provider_config_id: "mock".into(),
+                    model_id: "mock/model".into(),
+                    scope: String::new(),
+                },
                 goal: "plan".into(),
                 plan_mode: true,
                 max_steps: 5,

@@ -522,6 +522,8 @@ mod tests {
         ) -> Result<danmo_agent::ProviderPreparation, AgentError> {
             Ok(danmo_agent::ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
@@ -643,8 +645,11 @@ mod tests {
                 external_session_id: "session-1".into(),
                 external_turn_id: "turn-1".into(),
                 agent_id: "agent-1".into(),
-                provider_id: "mock".into(),
-                model_id: "mock/model".into(),
+                model: agent_core::ModelSelection {
+                    provider_config_id: "mock".into(),
+                    model_id: "mock/model".into(),
+                    scope: String::new(),
+                },
                 goal: "read demo".into(),
                 max_steps: 5,
                 ..Default::default()

@@ -151,11 +151,12 @@ fn builds_trajectory_from_live_events() {
 
 #[test]
 #[ignore = "requires a running danmo-work backend on :7801"]
-fn reads_llm_configs_without_keys() {
+fn reads_model_providers_without_keys() {
     let api = Api::from_env();
-    let configs = api.llm_configs().expect("llm configs");
+    let configs = api.model_providers().expect("model providers");
     assert!(!configs.is_empty(), "configs should not be empty");
     for config in &configs {
+        assert!(config.api_key.is_none());
         assert!(!config.id.is_empty());
         assert!(!config.name.is_empty());
     }
@@ -165,6 +166,102 @@ fn reads_llm_configs_without_keys() {
         configs[0].name,
         configs[0].models.len()
     );
+}
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn composer_loads_live_enabled_models() {
+    use danmo_work_native::NativeApp;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+
+    let api = Api::from_env();
+    let models = api.models().expect("enabled models");
+    let expected = models
+        .first()
+        .expect("enable a model before this test")
+        .id
+        .clone();
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .build_ui(move |ui| {
+            app.get_or_insert_with(|| NativeApp::new(ui.ctx()))
+                .show_ui(ui);
+        });
+    for _ in 0..150 {
+        harness.step();
+        if harness
+            .query_all_by_role_and_label(egui::Role::ComboBox, expected.as_str())
+            .next()
+            .is_some()
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Composer did not expose live model {expected}");
+}
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_channel_and_market_settings_without_secrets() {
+    let api = Api::from_env();
+    for channel in ["weixin", "feishu", "wecom", "qq"] {
+        let status: serde_json::Value = api
+            .get_json(&format!("/channels/{channel}/status"))
+            .unwrap_or_else(|error| panic!("{channel}: {error}"));
+        assert!(status
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .is_some());
+    }
+    let hub: serde_json::Value = api.get_json("/remote/status").expect("remote status");
+    assert!(hub
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .is_some());
+
+    let config: serde_json::Value = api.get_json("/config").expect("config");
+    let sources = config["market"]["sources"]
+        .as_array()
+        .expect("market sources");
+    assert!(!sources.is_empty());
+    for source in sources {
+        assert!(source
+            .get("token")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(str::is_empty));
+        assert!(source
+            .get("hasToken")
+            .and_then(serde_json::Value::as_bool)
+            .is_some());
+    }
+}
+
+#[test]
+#[ignore = "requires a running danmo-work backend on :7801"]
+fn reads_model_catalog_auth_without_secrets() {
+    let api = Api::from_env();
+    let catalog = api.model_catalog().expect("model catalog");
+    assert!(catalog.len() > 100);
+    let copilot = catalog
+        .iter()
+        .find(|provider| provider.id == "github-copilot")
+        .expect("GitHub Copilot");
+    assert_eq!(copilot.auth_methods[0].kind, "device");
+    let deepseek = catalog
+        .iter()
+        .find(|provider| provider.id == "deepseek")
+        .expect("DeepSeek");
+    assert!(deepseek
+        .auth_methods
+        .iter()
+        .any(|method| method.kind == "environment" && method.env == ["DEEPSEEK_API_KEY"]));
+    assert!(copilot
+        .auth_methods
+        .iter()
+        .all(|method| method.env.is_empty() || method.kind == "environment"));
 }
 
 #[test]

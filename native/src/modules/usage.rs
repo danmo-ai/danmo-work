@@ -41,18 +41,13 @@ impl UsageModule {
             crate::i18n::tr("用量"),
             crate::i18n::tr("按项目 / 会话 / 模型 / Agent 累加的 API token（不含费用）"),
             |ui| {
-                if Button::new(crate::i18n::tr("刷新"))
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
                     .clicked()
                 {
                     refresh.set(true);
                 }
-                if Button::new(crate::i18n::tr("返回会话"))
-                    .icon(Icon::ChevronLeft)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Small)
+                if crate::widgets::page_back(crate::i18n::tr("返回会话"))
                     .show(ui)
                     .clicked()
                 {
@@ -345,7 +340,12 @@ impl UsageModule {
                     if self.series.loading() {
                         Skeleton::new(ui.available_width(), 100.0).show(ui);
                     } else {
-                        empty_block(ui, Icon::Code, "暂无用量数据", "完成对话后这里会显示统计。");
+                        empty_block(
+                            ui,
+                            Icon::Code,
+                            crate::i18n::tr("暂无用量数据"),
+                            crate::i18n::tr("完成对话后这里会显示统计。"),
+                        );
                     }
                     return;
                 }
@@ -473,7 +473,7 @@ impl UsageModule {
             .value()
             .map(|models| models.models.clone())
             .unwrap_or_default();
-        self.breakdown(ui, ctx, rows, "暂无用量数据");
+        self.breakdown(ui, ctx, rows, crate::i18n::tr("暂无用量数据"));
     }
 
     fn breakdown_agents(&mut self, ui: &mut egui::Ui, ctx: &ModuleCtx) {
@@ -482,7 +482,7 @@ impl UsageModule {
             .value()
             .map(|agents| agents.agents.clone())
             .unwrap_or_default();
-        self.breakdown(ui, ctx, rows, "暂无用量数据");
+        self.breakdown(ui, ctx, rows, crate::i18n::tr("暂无用量数据"));
     }
 
     fn breakdown(
@@ -498,7 +498,12 @@ impl UsageModule {
             return;
         }
         if rows.is_empty() {
-            empty_block(ui, Icon::Code, empty, "完成对话后这里会显示统计。");
+            empty_block(
+                ui,
+                Icon::Code,
+                empty,
+                crate::i18n::tr("完成对话后这里会显示统计。"),
+            );
             return;
         }
         let total: i64 = rows.iter().map(|row| row.total_tokens).sum();
@@ -643,8 +648,7 @@ impl UsageModule {
         let theme = ctx.theme;
         let mut back = false;
         ui.horizontal(|ui| {
-            if IconButton::new(Icon::ChevronLeft, t!("返回用量列表"))
-                .size(ControlSize::Small)
+            if crate::widgets::row_action(Icon::ChevronLeft, t!("返回用量列表"))
                 .show(ui)
                 .clicked()
             {
@@ -685,8 +689,8 @@ impl UsageModule {
                     empty_block(
                         ui,
                         Icon::Code,
-                        "没有该维度的按天数据",
-                        "换个时间范围或维度。",
+                        crate::i18n::tr("没有该维度的按天数据"),
+                        crate::i18n::tr("换个时间范围或维度。"),
                     );
                 }
             } else {

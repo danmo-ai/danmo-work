@@ -80,7 +80,7 @@ pub fn sync_builtin_to_fs(data_dir: &Path) -> Result<(), String> {
         }
     }
     tracing::info!("builtin resources version changed, syncing");
-    let timestamp = crate::llm_config::now_rfc3339()
+    let timestamp = crate::product_config::now_rfc3339()
         .replace([':', '-'], "")
         .chars()
         .take(15)
@@ -188,7 +188,7 @@ fn ensure_builtin_installed_records(plugins_dir: &Path) -> Result<(), String> {
             })
             .map(|map| map.into_iter().collect())
             .unwrap_or_default();
-    let now = crate::llm_config::now_rfc3339();
+    let now = crate::product_config::now_rfc3339();
     for name in builtin_plugin_names() {
         let root = plugins_dir.join(&name);
         if !root.join("plugin.json").is_file() {

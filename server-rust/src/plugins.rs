@@ -212,7 +212,7 @@ impl PluginManager {
             root_path: dest_dir.to_string_lossy().into_owned(),
             market_source: String::new(),
             builtin: false,
-            installed_at: crate::llm_config::now_rfc3339(),
+            installed_at: crate::product_config::now_rfc3339(),
             components: PluginComponents::default(),
         };
         plugins.insert(manifest.name.clone(), installed);

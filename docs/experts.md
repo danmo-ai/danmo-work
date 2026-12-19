@@ -61,7 +61,7 @@ delegate_agent(agent_id="<id>", goal="...")
 |----|------|------|
 | `team` | Team | 默认可协作；适合跨文件、多步骤任务 |
 
-`team` 仍在 `core/resource/home` 随 `SyncBuiltinToFS` 同步。共享技能（debugging、document-writing、TDD…）也留在 home，供多个专家按 id 绑定。
+`team` 在 `server-rust/resources/home` 随内置资源同步。共享技能（brainstorming、debugging、deep-research、git-workflow、mcp-connectors、requesting-code-review、skill-creator、skill-installer、test-driven-development、writing-plans）也留在 home，供多个专家按 id 绑定。
 
 ### 子专家（全部为内置插件）
 
@@ -77,13 +77,13 @@ delegate_agent(agent_id="<id>", goal="...")
 | 调研/自动化 | `browser` | Browser | 专家 + skill + `browser_*` |
 | 调研/自动化 | `computer` | Computer | 专家 + `computer-use` + `computer` |
 | 调研/自动化 | `ui-test` | UI Test | 用户项目：代码变更 → 自动写 Markdown 用例 → `browser_*`/`computer` 执行 + `kb-ui-test` |
-| 职场写作 | `document` | Document | 职场**写作交付**（报告默认 `.md`；幻灯片/表格走绑定技能；含原 Comms）。专家提示词只做路由与禁令；写法/IR 细节在 home 技能与 `kb-office-ir` |
-| 职场写作 | `data` | Data | 专家 |
+| 办公 | `office` | Office | Rust 内置专家（非插件）：`office_read` / `office_edit` / `office_create` / `office_render`，经 BetterOffice 处理真实 `.docx` / `.xlsx` / `.pptx` / `.pdf` / `.csv` |
+| 数据 | `data` | Data | 专家 |
 | 创作 | `danmo-novel` | Danmo Novel | 专家 + skill + bound MCP（生成在 danmo-novel 内，candidate-accept） |
 | 创作 | `danmo-make` | Danmo Make | 专家 + skill + bound MCP |
 | 创作 | `blender` | Blender | 专家 + 2 个 skill（`blender` 工具机制 / `white-model-previz` 预演 SOP）+ bound MCP（`uvx mcp-for-blender`，仅绑定） |
 
-**Comms 已并入 Document**：职场沟通写作不再单独召唤 `comms`。
+旧的 `document` / `operator` / `novel` / `artcraft` 内置插件已退役；真实 Office 文件交给 `office` 专家，普通 `.md` / 文本报告用文件工具直接编辑。
 
 市场安装的专家（如 **CodeGraph**）同样会出现在可召唤列表中。
 

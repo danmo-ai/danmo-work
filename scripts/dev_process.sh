@@ -119,7 +119,7 @@ dq_dev_stop_all() {
 
   root_pattern="DQ_DEV_ROOT=${DQ_ROOT}"
 
-  for role in backend frontend; do
+  for role in backend; do
     pf="$DQ_RUN_DIR/${role}.pid"
     [[ -f "$pf" ]] || continue
     pid="$(tr -d '[:space:]' <"$pf" || true)"

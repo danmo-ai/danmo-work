@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use danmo_agent::EmbeddedAgent;
 use rusqlite::{params, Transaction};
 use serde_json::json;
 use serde_json::Value;
@@ -86,16 +85,13 @@ impl agent_runtime::ToolResultObserver for ProductToolResultObserver {
 }
 
 pub(crate) fn update_checkpoint(
-    agent: &EmbeddedAgent,
     store: &ProductStore,
-    run_id: &str,
     checkpoint: &mut agent_core::AgentCheckpoint,
 ) -> Result<(), ProductError> {
     let prev_seq = checkpoint.file_change_log_seq;
     let delta = store.file_changes(&checkpoint.session_id, "", prev_seq)?;
     if delta.is_empty() {
         checkpoint.file_change_log_seq = prev_seq;
-        agent.save_checkpoint(run_id, checkpoint.clone())?;
         return Ok(());
     }
     struct Entry {
@@ -207,7 +203,6 @@ pub(crate) fn update_checkpoint(
         .map(|record| record.seq)
         .unwrap_or(prev_seq)
         .max(prev_seq);
-    agent.save_checkpoint(run_id, checkpoint.clone())?;
     Ok(())
 }
 
@@ -294,6 +289,7 @@ fn append_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn project_office_tool_event(store: &ProductStore, seq: u64, name: &str, meta: Value) {
         store
@@ -358,28 +354,6 @@ mod tests {
         assert_eq!(changes[2].path, "docs/pages/page-001.png");
         assert_eq!(changes[3].bytes, 420);
     }
-    use agent_core::{RunRecord, RunResult, SubmitRun};
-    use agent_runtime::trace::TraceChatProvider;
-    use agent_store::SqliteRunStore;
-    use agent_tool_registry::ToolCatalog;
-    use danmo_agent::{ProviderPreparation, RunProviderFactory};
-    use std::sync::Arc;
-
-    struct Factory;
-    #[async_trait::async_trait]
-    impl RunProviderFactory for Factory {
-        async fn provider_for(
-            &self,
-            _run: &SubmitRun,
-            _snapshot: Option<&Value>,
-        ) -> Result<ProviderPreparation, danmo_agent::AgentError> {
-            Ok(ProviderPreparation {
-                provider: Arc::new(TraceChatProvider::default()),
-                snapshot: None,
-            })
-        }
-    }
-
     #[tokio::test]
     async fn projection_records_paths_once_and_aggregates_checkpoint() {
         let store = Arc::new(ProductStore::in_memory().unwrap());
@@ -430,47 +404,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.file_changes("s", "", 0).unwrap().len(), 2);
-        let run_store = Arc::new(SqliteRunStore::in_memory().unwrap());
-        let request = SubmitRun {
-            command_id: "t".into(),
-            external_session_id: "s".into(),
-            external_turn_id: "t".into(),
-            agent_id: "a".into(),
-            provider_id: "mock".into(),
-            model_id: "model".into(),
-            goal: "goal".into(),
-            ..Default::default()
-        };
-        run_store
-            .create_run(&RunRecord {
-                id: "run-t".into(),
-                command_id: "t".into(),
-                request,
-                provider_snapshot: None,
-                status: "completed".into(),
-                result: Some(RunResult {
-                    run_id: "run-t".into(),
-                    status: "completed".into(),
-                    summary: "done".into(),
-                    confidence: 0.8,
-                    steps_used: 1,
-                    max_prompt_tokens: 0,
-                }),
-                created_at: 1,
-                updated_at: 1,
-            })
-            .unwrap();
-        let agent = EmbeddedAgent::new(
-            run_store,
-            Arc::new(Factory),
-            Arc::new(ToolCatalog::default()),
-        );
         let mut checkpoint = agent_core::AgentCheckpoint {
             session_id: "s".into(),
             turn_id: "t".into(),
             ..Default::default()
         };
-        update_checkpoint(&agent, &store, "run-t", &mut checkpoint).unwrap();
+        update_checkpoint(&store, &mut checkpoint).unwrap();
         assert_eq!(checkpoint.file_change_log_seq, 2);
         assert_eq!(checkpoint.file_changes.len(), 2);
         // Go mergeFileChanges preserves first-touch order from the journal.

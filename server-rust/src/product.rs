@@ -234,7 +234,6 @@ pub struct SessionCompactionConfig {
     pub tool_truncate: usize,
     pub context_window: u64,
     pub max_output_tokens: u64,
-    pub model_limits: Vec<agent_runtime::ModelContextLimit>,
 }
 impl Default for SessionCompactionConfig {
     fn default() -> Self {
@@ -248,7 +247,6 @@ impl Default for SessionCompactionConfig {
             tool_truncate: 8192,
             context_window: 128_000,
             max_output_tokens: 8192,
-            model_limits: Vec::new(),
         }
     }
 }
@@ -1193,10 +1191,11 @@ pub struct ProductManager {
     agents: Option<crate::agents::AgentManager>,
     knowledge: Option<crate::knowledge::KnowledgeManager>,
     compaction: Arc<std::sync::RwLock<Option<SessionCompactionConfig>>>,
+    compaction_locks: Arc<dashmap::DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     mcp: Option<crate::mcp::McpManager>,
     ai_review: Option<crate::ai_review::AIReviewManager>,
     plugin_hooks: Vec<crate::hooks::ResolvedHook>,
-    config_manager: Option<crate::llm_config::ConfigManager>,
+    config_manager: Option<crate::product_config::ConfigManager>,
     channel_resolved_prompts: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 impl ProductManager {
@@ -1216,6 +1215,7 @@ impl ProductManager {
             agents: None,
             knowledge: None,
             compaction: Arc::new(std::sync::RwLock::new(None)),
+            compaction_locks: Arc::new(dashmap::DashMap::new()),
             mcp: None,
             ai_review: None,
             plugin_hooks: Vec::new(),
@@ -1266,7 +1266,7 @@ impl ProductManager {
         self.plugin_hooks = hooks;
         self
     }
-    pub fn with_config_manager(mut self, manager: crate::llm_config::ConfigManager) -> Self {
+    pub fn with_config_manager(mut self, manager: crate::product_config::ConfigManager) -> Self {
         self.config_manager = Some(manager);
         self
     }
@@ -1414,6 +1414,11 @@ impl ProductManager {
         if turn.session_id != session_id {
             return Err(ProductError::NotFound(format!("turn {turn_id}")));
         }
+        if turn.nested {
+            return Err(ProductError::Invalid(
+                "nested turns cannot be resumed independently".into(),
+            ));
+        }
         self.agent.resume(&turn.agent_run_id).await?;
         self.store.update_turn_status(turn_id, "running")?;
         self.store.update_session_status(session_id, "active")?;
@@ -1468,12 +1473,19 @@ impl ProductManager {
     async fn maybe_compact(
         &self,
         session_id: &str,
-        checkpoint: Option<&agent_core::AgentCheckpoint>,
         config: &SessionCompactionConfig,
     ) -> Result<Option<agent_core::AgentCheckpoint>, ProductError> {
         if !config.enabled {
             return Ok(None);
         }
+        let lock = self
+            .compaction_locks
+            .entry(session_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let _guard = lock.lock().await;
+        let checkpoint = self.agent.checkpoint_for_session(session_id)?;
+        let checkpoint = checkpoint.as_ref();
         let all_turns = self.store.list_turns(session_id)?;
         let turn_count = all_turns.len();
         let retain_from = checkpoint
@@ -1523,13 +1535,17 @@ impl ProductManager {
                 .unwrap_or(0),
             None => 0,
         };
-        let model = self.store.session(session_id)?.model_id;
+        let profile = latest
+            .as_ref()
+            .and_then(|turn| self.agent.get(&turn.agent_run_id).ok())
+            .map(|run| run.model_profile)
+            .unwrap_or_default();
         if !should_compact(
             config,
             turn_count,
             token_estimate,
             max_prompt_tokens,
-            &model,
+            &profile,
             checkpoint,
         ) {
             return Ok(None);
@@ -1551,25 +1567,35 @@ impl ProductManager {
         let run_id = latest
             .map(|turn| turn.agent_run_id)
             .ok_or_else(|| ProductError::Invalid("no turn to attach compaction".into()))?;
-        let mut updated = self
+        let updated = match self
             .agent
-            .compact_history(danmo_agent::CompactHistoryRequest {
-                run_id: run_id.clone(),
-                messages: old_messages,
-                todo_source: history.clone(),
-                turn_count,
-                token_estimate: token_estimate as u64,
-                retain_from_turn_id: retain_turn_id,
-                retain_skip_messages: retain_idx,
-                tool_truncate: config.tool_truncate,
-                summary_model: if config.model.trim().is_empty() {
-                    None
-                } else {
-                    Some(config.model.trim().to_string())
+            .compact_history_with(
+                danmo_agent::CompactHistoryRequest {
+                    run_id,
+                    messages: old_messages,
+                    todo_source: history.clone(),
+                    turn_count,
+                    token_estimate: token_estimate as u64,
+                    retain_from_turn_id: retain_turn_id,
+                    retain_skip_messages: retain_idx,
+                    tool_truncate: config.tool_truncate,
+                    summary_model: if config.model.trim().is_empty() {
+                        None
+                    } else {
+                        Some(config.model.trim().to_string())
+                    },
                 },
-            })
-            .await?;
-        crate::file_changes::update_checkpoint(&self.agent, &self.store, &run_id, &mut updated)?;
+                |checkpoint| {
+                    crate::file_changes::update_checkpoint(&self.store, checkpoint)
+                        .map_err(|error| AgentError::Provider(error.to_string()))
+                },
+            )
+            .await
+        {
+            Ok(checkpoint) => checkpoint,
+            Err(AgentError::CheckpointConflict(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         Ok(Some(updated))
     }
 
@@ -1737,8 +1763,11 @@ impl ProductManager {
                 external_turn_id: turn.id.clone(),
                 agent_id: turn.agent_id.clone(),
                 agent_mode,
-                provider_id: provider_id.into(),
-                model_id: model.into(),
+                model: agent_core::ModelSelection {
+                    provider_config_id: provider_id.into(),
+                    model_id: model.into(),
+                    scope: String::new(),
+                },
                 project_id: turn.project_id.clone(),
                 context: context.unwrap_or_default(),
                 tool_grants,
@@ -1806,6 +1835,15 @@ impl ProductManager {
                                 if turn.nested {
                                     return;
                                 }
+                                if this
+                                    .store
+                                    .active_turn(&turn.session_id)
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|active| active.agent_run_id != run_id)
+                                {
+                                    return;
+                                }
                                 let session_status = if result.status == "failed" {
                                     "failed"
                                 } else {
@@ -1821,19 +1859,7 @@ impl ProductManager {
                                     tracing::warn!(%error, %run_id, "pending steer demotion failed");
                                 }
                                 if let Some(config) = this.compaction_config() {
-                                    let checkpoint = this
-                                        .agent
-                                        .checkpoint_for_session(&turn.session_id)
-                                        .ok()
-                                        .flatten();
-                                    match this
-                                        .maybe_compact(
-                                            &turn.session_id,
-                                            checkpoint.as_ref(),
-                                            &config,
-                                        )
-                                        .await
-                                    {
+                                    match this.maybe_compact(&turn.session_id, &config).await {
                                         Ok(_) => {}
                                         Err(error) => tracing::warn!(
                                             %error,
@@ -1894,36 +1920,19 @@ fn estimate_args_bytes(value: &Value) -> usize {
     }
 }
 
-fn usable_context_tokens(config: &SessionCompactionConfig, model: &str) -> u64 {
-    let parts: Vec<&str> = model.splitn(3, '/').collect();
-    let bare = if parts.len() >= 2 { parts[1] } else { model };
-    let lower_id = model.to_lowercase();
-    let lower_bare = bare.to_lowercase();
-    let matched = config
-        .model_limits
-        .iter()
-        .find(|limit| limit.model.to_lowercase() == lower_id)
-        .or_else(|| {
-            config
-                .model_limits
-                .iter()
-                .find(|limit| limit.model.to_lowercase() == lower_bare)
-        });
-    let (window, max_out) = if let Some(limit) = matched {
-        (
-            if limit.context_window > 0 {
-                limit.context_window
-            } else {
-                config.context_window
-            },
-            if limit.max_output_tokens > 0 {
-                limit.max_output_tokens
-            } else {
-                config.max_output_tokens
-            },
-        )
+fn usable_context_tokens(
+    config: &SessionCompactionConfig,
+    profile: &llm_types::ModelProfile,
+) -> u64 {
+    let window = if profile.context_window > 0 {
+        profile.context_window
     } else {
-        (config.context_window, config.max_output_tokens)
+        config.context_window
+    };
+    let max_out = if profile.max_output_tokens > 0 {
+        profile.max_output_tokens
+    } else {
+        config.max_output_tokens
     };
     if window == 0 {
         return 0;
@@ -1941,7 +1950,7 @@ fn should_compact(
     turn_count: usize,
     token_estimate: usize,
     max_prompt_tokens: u64,
-    model: &str,
+    profile: &llm_types::ModelProfile,
     checkpoint: Option<&agent_core::AgentCheckpoint>,
 ) -> bool {
     if !config.enabled {
@@ -1952,7 +1961,7 @@ fn should_compact(
     } else {
         token_estimate as u64
     };
-    let context_limit = usable_context_tokens(config, model);
+    let context_limit = usable_context_tokens(config, profile);
     if context_limit > 0 && actual_tokens > (context_limit as f64 * config.trigger_ratio) as u64 {
         return true;
     }
@@ -2181,9 +2190,50 @@ mod tests {
         ) -> Result<ProviderPreparation, AgentError> {
             Ok(ProviderPreparation {
                 provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
                 snapshot: None,
             })
         }
+    }
+
+    #[tokio::test]
+    async fn nested_resume_is_rejected_without_changing_session_status() {
+        let agent = EmbeddedAgent::new(
+            Arc::new(SqliteRunStore::in_memory().unwrap()),
+            Arc::new(Factory {
+                provider: Arc::new(TraceChatProvider::default()),
+            }),
+            Arc::new(ToolCatalog::default()),
+        );
+        let store = Arc::new(ProductStore::in_memory().unwrap());
+        store
+            .create_session(&ProductSession {
+                id: "session-nested-resume".into(),
+                status: "completed".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .create_turn(&ProductTurn {
+                id: "child-turn".into(),
+                session_id: "session-nested-resume".into(),
+                agent_run_id: "child-run".into(),
+                status: "failed".into(),
+                nested: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let manager = ProductManager::new(store.clone(), agent);
+        let error = manager
+            .resume_turn("session-nested-resume", "child-turn")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("nested turns cannot be resumed"));
+        assert_eq!(
+            store.session("session-nested-resume").unwrap().status,
+            "completed"
+        );
     }
 
     #[tokio::test]
@@ -2513,10 +2563,38 @@ mod tests {
             sub_interval: 2,
             ..Default::default()
         };
-        assert!(should_compact(&config, 3, 0, 0, "mock/model", None));
-        assert!(!should_compact(&config, 2, 0, 0, "mock/model", None));
-        assert!(should_compact(&config, 1, 0, 200_000, "mock/model", None));
-        assert!(!should_compact(&config, 100, 0, 1_000, "mock/model", None));
+        assert!(should_compact(
+            &config,
+            3,
+            0,
+            0,
+            &llm_types::ModelProfile::default(),
+            None
+        ));
+        assert!(!should_compact(
+            &config,
+            2,
+            0,
+            0,
+            &llm_types::ModelProfile::default(),
+            None
+        ));
+        assert!(should_compact(
+            &config,
+            1,
+            0,
+            200_000,
+            &llm_types::ModelProfile::default(),
+            None
+        ));
+        assert!(!should_compact(
+            &config,
+            100,
+            0,
+            1_000,
+            &llm_types::ModelProfile::default(),
+            None
+        ));
         let checkpoint = agent_core::AgentCheckpoint {
             turn_count: 5,
             ..Default::default()
@@ -2526,7 +2604,7 @@ mod tests {
             6,
             0,
             0,
-            "mock/model",
+            &llm_types::ModelProfile::default(),
             Some(&checkpoint)
         ));
         assert!(should_compact(
@@ -2534,7 +2612,7 @@ mod tests {
             7,
             0,
             0,
-            "mock/model",
+            &llm_types::ModelProfile::default(),
             Some(&checkpoint)
         ));
     }

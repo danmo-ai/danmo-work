@@ -276,7 +276,6 @@ fn go_full_type_name(last: &str) -> String {
         "WeixinConfigureRequest" => "v1.weixinEnableRequest".into(),
         "RemoteConfigureRequest" => "v1.remoteConfigureRequest".into(),
         "SearchConfig" => "domain.UpsertSearchConfigRequest".into(),
-        "UpsertLlmProviderConfigRequest" => "domain.UpsertLLMProviderConfigRequest".into(),
         "UpsertMcpServerRequest" => "domain.UpsertMCPServerRequest".into(),
         "GitCheckoutRequest" => r#"struct { Branch string "json:\"branch\"" }"#.into(),
         "GitRemoteRequest" => r#"struct { Name string "json:\"name\""; URL string "json:\"url\"" }"#.into(),
@@ -413,7 +412,6 @@ fn go_field_struct_name(rust_type: &str) -> &str {
     match rust_type {
         "ProductAgent" => "Agent",
         "UpsertMcpServerRequest" => "UpsertMCPServerRequest",
-        "UpsertLlmProviderConfigRequest" => "UpsertLLMProviderConfigRequest",
         "SearchConfig" => "UpsertSearchConfigRequest",
         "FeishuConfigureRequest" => "feishuConfigureRequest",
         "WecomConfigureRequest" => "wecomConfigureRequest",
@@ -465,8 +463,6 @@ fn go_field_expected_override(rust_type: &str, field_path: &str) -> Option<&'sta
         ("UpsertAutomationRequest", "trigger") => Some("domain.AutomationTrigger"),
         ("SearchConfig", "provider") => Some("domain.SearchProvider"),
         ("SearchConfig", "timeoutMs" | "maxResults") => Some("int"),
-        ("UpsertLlmProviderConfigRequest", "provider") => Some("domain.LLMProviderType"),
-        ("UpsertLlmProviderConfigRequest", "models") => Some("[]domain.LLMModelRef"),
         ("UpsertMcpServerRequest", "headers" | "secretHeadersRef" | "headerSecrets") => {
             Some("map[string]string")
         }
@@ -479,11 +475,6 @@ fn go_field_expected_override(rust_type: &str, field_path: &str) -> Option<&'sta
         ("GitStageRequest", "files") => Some("[]string"),
         ("UpsertTableRowRequest", "data") => Some("map[string]interface {}"),
         ("WeixinLoginWaitRequest", "timeoutMs") => Some("int"),
-        ("ModelConfig", "context_window" | "max_output") => Some("int"),
-        ("ModelConfig", "temperature" | "top_p" | "frequency_penalty" | "presence_penalty") => {
-            Some("float64")
-        }
-        ("ModelConfig", "stop" | "available_efforts") => Some("[]string"),
         _ => None,
     }
 }
@@ -500,15 +491,11 @@ fn go_field_element_override(rust_type: &str, field_path: &str) -> Option<&'stat
             "attachments",
         ) => Some("domain.UserAttachment"),
         ("ReorderPendingRequest", "ids") => Some("string"),
-        ("UpsertLlmProviderConfigRequest", "models") => Some(
-            r#"struct { Name string "json:\"name\""; Enabled bool "json:\"enabled\""; ProtocolDialect string "json:\"protocolDialect\""; ReasoningDialect string "json:\"reasoningDialect\"" }"#,
-        ),
         ("UpsertMcpServerRequest", "enabledTools") => Some("string"),
         ("QQConfigureRequest", "groupDenyTools") => Some("string"),
         ("GitStageRequest", "files") => Some("string"),
         ("SnapshotPathsRequest", "paths") => Some("string"),
         ("ApplyHunksRequest", "hunkIndexes") => Some("int"),
-        ("ModelConfig", "stop" | "available_efforts") => Some("string"),
         _ => None,
     }
 }

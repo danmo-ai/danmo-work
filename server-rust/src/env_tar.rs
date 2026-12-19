@@ -20,7 +20,7 @@ pub fn app_version() -> String {
 }
 
 pub fn env_dir() -> PathBuf {
-    let dir = crate::llm_config::default_work_home().join("env");
+    let dir = crate::product_config::default_work_home().join("env");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
