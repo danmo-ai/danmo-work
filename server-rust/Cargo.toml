@@ -63,3 +63,10 @@ libc = "0.2"
 tempfile = "3"
 tower = "0.5"
 wiremock = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

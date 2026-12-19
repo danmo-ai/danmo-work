@@ -50,6 +50,7 @@ cp -f "$DQ_NATIVE_STAGE/rg/rg.exe" "$PAYLOAD/rg/rg.exe"
 cp -f "$DQ_NATIVE_STAGE/coreutils/coreutils.exe" "$PAYLOAD/coreutils/coreutils.exe"
 cp -f "$DQ_NATIVE_STAGE/first_launch/post-install.ps1" "$PAYLOAD/first_launch/post-install.ps1"
 cp -f "$DQ_NATIVE_STAGE/first_launch/PLATFORM" "$PAYLOAD/first_launch/PLATFORM"
+cp -R "$DQ_NATIVE_STAGE/fonts" "$PAYLOAD/fonts"
 
 echo "==> Building NSIS installer"
 MAKENSIS="${MAKENSIS:-$(command -v makensis || true)}"

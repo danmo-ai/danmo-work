@@ -93,7 +93,7 @@ NATIVE_BIN="$(native_built_binary)"
 
 echo "==> Assembling $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/rg" "$APP_BUNDLE/Contents/Resources/first_launch"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/rg" "$APP_BUNDLE/Contents/Resources/first_launch" "$APP_BUNDLE/Contents/Resources/fonts"
 
 cp -f "$NATIVE_BIN" "$APP_BUNDLE/Contents/MacOS/$NATIVE_BIN_NAME"
 cp -f "$DQ_NATIVE_STAGE/$BACKEND_BIN_NAME" "$APP_BUNDLE/Contents/MacOS/$BACKEND_BIN_NAME"
@@ -101,6 +101,7 @@ cp -f "$DQ_NATIVE_STAGE/dq-darwin-input" "$APP_BUNDLE/Contents/MacOS/dq-darwin-i
 cp -f "$DQ_NATIVE_STAGE/rg/rg" "$APP_BUNDLE/Contents/Resources/rg/rg"
 cp -f "$DQ_NATIVE_STAGE/first_launch/post-install.sh" "$APP_BUNDLE/Contents/Resources/first_launch/post-install.sh"
 cp -f "$DQ_NATIVE_STAGE/first_launch/PLATFORM" "$APP_BUNDLE/Contents/Resources/first_launch/PLATFORM"
+cp -R "$DQ_NATIVE_STAGE/fonts/." "$APP_BUNDLE/Contents/Resources/fonts/"
 cp -f "$ICON_ICNS" "$APP_BUNDLE/Contents/Resources/icon.icns"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$NATIVE_BIN_NAME" \
   "$APP_BUNDLE/Contents/MacOS/$BACKEND_BIN_NAME" \

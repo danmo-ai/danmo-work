@@ -92,6 +92,25 @@ native_built_binary() {
   printf '%s/%s' "$dir" "$exe"
 }
 
+# Shared BetterOffice font packs (trimmed Latin + Simplified Chinese subsets).
+# Shipped once as app resources and loaded from disk by both the native shell
+# and the backend, instead of being embedded in each binary.
+native_stage_office_fonts() {
+  local src="${WORK_OFFICE_FONTS_SRC:-$DQ_ROOT/../danmo-ui/crates/danmo-word/assets/fonts}"
+  local dest="$DQ_NATIVE_STAGE/fonts"
+  [[ -d "$src/latin/0.4.2" && -d "$src/cjk/0.4.2" ]] || {
+    echo "ERROR: office font assets missing at $src (need sibling danmo-ui checkout)" >&2
+    exit 1
+  }
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp -R "$src/latin" "$dest/latin"
+  cp -R "$src/cjk" "$dest/cjk"
+  [[ -f "$dest/latin/0.4.2/Carlito-Regular.ttf.zst" ]] || { echo "ERROR: latin font pack incomplete" >&2; exit 1; }
+  [[ -f "$dest/cjk/0.4.2/NotoSansSC-Regular.otf.zst" ]] || { echo "ERROR: CJK font pack incomplete" >&2; exit 1; }
+  echo "==> Staged office font packs -> $dest ($(du -sh "$dest" | cut -f1))"
+}
+
 # ripgrep (grep engine) + platform first-launch hook + bundled coreutils (Windows).
 native_stage_assets() {
   local platform="$1"
@@ -100,6 +119,8 @@ native_stage_assets() {
 
   echo "==> Staging $platform first-launch hook"
   "$DQ_ROOT/scripts/stage_first_launch.sh" "$platform" "$DQ_NATIVE_STAGE/first_launch"
+
+  native_stage_office_fonts
 
   if [[ "$platform" == "windows" ]]; then
     echo "==> Fetching bundled Microsoft Coreutils for Windows"

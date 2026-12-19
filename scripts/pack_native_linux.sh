@@ -63,6 +63,7 @@ cp -f "$DQ_NATIVE_STAGE/$BACKEND_BIN_NAME" "$PAYLOAD/$BACKEND_BIN_NAME"
 cp -f "$DQ_NATIVE_STAGE/rg/rg" "$PAYLOAD/rg/rg"
 cp -f "$DQ_NATIVE_STAGE/first_launch/post-install.sh" "$PAYLOAD/first_launch/post-install.sh"
 cp -f "$DQ_NATIVE_STAGE/first_launch/PLATFORM" "$PAYLOAD/first_launch/PLATFORM"
+cp -R "$DQ_NATIVE_STAGE/fonts" "$PAYLOAD/fonts"
 chmod +x "$PAYLOAD/$NATIVE_BIN_NAME" "$PAYLOAD/$BACKEND_BIN_NAME" "$PAYLOAD/rg/rg" \
   "$PAYLOAD/first_launch/post-install.sh"
 

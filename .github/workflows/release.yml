@@ -117,7 +117,10 @@ jobs:
                    "Contents/MacOS/danmo-work-backend" \
                    "Contents/MacOS/dq-darwin-input" \
                    "Contents/Resources/rg/rg" \
-                   "Contents/Resources/first_launch/post-install.sh"; do
+                   "Contents/Resources/first_launch/post-install.sh" \
+                   "Contents/Resources/fonts/latin/0.4.2/Carlito-Regular.ttf.zst" \
+                   "Contents/Resources/fonts/cjk/0.4.2/NotoSansSC-Regular.otf.zst" \
+                   "Contents/Resources/fonts/cjk/0.4.2/NotoSerifSC-Regular.otf.zst"; do
             test -f "$APP/$f" || { echo "ERROR: missing $f in bundle" >&2; exit 1; }
           done
           plutil -lint "$APP/Contents/Info.plist"
@@ -239,6 +242,8 @@ jobs:
           test -x "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.AppImage"
           test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.deb"
           dpkg-deb -c "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.deb" | grep -q 'opt/danmo-work/danmo-work-backend'
+          dpkg-deb -c "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.deb" | grep -q 'opt/danmo-work/fonts/latin/0.4.2/Carlito-Regular.ttf.zst'
+          dpkg-deb -c "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.deb" | grep -q 'opt/danmo-work/fonts/cjk/0.4.2/NotoSansSC-Regular.otf.zst'
           if [[ "${HAS_TAURI_SIGNING_KEY:-}" == "true" ]]; then
             test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_amd64.AppImage.sig"
           else
@@ -381,6 +386,8 @@ jobs:
           ls -la out/desktop/native
           test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64-setup.exe"
           test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64-portable.zip"
+          test -f "out/native/staging/windows/payload/fonts/latin/0.4.2/Carlito-Regular.ttf.zst"
+          test -f "out/native/staging/windows/payload/fonts/cjk/0.4.2/NotoSansSC-Regular.otf.zst"
           if [[ "${HAS_TAURI_SIGNING_KEY:-}" == "true" ]]; then
             test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64.nsis.zip"
             test -f "out/desktop/native/Danmo.Work_${RELEASE_VERSION}_x64.nsis.zip.sig"
