@@ -305,7 +305,14 @@ pub async fn download_env_tar_to(
     if arch == linux_arch() && profile == "cli" {
         let alias = dir.join("danmo-work-env.tar.gz");
         let _ = std::fs::remove_file(&alias);
-        if std::os::unix::fs::symlink(&dest, &alias).is_err() {
+        #[cfg(unix)]
+        {
+            if std::os::unix::fs::symlink(&dest, &alias).is_err() {
+                let _ = std::fs::copy(&dest, &alias);
+            }
+        }
+        #[cfg(not(unix))]
+        {
             let _ = std::fs::copy(&dest, &alias);
         }
     }
