@@ -170,7 +170,7 @@ downloaded archive for support/repair.
 - Linux OCI env tars (`cli`/`desktop`, amd64/arm64) unchanged
 
 Native jobs check out `danmo-ai/danmo-ui` as a sibling (`../danmo-ui`, path
-dependency) at ref `vars.DANMO_UI_REF` (default `feat/ui-layer-foundation`;
+dependency) at ref `vars.DANMO_UI_REF` (default `main`;
 set the variable to a commit SHA for reproducible releases). CI also needs the
 sibling `danmo-agent` checkout next to the repo (same convention as local dev).
 
