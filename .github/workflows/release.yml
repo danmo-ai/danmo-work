@@ -89,6 +89,10 @@ jobs:
           chmod +x ${{ env.REPO_DIR }}/scripts/*.sh
           ${{ env.REPO_DIR }}/scripts/ci_import_apple_cert.sh
 
+      # agent-proto builds with prost-build, which needs protoc.
+      - name: Install protoc
+        run: brew install protobuf
+
       - name: Prepare updater signing key
         env:
           RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -199,7 +203,8 @@ jobs:
             patchelf \
             libfuse2 \
             xz-utils \
-            dpkg-dev
+            dpkg-dev \
+            protobuf-compiler
 
       - name: Set release version
         working-directory: ${{ env.REPO_DIR }}
@@ -339,9 +344,9 @@ jobs:
       - name: Install Tauri CLI (updater signing)
         run: npm install -g @tauri-apps/cli@2
 
-      - name: Install Make and NSIS
+      - name: Install Make, NSIS and protoc
         run: |
-          choco install make nsis -y --no-progress
+          choco install make nsis protoc -y --no-progress
         shell: pwsh
 
       - name: Set release version
