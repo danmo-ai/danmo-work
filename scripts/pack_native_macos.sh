@@ -235,7 +235,7 @@ ARCH_LABEL="$(uname -m)"
 DMG_NAME="Danmo.Work_${VERSION}_${ARCH_LABEL}.dmg"
 DMG_PATH="$DMG_DIR/$DMG_NAME"
 echo "==> Creating DMG: $DMG_NAME"
-hdiutil create -volname "$APP_DISPLAY" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
+hdiutil create -volname "$APP_DISPLAY" -srcfolder "$DMG_STAGING" -ov -format UDBZ "$DMG_PATH"
 rm -rf "$DMG_STAGING"
 
 if [[ "$NOTARIZED" == 1 ]]; then
