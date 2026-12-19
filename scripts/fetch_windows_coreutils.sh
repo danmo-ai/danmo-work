@@ -43,7 +43,15 @@ else
 fi
 
 echo "==> Extracting coreutils.exe (skipping PDBs)"
-unzip -qo "$ZIP" -d "$TMP/out"
+mkdir -p "$TMP/out"
+if command -v unzip >/dev/null 2>&1; then
+  unzip -qo "$ZIP" -d "$TMP/out"
+elif command -v powershell >/dev/null 2>&1; then
+  powershell -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$ZIP")' -DestinationPath '$(cygpath -w "$TMP/out")' -Force"
+else
+  echo "unzip or powershell required to extract zip" >&2
+  exit 1
+fi
 FOUND="$(find "$TMP/out" -type f -name 'coreutils.exe' | head -n 1 || true)"
 if [[ -z "$FOUND" ]]; then
   echo "coreutils.exe not found in archive" >&2

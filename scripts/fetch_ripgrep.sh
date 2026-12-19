@@ -122,7 +122,14 @@ fi
 
 if [[ "$EXT" == "zip" ]]; then
   mkdir -p "$TMP/out"
-  unzip -qo "$ARCHIVE" -d "$TMP/out"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qo "$ARCHIVE" -d "$TMP/out"
+  elif command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$ARCHIVE")' -DestinationPath '$(cygpath -w "$TMP/out")' -Force"
+  else
+    echo "unzip or powershell required to extract zip" >&2
+    exit 1
+  fi
 else
   mkdir -p "$TMP/out"
   tar -xzf "$ARCHIVE" -C "$TMP/out"
