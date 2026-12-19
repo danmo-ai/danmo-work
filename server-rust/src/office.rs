@@ -19,6 +19,63 @@ use crate::project::ProjectManager;
 
 pub const OFFICE_EXPERT_ID: &str = "office";
 
+/// Valid `office_edit` operation names per document family. Shared by the tool
+/// schema (enum + description) and the unsupported-operation errors so the
+/// vocabulary the model sees always matches the dispatcher in `apply_edit`.
+const WORD_EDIT_OPERATIONS: &[&str] = &[
+    "set_paragraph_text",
+    "insert_paragraph",
+    "delete_paragraph",
+    "set_paragraph_style",
+    "format_paragraph",
+];
+const SHEET_EDIT_OPERATIONS: &[&str] = &[
+    "edit_cells",
+    "paste_tsv",
+    "clear_cells",
+    "merge_cells",
+    "unmerge_cells",
+    "freeze_panes",
+    "unfreeze_panes",
+    "insert_rows",
+    "delete_rows",
+    "insert_columns",
+    "delete_columns",
+    "patch_style",
+    "set_number_format",
+    "undo",
+    "redo",
+];
+const SLIDES_EDIT_OPERATIONS: &[&str] = &[
+    "set_story_lines",
+    "format_story",
+    "format_story_range",
+    "align_story",
+    "insert_slide",
+    "duplicate_slide",
+    "delete_slide",
+    "move_slide",
+    "add_text_box",
+    "add_shape",
+    "add_picture",
+    "set_shape_fill",
+    "set_shape_stroke",
+    "arrange_shape",
+    "move_shape",
+    "resize_shape",
+    "remove_shape",
+    "undo",
+    "redo",
+];
+const CSV_EDIT_OPERATIONS: &[&str] = &[
+    "edit_cells",
+    "paste_tsv",
+    "clear_cells",
+    "append_row",
+    "insert_rows",
+    "delete_rows",
+];
+
 #[derive(Clone, Copy)]
 enum OfficeOperation {
     Read,
@@ -69,20 +126,41 @@ impl ToolHandler for OfficeToolHandler {
                     "width": {"type": "number"}
                 }),
             ),
-            OfficeOperation::Edit => (
-                self.name(),
-                "Batch-edit an existing docx/xlsx/pptx/csv with BetterOffice and atomically save to the original or saveAs path. PDF and legacy formats are rejected.".into(),
-                vec!["path", "operations"],
-                json!({
-                    "path": {"type": "string"},
-                    "saveAs": {"type": "string"},
-                    "operations": {
-                        "type": "array",
-                        "description": "Ordered BetterOffice operations for the document family",
-                        "items": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"]}
+            OfficeOperation::Edit => {
+                let mut operation_names: Vec<&str> = Vec::new();
+                for family in [
+                    WORD_EDIT_OPERATIONS,
+                    SHEET_EDIT_OPERATIONS,
+                    SLIDES_EDIT_OPERATIONS,
+                    CSV_EDIT_OPERATIONS,
+                ] {
+                    for operation in family {
+                        if !operation_names.contains(operation) {
+                            operation_names.push(operation);
+                        }
                     }
-                }),
-            ),
+                }
+                (
+                    self.name(),
+                    format!(
+                        "Batch-edit an existing docx/xlsx/pptx/csv with BetterOffice and atomically save to the original or saveAs path. Operation names are snake_case and family-specific: docx [{}]; xlsx [{}]; pptx [{}]; csv [{}]. Cells use 0-based numeric row/col with input text, e.g. {{\"type\":\"edit_cells\",\"sheet\":0,\"cells\":[{{\"row\":0,\"col\":0,\"input\":\"value\"}}]}}. Worksheets cannot be added or removed; create a new multi-sheet workbook with office_create instead. PDF and legacy formats are rejected.",
+                        WORD_EDIT_OPERATIONS.join(", "),
+                        SHEET_EDIT_OPERATIONS.join(", "),
+                        SLIDES_EDIT_OPERATIONS.join(", "),
+                        CSV_EDIT_OPERATIONS.join(", "),
+                    ),
+                    vec!["path", "operations"],
+                    json!({
+                        "path": {"type": "string"},
+                        "saveAs": {"type": "string"},
+                        "operations": {
+                            "type": "array",
+                            "description": "Ordered operations applied atomically; the first invalid operation fails the whole batch",
+                            "items": {"type": "object", "properties": {"type": {"type": "string", "enum": operation_names}}, "required": ["type"]}
+                        }
+                    }),
+                )
+            }
             OfficeOperation::Create => (
                 self.name(),
                 "Create a new XLSX workbook (single or multiple sheets) or CSV from rows/CSV and save it atomically. Word/Slides creation is not supported by BetterOffice 0.6.".into(),
@@ -644,7 +722,8 @@ fn apply_csv_edit(rows: &mut Vec<Vec<String>>, operation: &Value) -> Result<(), 
             Ok(())
         }
         _ => Err(RunError::Tool(format!(
-            "unsupported CSV operation {kind}; expected edit_cells, paste_tsv, clear_cells, append_row, insert_rows, or delete_rows"
+            "unsupported CSV operation {kind}; expected {}",
+            CSV_EDIT_OPERATIONS.join(", ")
         ))),
     }
 }
@@ -703,7 +782,10 @@ fn apply_edit(document: &mut OfficeDocument, operation: &Value) -> Result<(), Ru
                 )
                 .map_err(office_error)
             }
-            _ => Err(RunError::Tool(format!("unsupported Word operation {kind}"))),
+            _ => Err(RunError::Tool(format!(
+                "unsupported Word operation {kind}; expected {}",
+                WORD_EDIT_OPERATIONS.join(", ")
+            ))),
         },
         OfficeDocument::Sheet(workbook) => match kind.as_str() {
             "edit_cells" => {
@@ -818,7 +900,8 @@ fn apply_edit(document: &mut OfficeDocument, operation: &Value) -> Result<(), Ru
             "undo" => workbook.undo().map_err(office_error),
             "redo" => workbook.redo().map_err(office_error),
             _ => Err(RunError::Tool(format!(
-                "unsupported Sheet operation {kind}"
+                "unsupported Sheet operation {kind}; expected {}",
+                SHEET_EDIT_OPERATIONS.join(", ")
             ))),
         },
         OfficeDocument::Slides(presentation) => match kind.as_str() {
@@ -950,7 +1033,8 @@ fn apply_edit(document: &mut OfficeDocument, operation: &Value) -> Result<(), Ru
             "undo" => presentation.undo().map_err(office_error).map(|_| ()),
             "redo" => presentation.redo().map_err(office_error).map(|_| ()),
             _ => Err(RunError::Tool(format!(
-                "unsupported Slides operation {kind}"
+                "unsupported Slides operation {kind}; expected {}",
+                SLIDES_EDIT_OPERATIONS.join(", ")
             ))),
         },
         OfficeDocument::Pdf(_) => Err(RunError::Tool("PDF is read-only".into())),
@@ -1888,5 +1972,115 @@ mod tests {
             )
             .await
             .is_err());
+    }
+
+    #[test]
+    fn edit_schema_enumerates_every_operation() {
+        let (_temp, projects, _id, _root) = setup();
+        let handler = OfficeToolHandler {
+            operation: OfficeOperation::Edit,
+            projects,
+        };
+        let schema = handler.schema();
+        let description = schema.description.unwrap();
+        let enum_values = schema.parameters["properties"]["operations"]["items"]["properties"]
+            ["type"]["enum"]
+            .as_array()
+            .unwrap();
+        let names: Vec<&str> = enum_values
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        for family in [
+            WORD_EDIT_OPERATIONS,
+            SHEET_EDIT_OPERATIONS,
+            SLIDES_EDIT_OPERATIONS,
+            CSV_EDIT_OPERATIONS,
+        ] {
+            for operation in family {
+                assert!(names.contains(operation), "schema enum missing {operation}");
+                assert!(
+                    description.contains(operation),
+                    "schema description missing {operation}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_dispatcher_accepts_every_enumerated_operation() {
+        let (_temp, projects, id, root) = setup();
+        std::fs::write(root.join("ops.csv"), "a,b\n1,2\n").unwrap();
+        let context = ToolContext {
+            project_id: id.clone(),
+            ..Default::default()
+        };
+        let edit = OfficeToolHandler {
+            operation: OfficeOperation::Edit,
+            projects,
+        };
+        for (path, family) in [
+            ("sample.docx", WORD_EDIT_OPERATIONS),
+            ("sample.xlsx", SHEET_EDIT_OPERATIONS),
+            ("sample.pptx", SLIDES_EDIT_OPERATIONS),
+            ("ops.csv", CSV_EDIT_OPERATIONS),
+        ] {
+            for operation in family {
+                let result = edit
+                    .execute(
+                        json!({"path": path, "operations": [{"type": operation}]}),
+                        &context,
+                        CancellationToken::new(),
+                    )
+                    .await;
+                if let Err(error) = result {
+                    let message = error.to_string();
+                    assert!(
+                        !message.contains("unsupported"),
+                        "{path} dispatcher rejects enumerated operation {operation}: {message}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_errors_list_valid_operations() {
+        let (_temp, projects, id, root) = setup();
+        std::fs::write(root.join("ops.csv"), "a,b\n1,2\n").unwrap();
+        let context = ToolContext {
+            project_id: id.clone(),
+            ..Default::default()
+        };
+        let edit = OfficeToolHandler {
+            operation: OfficeOperation::Edit,
+            projects,
+        };
+        for (path, family, label) in [
+            ("sample.docx", WORD_EDIT_OPERATIONS, "Word"),
+            ("sample.xlsx", SHEET_EDIT_OPERATIONS, "Sheet"),
+            ("sample.pptx", SLIDES_EDIT_OPERATIONS, "Slides"),
+            ("ops.csv", CSV_EDIT_OPERATIONS, "CSV"),
+        ] {
+            let error = edit
+                .execute(
+                    json!({"path": path, "operations": [{"type": "setCell"}]}),
+                    &context,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("unsupported {label} operation setCell")),
+                "{error}"
+            );
+            for operation in family {
+                assert!(
+                    error.contains(operation),
+                    "{label} error missing {operation}: {error}"
+                );
+            }
+        }
     }
 }
