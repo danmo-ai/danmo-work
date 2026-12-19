@@ -51,13 +51,13 @@ walkdir = "2"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
 os_pipe = "1"
 portable-pty = "0.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-tokio-util = { version = "0.7", features = ["rt"] }
-tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
