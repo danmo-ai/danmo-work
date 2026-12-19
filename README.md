@@ -183,7 +183,7 @@ Open the app, add a provider and LLM API key in **Settings → Providers** (or `
     projects/…
 ```
 
-Legacy Go workspaces (`work.db` / `history.db`) can be migrated once with `WORK_RUN_STARTUP_MIGRATION=1`; old LLM keys and provider aliases are not imported.
+Legacy workspaces (`work.db` / `history.db`) can be migrated once with `WORK_RUN_STARTUP_MIGRATION=1`; old LLM keys and provider aliases are not imported.
 
 ### From source
 

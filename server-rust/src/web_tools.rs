@@ -623,7 +623,7 @@ fn sorted_json_value(value: &Value) -> Value {
     }
 }
 
-fn go_json_string(value: &Value, sort_keys: bool) -> String {
+fn compact_json_string(value: &Value, sort_keys: bool) -> String {
     let value = if sort_keys {
         sorted_json_value(value)
     } else {
@@ -744,7 +744,7 @@ fn pack_fetch_result(
         result.insert("message".into(), json!(message));
     }
     ToolResult {
-        content: go_json_string(&Value::Object(result), true),
+        content: compact_json_string(&Value::Object(result), true),
         parts: vec![],
         meta: Value::Null,
     }
@@ -1397,7 +1397,7 @@ impl ToolHandler for HttpRequestTool {
             out.insert("location".into(), json!(location));
         }
         Ok(ToolResult {
-            content: go_json_string(&Value::Object(out), true),
+            content: compact_json_string(&Value::Object(out), true),
             parts: vec![],
             meta: Value::Null,
         })
@@ -2494,7 +2494,7 @@ impl ToolHandler for WebSearchTool {
             "results": results_value
         });
         Ok(ToolResult {
-            content: go_json_string(&out, false),
+            content: compact_json_string(&out, false),
             parts: vec![],
             meta: Value::Null,
         })
@@ -2861,7 +2861,7 @@ mod tests {
     }
 
     #[test]
-    fn url_and_ssrf_helpers_match_go_rules() {
+    fn url_and_ssrf_helper_rules() {
         assert!(validate_url("https://example.com/a").is_ok());
         assert!(validate_url("ftp://example.com").is_err());
         assert!(validate_url("https://").is_err());

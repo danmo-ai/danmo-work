@@ -58,7 +58,7 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
 pub async fn project_terminal(
     State(state): State<AppState>,
     AxumPath(project_id): AxumPath<String>,
-    crate::json::GoQuery(params): crate::json::GoQuery<HashMap<String, String>>,
+    crate::json::FirstValueQuery(params): crate::json::FirstValueQuery<HashMap<String, String>>,
     request: axum::extract::Request,
 ) -> Response {
     let Some(projects) = state.projects.clone() else {

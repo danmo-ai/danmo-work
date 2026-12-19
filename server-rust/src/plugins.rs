@@ -96,7 +96,7 @@ impl PluginManager {
         &self.plugins_dir
     }
     /// Register all installed plugin components with the skill, agent, MCP and
-    /// knowledge managers. Mirrors Go PluginManager.Init.
+    /// knowledge managers.
     pub fn init_components(
         &self,
         skills: &crate::skill_library::SkillManager,

@@ -735,7 +735,7 @@ pub(crate) struct AiReviewQuery {
 pub(crate) async fn get_review_status(
     State(state): State<crate::AppState>,
     AxumPath(session_id): AxumPath<String>,
-    crate::json::GoQuery(query): crate::json::GoQuery<AiReviewQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<AiReviewQuery>,
 ) -> Result<Json<ReviewStatus>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
@@ -754,7 +754,7 @@ pub(crate) async fn get_review_status(
 pub(crate) async fn get_review_diff(
     State(state): State<crate::AppState>,
     AxumPath(session_id): AxumPath<String>,
-    crate::json::GoQuery(query): crate::json::GoQuery<AiReviewQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<AiReviewQuery>,
 ) -> Result<Json<DiffResult>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
     let project_id = session_project(&state, &session_id)?;
@@ -947,7 +947,7 @@ mod tests {
     }
 
     #[test]
-    fn office_edit_paths_are_extracted_like_go() {
+    fn office_edit_paths_are_extracted() {
         let paths = paths_from_office_edit(
             "[office-edit]\npath: \"report.docx\"\npath: sub/data.xlsx\npath: report.docx",
         );

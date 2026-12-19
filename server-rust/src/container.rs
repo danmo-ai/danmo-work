@@ -1661,7 +1661,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn helpers_match_go_container_behavior() {
+    fn helpers_match_container_behavior() {
         assert_eq!(default_image(""), DEFAULT_IMAGE_CLI);
         assert_eq!(default_image("cli"), DEFAULT_IMAGE_CLI);
         assert_eq!(default_image("desktop"), DEFAULT_IMAGE_DESKTOP);
@@ -1738,7 +1738,7 @@ mod tests {
     }
 
     #[test]
-    fn apple_container_args_and_parsing_match_go() {
+    fn apple_container_args_and_parsing() {
         assert_eq!(
             rewrite_proxy_for_apple("http://127.0.0.1:9999"),
             "http://host.container.internal:9999"

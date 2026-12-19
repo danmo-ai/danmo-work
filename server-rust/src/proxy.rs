@@ -307,7 +307,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_target_and_base_tag_match_go_rules() {
+    fn parse_target_and_base_tag_rules() {
         let target = parse_proxy_target("/localhost-5173/src/main.tsx").unwrap();
         assert_eq!(target.scheme, "http");
         assert_eq!(target.host, "localhost:5173");
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn relax_frame_headers_matches_go_injection_policy() {
+    fn relax_frame_headers_injection_policy() {
         let mut headers = HeaderMap::new();
         headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
         headers.insert(

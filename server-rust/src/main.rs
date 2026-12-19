@@ -48,7 +48,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 agent_db: config.data_dir.join("agent.db"),
                 backup_dir: config.data_dir.join("migration-backups"),
             })?;
-        tracing::info!(?report, "one-time Go database migration completed");
+        tracing::info!(?report, "one-time legacy database migration completed");
     }
     let composition = danmo_work_server::composition::build_embedded_composition(&config)?;
     let agent = composition.agent.clone();
@@ -231,8 +231,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     automations.set_products(products.clone());
     automations.set_projects(projects.clone());
     automations.start_scheduler();
-    // Match Go recovery ordering: settle stale approval buttons before any
-    // recovered turn can append new tool results or model responses.
+    // Settle stale approval buttons before any recovered turn can append new
+    // tool results or model responses.
     products.expire_pending_approvals()?;
     let recovered = agent.recover_running().await?;
     tracing::info!(recovered, "embedded agent recovery completed");

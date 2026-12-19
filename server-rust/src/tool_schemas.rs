@@ -98,8 +98,8 @@ pub fn wrap_handler(handler: Arc<dyn ToolHandler>) -> Arc<dyn ToolHandler> {
     }
 }
 
-/// Register a local tool using the exact Go-compatible schema for model calls
-/// and tool catalog descriptors.
+/// Register a local tool using the canonical schema for model calls and tool
+/// catalog descriptors.
 pub fn register_tool(
     agent: &EmbeddedAgent,
     descriptor: ToolDescriptor,
@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_schema_matches_go_tool_set() {
+    fn canonical_schema_tool_set() {
         let schemas = canonical_schemas();
         assert_eq!(schemas.len(), 31);
         assert_eq!(schemas["exec_shell"].name, "exec_shell");

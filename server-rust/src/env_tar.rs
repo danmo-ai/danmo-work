@@ -441,7 +441,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn env_tar_names_urls_and_normalization_match_go() {
+    fn env_tar_names_urls_and_normalization() {
         assert_eq!(normalize_arch("x86_64"), "amd64");
         assert_eq!(normalize_arch("aarch64"), "arm64");
         assert_eq!(normalize_arch(""), linux_arch());

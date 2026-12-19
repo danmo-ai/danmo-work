@@ -177,51 +177,25 @@ ask_user:
 ## 5. 仓库结构与分层
 
 ```
-Danmo-Work/
-├── server/                 # HTTP API 入口 (Gin)
-│   ├── main.go
-│   └── api/v1/             # REST handlers
-├── cli/                    # CLI 入口
-├── tui/                    # TUI 入口
-├── core/
-│   ├── bootstrap/          # DI 装配
-│   ├── domain/             # 领域实体
-│   ├── port/               # Engine / LLM / Repository 接口
-│   ├── service/            # SessionManager、AgentManager、…
-│   ├── runtime/            # SessionRunner、TurnRunner、Tool、Permission、Compaction
-│   ├── adapter/            # LLM providers、IM 通道、config loader
-│   │   ├── llm/            # Anthropic / OpenAI-compat / Mock + tool-args JSON repair
-│   │   ├── feishu/ qq/ weixin/ wecom/
-│   │   └── config/
-│   ├── store/              # SQLite + turnlog
-│   └── paths/              # 用户数据目录
-├── frontend/               # Vue 3 + Vite（含 File Stage / file-route surfaces）
-├── desktop/                # Tauri 薄壳
-├── scripts/
+danmo-work/
+├── server-rust/            # REST API + 内嵌 danmo-agent
+│   ├── src/main.rs
+│   ├── src/lib.rs          # 路由与 handlers
+│   └── resources/          # 内置 home / plugins
+├── native/                 # Rust + egui 桌面壳
 ├── docs/
+├── scripts/
+├── environments/
 └── Makefile
-```
-
-### 分层依赖
-
-```
-server/api  →  core/service  →  core/port
-                ↓                 ↓
-          core/runtime      core/store (实现)
-                ↓
-          core/domain / core/adapter
 ```
 
 | 层 | 目录 | 职责 |
 |----|------|------|
-| Entry | `server/` `cli/` `tui/` | HTTP / CLI / TUI |
-| Bootstrap | `core/bootstrap/` | DI 装配 |
-| Services | `core/service/` | 会话、项目、Agent、技能、审批、MCP、配置、**ChannelIngress** |
-| Runtime | `core/runtime/` | Agent Loop、Tool 执行、权限、压缩、输出硬上限 |
-| Domain | `core/domain/` | 实体与值对象 |
-| Ports | `core/port/` | Engine、LLM、Repository、Stream、**Channel*** |
-| Adapters | `core/adapter/` | LLM、IM 通道（飞书 / QQ / 微信 / 企微）、配置加载 |
-| Store | `core/store/` | SQLite 元数据、Turn Log、Checkpoint、channel_bindings |
+| Entry | `server-rust/src/main.rs`、`native/` | HTTP API / Native UI |
+| Services | `server-rust/src/` | 会话、项目、Agent、技能、审批、MCP、配置、**Channel** |
+| Runtime | `danmo-agent` crates | Agent Loop、Tool 执行、权限、压缩、输出硬上限 |
+| Adapters | `server-rust/src/`、`danmo-agent/crates/llm-client` | LLM、IM 通道（飞书 / QQ / 微信 / 企微）、配置加载 |
+| Store | SQLite（work / history / store / agent DB） | 元数据、Turn Log、Checkpoint、channel_bindings |
 
 ---
 
@@ -230,17 +204,16 @@ server/api  →  core/service  →  core/port
 ### 6.1 请求流
 
 ```
-HTTP / CLI / TUI
-    → core/service/*Manager
-    → port.Engine (runtime.Engine)
-         → runTurn → TurnRunner (Step 循环)
-              → LLM + permission.Gate + tool.Registry
+HTTP / Native UI
+    → server-rust routes / services
+    → EmbeddedAgent → TurnRunner (Step 循环)
+              → LLM + permission gate + tool registry
               → builtin / MCP / delegate_agent / ask_user
-    → SQLite (元数据) + 文件系统 Turn Log + Compaction Checkpoint
+    → SQLite + Turn Log + Compaction Checkpoint
     → StreamEvent → SSE / UI
 ```
 
-### 6.2 SessionRunner（`core/runtime/session_runner.go`）
+### 6.2 SessionRunner
 
 ```
 StartSession / StartTurn
@@ -255,7 +228,7 @@ ResumeTurn  — 从 Turn Log 回放 tool_call / tool_result 后继续
 RecoverRunning — 未完成 tool 收口、僵尸 Turn 标失败、过期审批清理、卡住 Session 修复
 ```
 
-### 6.3 TurnRunner（`core/runtime/turn_runner.go`）
+### 6.3 TurnRunner
 
 ```
 Step 循环 1..MaxSteps (Agent.Steps 或默认 20):
@@ -305,9 +278,9 @@ Doom-loop 检测、权限门禁、审批阻塞、`ask_user` 阻塞均在此层�
 
 #### 6.3.2 Tool-call 参数 JSON 修复
 
-OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义引号、裸换行写进 `arguments`，严格 `encoding/json` 会整次 Chat 失败。`core/adapter/llm` 在 `parseArgs` 严格解析失败后走 best-effort `repairJSONObject`（转义字符串内裸引号/控制字符、去尾逗号、补全截断括号），再失败才报错。
+OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义引号、裸换行写进 `arguments`，严格 JSON 解析会整次 Chat 失败。`llm-client` 在严格解析失败后走 best-effort JSON 修复（转义字符串内裸引号/控制字符、去尾逗号、补全截断括号），再失败才报错。
 
-### 6.4 核心服务（`core/service/`）
+### 6.4 核心服务
 
 | Manager | 职责 |
 |---------|------|
@@ -325,7 +298,7 @@ OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义�
 | `ChannelIngress` | IM 入站 → Session Turn → 经 `ChannelEndpoint` 出站；`HandleInteraction` |
 | `*Bridge` / `*Endpoint` | 各平台连接与差异化投递（飞书 / QQ / 微信 / 企微） |
 
-装配入口：`core/bootstrap/bootstrap.go` → `bootstrap.Core`。
+装配入口：`server-rust/src/main.rs`。
 
 ---
 
@@ -335,7 +308,7 @@ OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义�
 
 ### 7.1 内置 Tool 目录
 
-全局注册（`bootstrap` → `Engine.RegisterTool`）：
+全局注册（启动装配 → tool registry）：
 
 | Tool | 用途 |
 |------|------|
@@ -370,7 +343,7 @@ OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义�
   container exec 打到镜像内 Xvfb `:1`（见 `environments/agent-desktop/`）；`browser_*` 附着
   容器内 Chromium CDP；Settings 可下载 desktop tar 并显示 noVNC/CDP。详见
   [`docs/agent-desktop-sandbox.md`](agent-desktop-sandbox.md)。
-- **平台后端**（`core/runtime/computer/`，无新增 CGO 依赖）：Linux X11 用 `xdotool` + 截图
+- **平台后端**（`server-rust/src/computer/`）：Linux X11 用 `xdotool` + 截图
   CLI（imagemagick/scrot/ffmpeg/xwd）；macOS 用 osascript/`screencapture`（鼠标需 `cliclick`，
   且需授予 Accessibility 与 Screen Recording TCC）；Windows 用 PowerShell + user32/System.Drawing；
   sandbox-desktop 复用同一套 xdotool/截图命令经 `ExecDesktop`。无可用后端时 `ComputerStatus`
@@ -414,7 +387,7 @@ Ambient 由 Agent `mode` 决定：主专家始终继承；子专家仅使用 Bou
 - 单个动作的启用/禁用在连接器配置里（discover 后 persist），不绑到 Agent。
 - Ambient 开：`MountAllMCP`（跳过 `ambientMount=false` 的连接器）；Ambient 关：仅 `MountServers(agent.MCPServers)`。
 - 连接器预设可声明 `ambientMount: false`（bound-only）与 `toolTimeout`；安装时写入实例，无按连接器 id 硬编码。
-- 产品内置连接器（如 `danmo-make`、`github`）由 bootstrap `ensureBuiltinConnectors` 以固定 server id 自动 seed；专家/技能/知识库走 embedded 资源 home `core/resource/home`（`agents/` + `skills/` + `knowledge/`，UI「内置」= 存在 template）：启动时 `SyncBuiltinToFS` 按 manifest hash 同步到 `~/.danmo-work/{agents,skills,knowledge}`，专家/技能与用户资源同路径扫描，知识库目录与插件 KB 同构（`_meta.json` + `*.md`），经通用 `ScanBuiltinKnowledgeDir` 摄入（seed-if-missing，新文档即时建索引）。**CodeGraph** 已迁到市场：安装专家时经 `skillDeps` + `connectorDeps` 拉齐技能与连接器；连接器安装会执行包内 **平台 deps 脚本**（脚本自行下载/解压 CLI、或 apt 等）；可单独安装连接器。`first_launch` 脚本保留作通用初始化钩子（不再解压 CodeGraph）。首次 `delegate_agent`→`codegraph`（已安装时）异步 `codegraph init`，完成前专家降级 `read_file`/`grep`。`github` 专家包 = 技能 + **绑定型**官方远程 MCP（server id `github`，`AmbientMount=false`，市场不再提供 `github-mcp`）+ 降级链 **MCP → `gh` → `git`**：`GitHubMCPReady` 为真用 `mcp_github_*`，否则 `gh`（`ResolveGhBin`），再否则 `git`（`ResolveGitBin`，仅 remote/push/fetch；Issue/PR 仍报阻塞）；首次委派注入 `[github-access: mcp|gh|git|none]`。市场目录会过滤 `BuiltinConnectorIDs` 与遗留 `github-mcp`，并拒绝安装。
+- 产品内置连接器（如 `danmo-make`、`github`）由 bootstrap `ensureBuiltinConnectors` 以固定 server id 自动 seed；专家/技能/知识库走 embedded 资源 home `server-rust/resources/home`（`agents/` + `skills/` + `knowledge/`，UI「内置」= 存在 template）：启动时 `sync_builtin_to_fs` 按 manifest hash 同步到 `~/.danmo-work/{agents,skills,knowledge}`，专家/技能与用户资源同路径扫描，知识库目录与插件 KB 同构（`_meta.json` + `*.md`），经通用知识目录扫描摄入（seed-if-missing，新文档即时建索引）。**CodeGraph** 已迁到市场：安装专家时经 `skillDeps` + `connectorDeps` 拉齐技能与连接器；连接器安装会执行包内 **平台 deps 脚本**（脚本自行下载/解压 CLI、或 apt 等）；可单独安装连接器。`first_launch` 脚本保留作通用初始化钩子（不再解压 CodeGraph）。首次 `delegate_agent`→`codegraph`（已安装时）异步 `codegraph init`，完成前专家降级 `read_file`/`grep`。`github` 专家包 = 技能 + **绑定型**官方远程 MCP（server id `github`，`AmbientMount=false`，市场不再提供 `github-mcp`）+ 降级链 **MCP → `gh` → `git`**：`GitHubMCPReady` 为真用 `mcp_github_*`，否则 `gh`（`resolve_gh_bin`），再否则 `git`（`resolve_git_bin`，仅 remote/push/fetch；Issue/PR 仍报阻塞）；首次委派注入 `[github-access: mcp|gh|git|none]`。市场目录会过滤 内置 connector ID 列表 与遗留 `github-mcp`，并拒绝安装。
 
 | Tool / 能力 | 条件 |
 |------|------|
@@ -640,7 +613,7 @@ Zone C — Scratch:  当前 Turn user/tool + 调用末尾 ephemeral user（turn-
 
 ## 12. IM 通道（ChannelEndpoint）
 
-手机 IM 与桌面共用同一套 Agent Loop；差异收敛在 Endpoint，**Ingress 无平台业务分支**。契约见 `core/port/channel.go`。
+手机 IM 与桌面共用同一套 Agent Loop；差异收敛在 Endpoint，**Ingress 无平台业务分支**。契约见 `server-rust/src/channels_runtime.rs`。
 
 ### 12.1 编排
 

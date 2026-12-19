@@ -474,7 +474,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_and_match_rules_follow_go_behavior() {
+    fn normalize_and_match_rules_behavior() {
         assert_eq!(
             normalize_domains(&[
                 " Example.COM ".into(),
@@ -554,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn http_and_connect_proxy_allow_and_deny_with_go_status_semantics() {
+    fn http_and_connect_proxy_allow_and_deny_with_status_semantics() {
         let (upstream_addr, upstream) = spawn_upstream();
         let dial: DialFn = Arc::new(move |host, _port| {
             if host == "allowed.example" {

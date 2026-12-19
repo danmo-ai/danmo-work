@@ -304,10 +304,10 @@ impl ToolHandler for DelegateAgentToolHandler {
 }
 
 impl DelegateAgentToolHandler {
-    /// Go's child turn runner emits child turn.ended/turn.failed to the shared
-    /// session stream before RunSubTurn publishes delegate.completed. Rust
-    /// projects child agent events asynchronously, so wait for the terminal
-    /// child event and turn status before publishing delegate.completed.
+    /// Child turn.ended/turn.failed is emitted to the shared session stream
+    /// before RunSubTurn publishes delegate.completed. Child agent events are
+    /// projected asynchronously, so wait for the terminal child event and turn
+    /// status before publishing delegate.completed.
     async fn wait_child_projection(&self, session_id: &str, child_turn_id: &str) {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {

@@ -8,11 +8,11 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Go Gin/ShouldBindJSON-compatible JSON extractor/response wrapper.
+/// JSON extractor/response wrapper for the REST API.
 ///
 /// Request parsing returns a JSON {error} envelope with HTTP 400 on malformed
-/// input, ignores missing Content-Type (Go ShouldBindJSON parses regardless),
-/// and maps common serde errors to Go encoding/json wording.
+/// input, ignores missing Content-Type, and maps common serde errors to the
+/// API's JSON wording.
 pub struct Json<T>(pub T);
 
 impl<T> Deref for Json<T> {
@@ -84,8 +84,8 @@ where
     }
 }
 
-/// Go encoding/json-compatible null handling: unmarshalling JSON null into a
-/// non-pointer field leaves it at its zero value instead of failing.
+/// Compatible null handling: unmarshalling JSON null into a non-pointer field
+/// leaves it at its default value instead of failing.
 pub fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -95,11 +95,11 @@ where
     Ok(value.unwrap_or_default())
 }
 
-/// Go Gin-compatible query extractor: duplicate keys use the first value
-/// (like net/url Values.Get) instead of serde rejecting duplicate fields.
-pub struct GoQuery<T>(pub T);
+/// Query extractor: duplicate keys use the first value instead of serde
+/// rejecting duplicate fields.
+pub struct FirstValueQuery<T>(pub T);
 
-impl<T, S> FromRequestParts<S> for GoQuery<T>
+impl<T, S> FromRequestParts<S> for FirstValueQuery<T>
 where
     T: DeserializeOwned,
     S: Send + Sync,
@@ -122,7 +122,7 @@ where
             .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
         let axum::extract::Query(value) =
             axum::extract::Query::<T>::try_from_uri(&uri).map_err(IntoResponse::into_response)?;
-        Ok(GoQuery(value))
+        Ok(FirstValueQuery(value))
     }
 }
 
@@ -148,14 +148,14 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, crate::ApiError> {
     } else {
         bytes
     };
-    // Validate syntax first so serde_json's Go-compatible syntax wording is
-    // mapped before type-directed deserialization.
+    // Validate syntax first so syntax errors are mapped before type-directed
+    // deserialization.
     let value: Value = match serde_json::from_slice(bytes) {
         Ok(value) => value,
         Err(error) => {
             return Err(crate::ApiError::new(
                 StatusCode::BAD_REQUEST,
-                go_syntax_error(bytes, &error),
+                syntax_error(bytes, &error),
             ))
         }
     };
@@ -167,7 +167,7 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, crate::ApiError> {
             let Ok(deduped) = serde_json::to_vec(&value) else {
                 return Err(crate::ApiError::new(
                     StatusCode::BAD_REQUEST,
-                    go_deserialize_error::<T>(&error, bytes),
+                    deserialize_error::<T>(&error, bytes),
                 ));
             };
             let mut retry = serde_json::Deserializer::from_slice(&deduped);
@@ -176,7 +176,7 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, crate::ApiError> {
                 Err(error) => {
                     return Err(crate::ApiError::new(
                         StatusCode::BAD_REQUEST,
-                        go_deserialize_error::<T>(&error, &deduped),
+                        deserialize_error::<T>(&error, &deduped),
                     ))
                 }
             }
@@ -184,7 +184,7 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, crate::ApiError> {
         Err(error) => {
             return Err(crate::ApiError::new(
                 StatusCode::BAD_REQUEST,
-                go_deserialize_error::<T>(&error, bytes),
+                deserialize_error::<T>(&error, bytes),
             ))
         }
     };
@@ -208,8 +208,8 @@ fn enforce_root_shape<T>(value: &Value) -> Result<(), crate::ApiError> {
                 StatusCode::BAD_REQUEST,
                 format!(
                     "json: cannot unmarshal {} into Go value of type {}",
-                    go_value_kind(value),
-                    go_vec_type_name::<T>()
+                    json_value_kind(value),
+                    vec_type_name::<T>()
                 ),
             ));
         }
@@ -221,7 +221,7 @@ fn enforce_root_shape<T>(value: &Value) -> Result<(), crate::ApiError> {
                 StatusCode::BAD_REQUEST,
                 format!(
                     "json: cannot unmarshal {} into Go value of type map[string]interface {{}}",
-                    go_value_kind(value)
+                    json_value_kind(value)
                 ),
             ));
         }
@@ -232,15 +232,15 @@ fn enforce_root_shape<T>(value: &Value) -> Result<(), crate::ApiError> {
             StatusCode::BAD_REQUEST,
             format!(
                 "json: cannot unmarshal {} into Go value of type {}",
-                go_value_kind(value),
-                go_root_type_name::<T>()
+                json_value_kind(value),
+                root_type_name::<T>()
             ),
         ));
     }
     Ok(())
 }
 
-pub(crate) fn go_value_kind(value: &Value) -> &'static str {
+pub(crate) fn json_value_kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "bool",
@@ -257,7 +257,7 @@ fn rust_type_last_segment(type_name: &str) -> String {
     last.trim_end_matches('>').to_string()
 }
 
-fn map_go_domain_name(last: &str) -> &str {
+fn map_domain_name(last: &str) -> &str {
     match last {
         "ProductAgent" => "Agent",
         "ProductProject" => "Project",
@@ -268,7 +268,7 @@ fn map_go_domain_name(last: &str) -> &str {
     }
 }
 
-fn go_full_type_name(last: &str) -> String {
+fn full_type_name(last: &str) -> String {
     match last {
         "FeishuConfigureRequest" => "v1.feishuConfigureRequest".into(),
         "WecomConfigureRequest" => "v1.wecomConfigureRequest".into(),
@@ -288,41 +288,41 @@ fn go_full_type_name(last: &str) -> String {
         "UpsertTableRowRequest" => r#"struct { Data map[string]interface {} "json:\"data\"" }"#.into(),
         "UpsertFileRequest" => r#"struct { Content string "json:\"content\"" }"#.into(),
         "CompleteOAuthRequest" => r#"struct { Code string "json:\"code\""; State string "json:\"state\""; AccessToken string "json:\"accessToken\"" }"#.into(),
-        other => format!("domain.{}", map_go_domain_name(other)),
+        other => format!("domain.{}", map_domain_name(other)),
     }
 }
 
-fn go_root_type_name<T>() -> String {
+fn root_type_name<T>() -> String {
     let type_name = std::any::type_name::<T>();
     let last = rust_type_last_segment(type_name);
-    let mapped = map_go_domain_name(&last);
+    let mapped = map_domain_name(&last);
     if matches!(
         mapped,
         "string" | "bool" | "u64" | "i64" | "u32" | "i32" | "usize" | "isize"
     ) {
-        return go_scalar_name(mapped);
+        return scalar_name(mapped);
     }
-    go_full_type_name(&last)
+    full_type_name(&last)
 }
 
-fn go_vec_type_name<T>() -> String {
+fn vec_type_name<T>() -> String {
     let type_name = std::any::type_name::<T>();
     let inner = type_name
         .split_once('<')
         .and_then(|(_, rest)| rest.rsplit_once('>').map(|(inner, _)| inner))
         .unwrap_or("interface {}");
     let last = rust_type_last_segment(inner);
-    let mapped = map_go_domain_name(&last);
+    let mapped = map_domain_name(&last);
     if matches!(
         mapped,
         "string" | "bool" | "u64" | "i64" | "u32" | "i32" | "usize" | "isize"
     ) {
-        return format!("[]{}", go_scalar_name(mapped));
+        return format!("[]{}", scalar_name(mapped));
     }
-    format!("[]{}", go_full_type_name(&last))
+    format!("[]{}", full_type_name(&last))
 }
 
-fn go_scalar_name(name: &str) -> String {
+fn scalar_name(name: &str) -> String {
     match name {
         "usize" | "u64" => "uint64".into(),
         "isize" | "i64" => "int64".into(),
@@ -332,7 +332,7 @@ fn go_scalar_name(name: &str) -> String {
     }
 }
 
-fn go_syntax_error(bytes: &[u8], error: &serde_json::Error) -> String {
+fn syntax_error(bytes: &[u8], error: &serde_json::Error) -> String {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return "EOF".into();
     }
@@ -345,7 +345,7 @@ fn go_syntax_error(bytes: &[u8], error: &serde_json::Error) -> String {
         .next()
         .unwrap_or(message.as_str());
     let offending = offending_char(bytes, error.line(), error.column());
-    let escaped = escape_go_char(offending);
+    let escaped = escape_json_char(offending);
     if raw.starts_with("expected value") {
         return format!("invalid character '{escaped}' looking for beginning of value");
     }
@@ -397,7 +397,7 @@ fn offending_char(bytes: &[u8], line: usize, column: usize) -> char {
         .unwrap_or(' ')
 }
 
-fn escape_go_char(value: char) -> String {
+fn escape_json_char(value: char) -> String {
     match value {
         '\'' => "\\'".into(),
         '\\' => "\\\\".into(),
@@ -408,7 +408,7 @@ fn escape_go_char(value: char) -> String {
     }
 }
 
-fn go_field_struct_name(rust_type: &str) -> &str {
+fn field_struct_name(rust_type: &str) -> &str {
     match rust_type {
         "ProductAgent" => "Agent",
         "UpsertMcpServerRequest" => "UpsertMCPServerRequest",
@@ -446,7 +446,7 @@ fn go_field_struct_name(rust_type: &str) -> &str {
     }
 }
 
-fn go_field_expected_override(rust_type: &str, field_path: &str) -> Option<&'static str> {
+fn field_expected_override(rust_type: &str, field_path: &str) -> Option<&'static str> {
     match (rust_type, field_path) {
         ("ProductAgent", "steps") => Some("int"),
         ("ProductAgent", "tools") => Some("[]domain.ToolBinding"),
@@ -479,7 +479,7 @@ fn go_field_expected_override(rust_type: &str, field_path: &str) -> Option<&'sta
     }
 }
 
-fn go_field_element_override(rust_type: &str, field_path: &str) -> Option<&'static str> {
+fn field_element_override(rust_type: &str, field_path: &str) -> Option<&'static str> {
     match (rust_type, field_path) {
         ("ProductAgent", "tools") => Some("domain.ToolBinding"),
         ("ProductAgent", "skillIds" | "mcpServers" | "knowledgeIds") => Some("string"),
@@ -500,7 +500,7 @@ fn go_field_element_override(rust_type: &str, field_path: &str) -> Option<&'stat
     }
 }
 
-fn go_map_value_override(rust_type: &str, field_path: &str) -> Option<&'static str> {
+fn map_value_override(rust_type: &str, field_path: &str) -> Option<&'static str> {
     match (rust_type, field_path) {
         ("UpsertMcpServerRequest", "headers" | "secretHeadersRef" | "headerSecrets") => {
             Some("string")
@@ -541,7 +541,7 @@ fn normalize_serde_path(rust_type: &str, raw: &str) -> (String, bool, bool) {
     (path, is_element, map_value)
 }
 
-fn go_field_owner(rust_type: &str, field_path: &str) -> String {
+fn field_owner(rust_type: &str, field_path: &str) -> String {
     match (rust_type, field_path) {
         ("ProductAgent", path) if path.starts_with("tools.") => "ToolBinding".into(),
         (
@@ -551,7 +551,7 @@ fn go_field_owner(rust_type: &str, field_path: &str) -> String {
             | "UpdatePendingRequest",
             path,
         ) if path.starts_with("attachments.") => "UserAttachment".into(),
-        _ => go_field_struct_name(rust_type).to_string(),
+        _ => field_struct_name(rust_type).to_string(),
     }
 }
 
@@ -597,7 +597,7 @@ fn raw_number_literal(bytes: &[u8], line: usize, column: usize) -> Option<String
     Some(String::from_utf8_lossy(&bytes[start..=end]).into_owned())
 }
 
-fn is_numeric_go_type(expected: &str) -> bool {
+fn is_numeric_type(expected: &str) -> bool {
     matches!(
         expected,
         "int"
@@ -615,7 +615,7 @@ fn is_numeric_go_type(expected: &str) -> bool {
     )
 }
 
-fn go_deserialize_error<T>(
+fn deserialize_error<T>(
     error: &serde_path_to_error::Error<serde_json::Error>,
     bytes: &[u8],
 ) -> String {
@@ -628,17 +628,17 @@ fn go_deserialize_error<T>(
         let expected = expected.split(" at line ").next().unwrap_or(expected);
         let (field_path, is_element, map_value) = normalize_serde_path(rust_type, &path);
         let override_type = if map_value {
-            go_map_value_override(rust_type, &field_path)
+            map_value_override(rust_type, &field_path)
         } else if is_element {
-            go_field_element_override(rust_type, &field_path)
+            field_element_override(rust_type, &field_path)
         } else {
-            go_field_expected_override(rust_type, &field_path)
+            field_expected_override(rust_type, &field_path)
         };
         let expected_type = override_type
             .map(str::to_string)
-            .unwrap_or_else(|| go_expected_type(expected));
+            .unwrap_or_else(|| expected_type(expected));
         let kind = if actual.starts_with("integer") || actual.starts_with("floating") {
-            if is_numeric_go_type(&expected_type) {
+            if is_numeric_type(&expected_type) {
                 let literal =
                     raw_number_literal(bytes, error.inner().line(), error.inner().column())
                         .or_else(|| actual.split('`').nth(1).map(str::to_string))
@@ -665,7 +665,7 @@ fn go_deserialize_error<T>(
             "value".to_string()
         };
         if !field_path.is_empty() && !field_path.starts_with('[') {
-            let struct_name = go_field_owner(rust_type, &field_path);
+            let struct_name = field_owner(rust_type, &field_path);
             return format!(
                 "json: cannot unmarshal {kind} into Go struct field {struct_name}.{field_path} of type {expected_type}"
             );
@@ -681,7 +681,7 @@ fn go_deserialize_error<T>(
     format!("json: {message}")
 }
 
-fn go_expected_type(expected: &str) -> String {
+fn expected_type(expected: &str) -> String {
     let trimmed = expected.trim();
     let trimmed = trimmed
         .strip_prefix("a ")

@@ -224,7 +224,7 @@ impl ConfigManager {
             object.remove("search");
         }
         merge_json(&mut result, &root_json);
-        apply_go_load_postprocessing(&mut result, &defaults);
+        apply_load_postprocessing(&mut result, &defaults);
         result["search"] = serde_json::to_value(self.get_search_config()?)?;
         apply_env_overrides(&mut result);
         Ok(result)
@@ -470,7 +470,7 @@ fn zero_json_value(value: &mut Value) {
     }
 }
 
-fn apply_go_load_postprocessing(result: &mut Value, defaults: &Value) {
+fn apply_load_postprocessing(result: &mut Value, defaults: &Value) {
     let home = default_work_home();
     for key in ["dir", "database", "storeDatabase"] {
         let current = result["data"][key].as_str().unwrap_or_default().to_string();

@@ -223,9 +223,9 @@ impl AgentManager {
     pub fn system_prompt(&self, agent: &ProductAgent) -> Result<String, ProductError> {
         self.system_prompt_with_peers(agent, true)
     }
-    /// Go's child runner passes a nil peer list to buildSystemPrompt: a
-    /// delegating subagent still receives the delegation policy, but not the
-    /// <available_agents> directory.
+    /// The child runner uses an empty peer list: a delegating subagent still
+    /// receives the delegation policy, but not the <available_agents>
+    /// directory.
     pub fn child_system_prompt(&self, agent: &ProductAgent) -> Result<String, ProductError> {
         self.system_prompt_with_peers(agent, false)
     }
@@ -736,7 +736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agents_rest_crud_and_builtin_protection_match_go_contract() {
+    async fn agents_rest_crud_and_builtin_protection_contract() {
         let temp = tempfile::tempdir().unwrap();
         let manager = AgentManager::new(temp.path());
         let catalog = std::sync::Arc::new(

@@ -463,10 +463,10 @@ fn module_write_roundtrips() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    let agent_id = format!("parity-agent-{suffix}");
+    let agent_id = format!("roundtrip-agent-{suffix}");
     let agent_body = serde_json::json!({
         "id": agent_id,
-        "name": "Parity Agent",
+        "name": "Roundtrip Agent",
         "mode": "subagent",
         "source": "user",
         "systemPrompt": "test",
@@ -483,7 +483,7 @@ fn module_write_roundtrips() {
             Some(&agent_id),
             serde_json::json!({
                 "id": agent_id,
-                "name": "Parity Agent 2",
+                "name": "Roundtrip Agent 2",
                 "mode": "subagent",
                 "source": "user",
                 "systemPrompt": "test",
@@ -498,13 +498,13 @@ fn module_write_roundtrips() {
     assert_eq!(updated, agent_id);
     api.delete_agent(&agent_id).expect("delete agent");
 
-    let skill_id = format!("parity-skill-{suffix}");
+    let skill_id = format!("roundtrip-skill-{suffix}");
     let skill_body = serde_json::json!({
         "id": skill_id,
         "name": skill_id,
         "source": "user",
-        "description": "parity test",
-        "body": "# Parity",
+        "description": "roundtrip test",
+        "body": "# Roundtrip",
     });
     let created = api.save_skill(None, skill_body).expect("create skill");
     assert_eq!(created, skill_id);
@@ -516,33 +516,33 @@ fn module_write_roundtrips() {
             "id": skill_id,
             "name": skill_id,
             "source": "user",
-            "description": "parity test 2",
-            "body": "# Parity 2",
+            "description": "roundtrip test 2",
+            "body": "# Roundtrip 2",
         }),
     )
     .expect("update skill");
-    api.save_skill_file(&skill_id, "references/parity.md", "hello")
+    api.save_skill_file(&skill_id, "references/roundtrip.md", "hello")
         .expect("write skill file");
     let files = api.skill_files(&skill_id).expect("skill files");
-    assert!(files.iter().any(|file| file.path == "references/parity.md"));
+    assert!(files.iter().any(|file| file.path == "references/roundtrip.md"));
     assert_eq!(
-        api.skill_file_text(&skill_id, "references/parity.md")
+        api.skill_file_text(&skill_id, "references/roundtrip.md")
             .expect("skill file text"),
         "hello"
     );
-    api.delete_skill_file(&skill_id, "references/parity.md")
+    api.delete_skill_file(&skill_id, "references/roundtrip.md")
         .expect("delete skill file");
     api.delete_skill(&skill_id).expect("delete skill");
 
-    let base_id = api.create_base("Parity KB", "test").expect("create base");
+    let base_id = api.create_base("Roundtrip KB", "test").expect("create base");
     assert!(!base_id.is_empty());
     let doc_id = api
-        .create_doc(&base_id, "Parity Doc", "hello world")
+        .create_doc(&base_id, "Roundtrip Doc", "hello world")
         .expect("create doc");
     assert!(!doc_id.is_empty());
-    api.update_doc(&doc_id, "Parity Doc 2", "hello world 2")
+    api.update_doc(&doc_id, "Roundtrip Doc 2", "hello world 2")
         .expect("update doc");
-    api.update_base(&base_id, "Parity KB 2", "test 2")
+    api.update_base(&base_id, "Roundtrip KB 2", "test 2")
         .expect("update base");
     api.delete_doc(&doc_id).expect("delete doc");
     api.delete_base(&base_id).expect("delete base");
@@ -551,7 +551,7 @@ fn module_write_roundtrips() {
         .save_automation(
             None,
             serde_json::json!({
-                "name": "Parity Auto",
+                "name": "Roundtrip Auto",
                 "description": "",
                 "enabled": false,
                 "trigger": "manual",
@@ -576,7 +576,7 @@ fn module_write_roundtrips() {
         .save_automation(
             Some(&automation.id),
             serde_json::json!({
-                "name": "Parity Auto 2",
+                "name": "Roundtrip Auto 2",
                 "description": "",
                 "enabled": true,
                 "trigger": "manual",
@@ -599,7 +599,7 @@ fn module_write_roundtrips() {
         .save_mcp_server(
             None,
             serde_json::json!({
-                "name": "Parity MCP",
+                "name": "Roundtrip MCP",
                 "transport": "stdio",
                 "command": "echo",
                 "args": "",
@@ -625,7 +625,7 @@ fn module_write_roundtrips() {
     api.save_mcp_server(
         Some(&server_id),
         serde_json::json!({
-            "name": "Parity MCP 2",
+            "name": "Roundtrip MCP 2",
             "transport": "stdio",
             "command": "echo",
             "args": "",

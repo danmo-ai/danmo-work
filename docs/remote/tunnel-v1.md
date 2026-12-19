@@ -1,7 +1,7 @@
 # tunnel/v1 — Danmo Hub reverse HTTP tunnel
 
 Shared wire protocol between **PC Connector** (`danmo-work`) and **danmo-hub**.
-Both sides implement this document independently (no shared Go module required).
+Both sides implement this document independently (no shared library required).
 
 ## Transport
 

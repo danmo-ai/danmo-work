@@ -18,7 +18,7 @@ pub(crate) async fn update_config(
     Json(patch): Json<Value>,
 ) -> Result<Json<Value>, crate::ApiError> {
     if !patch.is_object() {
-        let kind = crate::json::go_value_kind(&patch);
+        let kind = crate::json::json_value_kind(&patch);
         return Err(crate::ApiError::new(
             axum::http::StatusCode::BAD_REQUEST,
             format!("json: cannot unmarshal {kind} into Go value of type domain.UpdateConfigFileRequest"),
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_config_builders_match_go_defaults_and_custom_values() {
+    fn runtime_config_builders_defaults_and_custom_values() {
         let temp = tempfile::tempdir().unwrap();
         let manager =
             crate::product_config::ConfigManager::open(temp.path().join("config.yaml")).unwrap();

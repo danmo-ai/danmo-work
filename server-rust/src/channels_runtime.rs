@@ -6526,7 +6526,7 @@ approved done"
     }
 
     #[test]
-    fn media_parsers_and_vision_attachment_formatting_match_go_contract() {
+    fn media_parsers_and_vision_attachment_formatting_contract() {
         let qq = crate::channels::QQChannel {
             app_id: "app-1".into(),
             ..Default::default()
@@ -6786,7 +6786,7 @@ approved done"
                 .as_str()
                 .is_some_and(|content| content.contains("已收到。"))
         }));
-        // Ask cards are new interactive sends (not PATCH-on-placeholder), matching Go.
+        // Ask cards are new interactive sends (not PATCH-on-placeholder).
         assert!(sends.iter().any(|body| {
             body["msg_type"] == "interactive"
                 && body["content"]

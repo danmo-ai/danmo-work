@@ -1,4 +1,4 @@
-// Generated from the route table in lib.rs. Used for Gin trailing-slash redirects.
+// Generated from the route table in lib.rs. Used for trailing-slash redirects.
 pub(crate) const ROUTES: &[(&str, &[&str])] = &[
     ("/api/v1/health", &["GET"]),
     ("/api/v1/version", &["GET"]),

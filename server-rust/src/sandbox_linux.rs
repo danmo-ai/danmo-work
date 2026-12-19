@@ -87,7 +87,7 @@ fn last_errno_text() -> String {
     errno_text(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
 }
 
-fn go_io_error(path: &str, error: std::io::Error) -> String {
+fn path_io_error(path: &str, error: std::io::Error) -> String {
     let raw = error.raw_os_error().unwrap_or(0);
     let reason = if raw != 0 {
         errno_text(raw)
@@ -120,7 +120,7 @@ pub(crate) fn landlock_available() -> bool {
 
 fn landlock_allow_path(ruleset: i32, path: &str, access: u64) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    let file = std::fs::File::open(path).map_err(|error| go_io_error(path, error))?;
+    let file = std::fs::File::open(path).map_err(|error| path_io_error(path, error))?;
     let attr = PathBeneathAttr {
         allowed_access: access,
         parent_fd: file.as_raw_fd(),

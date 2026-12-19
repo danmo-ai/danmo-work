@@ -44,7 +44,7 @@ pub struct ResolvedHook {
     pub timeout_sec: u64,
 }
 
-/// Parses and validates a plugin hooks.json (Go LoadHooksConfig parity).
+/// Parses and validates a plugin hooks.json.
 pub fn load_hooks_config(path: &std::path::Path) -> Result<HooksConfig, String> {
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let config: HooksConfig =

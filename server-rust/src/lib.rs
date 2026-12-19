@@ -59,7 +59,7 @@ use std::{convert::Infallible, sync::Arc};
 
 use agent_core::{SubmitRun, TimelineQuery};
 pub mod json;
-use crate::json::{GoQuery, Json};
+use crate::json::{FirstValueQuery, Json};
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
@@ -757,14 +757,14 @@ impl AppState {
                 "/api/v1/agent/runs/{run_id}/resume",
                 axum::routing::post(resume_run),
             )
-            .fallback(go_not_found)
-            .method_not_allowed_fallback(go_not_found)
-            .layer(axum::middleware::from_fn(go_cors_middleware))
+            .fallback(not_found_fallback)
+            .method_not_allowed_fallback(not_found_fallback)
+            .layer(axum::middleware::from_fn(cors_middleware))
             .with_state(self)
     }
 }
 
-async fn go_cors_middleware(
+async fn cors_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -775,20 +775,20 @@ async fn go_cors_middleware(
         .map(str::to_string);
     if request.method() == axum::http::Method::OPTIONS {
         let mut response = StatusCode::NO_CONTENT.into_response();
-        apply_go_cors_headers(response.headers_mut(), origin.as_deref());
+        apply_cors_headers(response.headers_mut(), origin.as_deref());
         return response;
     }
     if request.method() == axum::http::Method::HEAD {
-        let mut response = go_not_found_response();
-        apply_go_cors_headers(response.headers_mut(), origin.as_deref());
+        let mut response = not_found_response();
+        apply_cors_headers(response.headers_mut(), origin.as_deref());
         return response;
     }
     let mut response = next.run(request).await;
-    apply_go_cors_headers(response.headers_mut(), origin.as_deref());
+    apply_cors_headers(response.headers_mut(), origin.as_deref());
     response
 }
 
-fn apply_go_cors_headers(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
+fn apply_cors_headers(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
     let Some(origin) = origin else {
         return;
     };
@@ -810,7 +810,7 @@ fn apply_go_cors_headers(headers: &mut axum::http::HeaderMap, origin: Option<&st
     );
 }
 
-async fn go_not_found(
+async fn not_found_fallback(
     method: axum::http::Method,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
 ) -> axum::response::Response {
@@ -825,10 +825,10 @@ async fn go_not_found(
             return trailing_slash_redirect(&method, &candidate, uri.query());
         }
     }
-    go_not_found_response()
+    not_found_response()
 }
 
-fn go_not_found_response() -> axum::response::Response {
+fn not_found_response() -> axum::response::Response {
     axum::response::Response::builder()
         .status(StatusCode::NOT_FOUND)
         .header(axum::http::header::CONTENT_TYPE, "text/plain")
@@ -1183,7 +1183,7 @@ struct ProjectFileQuery {
 async fn list_project_files(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<ProjectFileQuery>,
+    FirstValueQuery(query): FirstValueQuery<ProjectFileQuery>,
 ) -> Result<Json<Vec<files::FileNode>>, ApiError> {
     project_manager(&state)?
         .list_files(&project_id, &query.path)
@@ -1193,7 +1193,7 @@ async fn list_project_files(
 async fn read_project_file(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<ProjectFileQuery>,
+    FirstValueQuery(query): FirstValueQuery<ProjectFileQuery>,
 ) -> Result<axum::http::Response<axum::body::Body>, ApiError> {
     if query.path.is_empty() {
         return Err(ApiError::new(
@@ -1374,7 +1374,7 @@ struct FileChangesQuery {
 async fn list_session_file_changes(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<FileChangesQuery>,
+    FirstValueQuery(query): FirstValueQuery<FileChangesQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let changes = product_manager(&state)?.store().file_changes(
         &session_id,
@@ -1406,7 +1406,7 @@ struct UsageScopeQuery {
 }
 async fn get_usage_summary(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<UsageScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<UsageScopeQuery>,
 ) -> Result<Json<usage::UsageSummary>, ApiError> {
     Ok(Json(usage::summarize_scope(
         product_manager(&state)?.store(),
@@ -1428,7 +1428,7 @@ struct UsageSeriesQuery {
 }
 async fn get_usage_series(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<UsageSeriesQuery>,
+    FirstValueQuery(query): FirstValueQuery<UsageSeriesQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({"points":usage::usage_series(
         product_manager(&state)?.store(),
@@ -1451,7 +1451,7 @@ struct UsageProjectQuery {
 }
 async fn list_usage_models(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<UsageProjectQuery>,
+    FirstValueQuery(query): FirstValueQuery<UsageProjectQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(
         json!({"models":usage::usage_models(product_manager(&state)?.store(), &embedded_agent(&state)?, &query.project_id)?}),
@@ -1459,7 +1459,7 @@ async fn list_usage_models(
 }
 async fn list_usage_agents(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<UsageProjectQuery>,
+    FirstValueQuery(query): FirstValueQuery<UsageProjectQuery>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(
         json!({"agents":usage::usage_agents(product_manager(&state)?.store(), &embedded_agent(&state)?, &query.project_id)?}),
@@ -1484,7 +1484,7 @@ struct GitDiffQuery {
 async fn get_project_git_diff(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<GitDiffQuery>,
+    FirstValueQuery(query): FirstValueQuery<GitDiffQuery>,
 ) -> Result<Json<git::GitDiff>, ApiError> {
     if query.path.trim().is_empty() {
         return Err(ApiError::new(
@@ -1603,7 +1603,7 @@ struct GitLogQuery {
 async fn get_project_git_log(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<GitLogQuery>,
+    FirstValueQuery(query): FirstValueQuery<GitLogQuery>,
 ) -> Result<Json<git::GitLog>, ApiError> {
     let limit = match query
         .limit
@@ -1612,7 +1612,7 @@ async fn get_project_git_log(
         .filter(|value| !value.is_empty())
     {
         None => 20,
-        Some(raw) => match parse_go_sscanf_i64(raw) {
+        Some(raw) => match parse_sscanf_i64(raw) {
             Some(value) if value <= 0 || value > 100 => 20,
             Some(value) => value as usize,
             None => {
@@ -1628,7 +1628,7 @@ async fn get_project_git_log(
         .map_err(git_internal_api_error)?;
     Ok(Json(log))
 }
-fn parse_go_sscanf_i64(raw: &str) -> Option<i64> {
+fn parse_sscanf_i64(raw: &str) -> Option<i64> {
     let trimmed = raw.trim_start();
     let mut chars = trimmed.chars().peekable();
     let mut sign = 1i64;
@@ -1762,7 +1762,7 @@ fn timeline_query(session_id: &str, query: &TimelineHttpQuery) -> Result<Timelin
 async fn get_session_timeline(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<TimelineHttpQuery>,
+    FirstValueQuery(query): FirstValueQuery<TimelineHttpQuery>,
 ) -> Result<Json<agent_core::TimelinePage>, ApiError> {
     product_manager(&state)?.get_session(&session_id)?;
     let query = timeline_query(&session_id, &query)?;
@@ -1772,7 +1772,7 @@ async fn stream_session_timeline(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,
-    GoQuery(mut query): GoQuery<TimelineHttpQuery>,
+    FirstValueQuery(mut query): FirstValueQuery<TimelineHttpQuery>,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, ApiError> {
     use futures_util::StreamExt;
 
@@ -1990,7 +1990,7 @@ struct MemoriesQuery {
 }
 async fn list_memories(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<MemoriesQuery>,
+    FirstValueQuery(query): FirstValueQuery<MemoriesQuery>,
 ) -> Result<Json<Vec<memory::ProductMemory>>, ApiError> {
     let all_agents = matches!(query.all_agents.as_str(), "1" | "true" | "TRUE" | "True");
     let mut scopes = vec![("user".into(), "default".into())];
@@ -2015,7 +2015,7 @@ struct DeleteMemoryQuery {
 }
 async fn delete_memory(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<DeleteMemoryQuery>,
+    FirstValueQuery(query): FirstValueQuery<DeleteMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if query.scope.is_empty() || query.key.is_empty() {
         return Err(ApiError::new(
@@ -2129,7 +2129,7 @@ fn table_scope(query: &TableScopeQuery) -> Result<(String, String), ApiError> {
 }
 async fn list_tables(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<TableScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<TableScopeQuery>,
 ) -> Result<Json<Vec<table_store::TableInfo>>, ApiError> {
     let refs = if query.scope.is_empty() {
         let mut refs = vec![("user".into(), "default".into())];
@@ -2148,7 +2148,7 @@ async fn list_tables(
 async fn list_table_rows(
     State(state): State<AppState>,
     axum::extract::Path(table): axum::extract::Path<String>,
-    GoQuery(query): GoQuery<TableScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<TableScopeQuery>,
 ) -> Result<Json<Vec<table_store::TableRow>>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
     Ok(Json(table_store(&state)?.query(
@@ -2166,7 +2166,7 @@ async fn list_table_rows(
 async fn get_table_row(
     State(state): State<AppState>,
     axum::extract::Path((table, key)): axum::extract::Path<(String, String)>,
-    GoQuery(query): GoQuery<TableScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<TableScopeQuery>,
 ) -> Result<Json<table_store::TableRow>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
     table_store(&state)?
@@ -2184,7 +2184,7 @@ struct UpsertTableRowRequest {
 async fn upsert_table_row(
     State(state): State<AppState>,
     axum::extract::Path((table, key)): axum::extract::Path<(String, String)>,
-    GoQuery(query): GoQuery<TableScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<TableScopeQuery>,
     Json(request): Json<UpsertTableRowRequest>,
 ) -> Result<Json<table_store::TableRow>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
@@ -2200,7 +2200,7 @@ async fn upsert_table_row(
 async fn delete_table_row(
     State(state): State<AppState>,
     axum::extract::Path((table, key)): axum::extract::Path<(String, String)>,
-    GoQuery(query): GoQuery<TableScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<TableScopeQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
     table_store(&state)?

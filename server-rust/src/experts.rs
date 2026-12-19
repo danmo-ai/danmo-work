@@ -471,7 +471,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hints_match_go_text() {
+    fn hints_text() {
         assert_eq!(
             code_graph_index_hint(CodeGraphIndexState::Failed, "/p"),
             "[codegraph-index: failed] projectPath=/p — no usable index; degrade to read_file/grep."

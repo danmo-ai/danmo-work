@@ -2147,7 +2147,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_probe_matches_go_rules() {
+    fn status_probe_rules() {
         let disabled = BrowserConfig {
             enabled: false,
             executable_path: String::new(),

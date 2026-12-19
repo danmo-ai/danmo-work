@@ -118,7 +118,7 @@ impl ProjectManager {
             .extension()
             .map(|value| format!(".{}", value.to_string_lossy()))
             .unwrap_or_default();
-        let mut content_type = go_mime_type_by_extension(&ext);
+        let mut content_type = mime_type_by_extension(&ext);
         if content_type.is_empty() {
             content_type = "text/plain".into();
         }
@@ -281,8 +281,8 @@ fn resolve_rest_project_path(
     sub_path: &str,
     mutable: bool,
 ) -> Result<PathBuf, ProductError> {
-    // Gin's ProjectManager joins REST paths with filepath.Join(root, subPath),
-    // where a leading slash is treated as project-relative.
+    // Join REST paths under the project root, treating a leading slash as
+    // project-relative.
     let relative = sub_path.trim_start_matches('/');
     let target = root.join(relative).clean();
     if !target.starts_with(root) {
@@ -404,7 +404,7 @@ fn raw_content_type(path: &Path) -> String {
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy()))
         .unwrap_or_default();
-    let mut content_type = go_mime_type_by_extension(&ext);
+    let mut content_type = mime_type_by_extension(&ext);
     if content_type.is_empty() {
         content_type = match ext.as_str() {
             ".md" | ".markdown" => "text/markdown".into(),
@@ -417,19 +417,19 @@ fn raw_content_type(path: &Path) -> String {
     content_type
 }
 
-/// Mirrors Go `mime.TypeByExtension`: built-in table augmented by system
-/// mime.types/globs2 files (with Go's `text/*` charset default).
-fn go_mime_type_by_extension(ext: &str) -> String {
+/// Resolve a MIME type from a built-in table augmented by system
+/// mime.types/globs2 files (with the `text/*` charset default).
+fn mime_type_by_extension(ext: &str) -> String {
     use std::sync::OnceLock;
     static TYPES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
-    let types = TYPES.get_or_init(load_go_mime_types);
+    let types = TYPES.get_or_init(load_mime_types);
     types
         .get(&ext.to_ascii_lowercase())
         .cloned()
         .unwrap_or_default()
 }
 
-fn go_mime_types_builtin() -> Vec<(&'static str, &'static str)> {
+fn mime_types_builtin() -> Vec<(&'static str, &'static str)> {
     vec![
         (".ai", "application/postscript"),
         (".apk", "application/vnd.android.package-archive"),
@@ -507,7 +507,7 @@ fn go_mime_types_builtin() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-fn set_go_mime_type(
+fn set_mime_type(
     types: &mut std::collections::HashMap<String, String>,
     extension: &str,
     mime_type: &str,
@@ -519,10 +519,10 @@ fn set_go_mime_type(
     types.insert(extension.to_ascii_lowercase(), normalized);
 }
 
-fn load_go_mime_types() -> std::collections::HashMap<String, String> {
+fn load_mime_types() -> std::collections::HashMap<String, String> {
     let mut types = std::collections::HashMap::new();
-    for (extension, mime_type) in go_mime_types_builtin() {
-        set_go_mime_type(&mut types, extension, mime_type);
+    for (extension, mime_type) in mime_types_builtin() {
+        set_mime_type(&mut types, extension, mime_type);
     }
     for globs in ["/usr/local/share/mime/globs2", "/usr/share/mime/globs2"] {
         if let Ok(text) = std::fs::read_to_string(globs) {
@@ -539,7 +539,7 @@ fn load_go_mime_types() -> std::collections::HashMap<String, String> {
                 if !extension.contains(['?', '*', '['])
                     && !types.contains_key(&extension.to_ascii_lowercase())
                 {
-                    set_go_mime_type(&mut types, extension, fields[1]);
+                    set_mime_type(&mut types, extension, fields[1]);
                 }
             }
             return types;
@@ -564,7 +564,7 @@ fn load_go_mime_types() -> std::collections::HashMap<String, String> {
                 if extension.starts_with('#') {
                     break;
                 }
-                set_go_mime_type(&mut types, &format!(".{extension}"), mime_type);
+                set_mime_type(&mut types, &format!(".{extension}"), mime_type);
             }
         }
     }

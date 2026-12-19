@@ -709,7 +709,7 @@ impl RemoteConnector {
         let parsed_method = match reqwest::Method::from_bytes(method.as_bytes()) {
             Ok(method) => method,
             Err(_) => {
-                // Match Go net/http's invalid-method error text on the tunnel.
+                // Return the tunnel's invalid-method error text.
                 let message = format!("net/http: invalid method {:?}", method);
                 let _ = self
                     .send_error(&writer, stream_id, "bad_request", &message)
@@ -1123,7 +1123,7 @@ mod tests {
     use tokio_tungstenite::accept_async;
 
     #[test]
-    fn url_normalization_and_identity_match_go_behavior() {
+    fn url_normalization_and_identity_behavior() {
         assert_eq!(
             normalize_connector_url("https://hub.example.com"),
             "wss://hub.example.com/v1/connector"

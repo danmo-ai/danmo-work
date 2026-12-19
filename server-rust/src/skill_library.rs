@@ -1196,7 +1196,7 @@ pub(crate) struct ListSkillsQuery {
 
 pub(crate) async fn list_skills(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-    crate::json::GoQuery(query): crate::json::GoQuery<ListSkillsQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<ListSkillsQuery>,
 ) -> Result<crate::json::Json<Vec<Skill>>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let mut project_dir = None;
@@ -1518,7 +1518,7 @@ pub(crate) struct AvailableSkillsQuery {
 pub(crate) async fn list_agent_available_skills(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(agent_id): axum::extract::Path<String>,
-    crate::json::GoQuery(query): crate::json::GoQuery<AvailableSkillsQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<AvailableSkillsQuery>,
 ) -> Result<crate::json::Json<Vec<AvailableSkill>>, crate::ApiError> {
     let manager = crate::skill_manager(&state)?;
     let agents = crate::agent_manager(&state)?;

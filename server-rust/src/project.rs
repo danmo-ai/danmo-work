@@ -299,7 +299,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_crud_paths_workdirs_and_session_listing_match_go_contract() {
+    fn project_crud_paths_workdirs_and_session_listing_contract() {
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(ProductStore::in_memory().unwrap());
         let manager = ProjectManager::new(store.clone(), temp.path());

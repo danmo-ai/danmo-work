@@ -412,7 +412,7 @@ mod tests {
         update_checkpoint(&store, &mut checkpoint).unwrap();
         assert_eq!(checkpoint.file_change_log_seq, 2);
         assert_eq!(checkpoint.file_changes.len(), 2);
-        // Go mergeFileChanges preserves first-touch order from the journal.
+        // Preserve first-touch order from the journal.
         assert_eq!(checkpoint.file_changes[0]["path"], "b.rs");
         assert_eq!(checkpoint.file_changes[1]["path"], "a.rs");
         assert_eq!(checkpoint.file_changes[0]["tools"], json!(["edit_batch"]));

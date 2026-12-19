@@ -1106,8 +1106,8 @@ impl GitManager {
             .current_dir(&repo.root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never")
-            /* Go sets cmd.Stderr = cmd.Stdout so both streams share one pipe
-             * and keep a single interleaved ordering. */
+            /* Share one pipe between stdout and stderr so both streams keep a
+             * single interleaved ordering. */
             .stdout(std::process::Stdio::from(pipe_writer))
             .stderr(std::process::Stdio::from(pipe_stderr));
         let mut child = match command.spawn() {
@@ -1390,7 +1390,7 @@ pub(crate) struct DeleteGitCredentialQuery {
 
 pub(crate) async fn delete_credentials(
     State(state): State<crate::AppState>,
-    crate::json::GoQuery(query): crate::json::GoQuery<DeleteGitCredentialQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<DeleteGitCredentialQuery>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let host = query.host.trim();
     if host.is_empty() {
@@ -1415,7 +1415,7 @@ pub(crate) struct GitStreamQuery {
 pub(crate) async fn stream_git_op(
     State(state): State<crate::AppState>,
     AxumPath(project_id): AxumPath<String>,
-    crate::json::GoQuery(query): crate::json::GoQuery<GitStreamQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<GitStreamQuery>,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, crate::ApiError> {
     let manager = crate::git_manager(&state)?;
     let receiver = manager

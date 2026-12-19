@@ -206,8 +206,8 @@ async fn execute_shell_with_sandbox(
     };
     let (pipe_reader, pipe_writer) = os_pipe::pipe().map_err(io_error)?;
     let pipe_stderr = pipe_writer.try_clone().map_err(io_error)?;
-    /* Match Go's CombinedOutput: stdout and stderr share one pipe so ordering
-     * between the two streams is preserved. */
+    /* Combine output: stdout and stderr share one pipe so ordering between the
+     * two streams is preserved. */
     process
         .stdout(Stdio::from(pipe_writer))
         .stderr(Stdio::from(pipe_stderr))

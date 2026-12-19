@@ -1965,7 +1965,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_platform_backend_selection_matches_go() {
+    fn cross_platform_backend_selection() {
         let linux_all = OsProbeCaps {
             has_bwrap: true,
             has_landlock: true,

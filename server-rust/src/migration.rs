@@ -936,7 +936,7 @@ fn import_agent(
             .find(|event| event.turn_id == turn.id && event.kind == "report")
             .and_then(|event| parse_json(&event.payload));
         let summary = if migrated_running {
-            "migrated from Go while running; original execution was not resumed".into()
+            "migrated from legacy backend while running; original execution was not resumed".into()
         } else {
             report
                 .as_ref()

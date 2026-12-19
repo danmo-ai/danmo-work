@@ -2439,7 +2439,7 @@ pub(crate) async fn list_sources(
 
 pub(crate) async fn list_catalog(
     State(state): State<crate::AppState>,
-    crate::json::GoQuery(query): crate::json::GoQuery<MarketCatalogQuery>,
+    crate::json::FirstValueQuery(query): crate::json::FirstValueQuery<MarketCatalogQuery>,
 ) -> Result<Json<MarketCatalogResponse>, crate::ApiError> {
     let manager = crate::market_manager(&state)?;
     let refresh = query.refresh.eq_ignore_ascii_case("true") || query.refresh == "1";
@@ -2730,7 +2730,7 @@ mod tests {
     }
 
     #[test]
-    fn adapters_map_metadata_and_urls_like_go() {
+    fn adapters_map_metadata_and_urls() {
         let raw = json!({
             "slug":"my-skill",
             "displayName":"My Skill",

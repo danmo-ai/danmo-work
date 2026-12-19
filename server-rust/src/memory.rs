@@ -385,7 +385,7 @@ pub fn register_memory_tools_with_config(
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn memory_scopes_append_search_and_delete_match_go_behavior() {
+    async fn memory_scopes_append_search_and_delete_behavior() {
         let store = Arc::new(ProductStore::in_memory().unwrap());
         let context = ToolContext {
             project_id: "project-1".into(),

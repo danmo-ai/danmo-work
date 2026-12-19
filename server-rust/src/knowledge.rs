@@ -2429,7 +2429,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn knowledge_rest_crud_matches_go_status_and_json_contract() {
+    async fn knowledge_rest_crud_status_and_json_contract() {
         let temp = tempfile::tempdir().unwrap();
         let manager = KnowledgeManager::open(
             temp.path().join("product.db"),

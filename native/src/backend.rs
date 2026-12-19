@@ -793,7 +793,8 @@ fn wait_for_our_backend(addr: &str, child_pid: u32, timeout: Duration, interval:
     false
 }
 
-/// Minimal HTTP/1.0 GET — enough to prove Gin (not a random TCP service) answers.
+/// Minimal HTTP/1.0 GET — enough to prove the API backend (not a random TCP
+/// service) answers.
 pub fn backend_version_ok(addr: &str) -> bool {
     let Ok(mut stream) = TcpStream::connect(addr) else {
         return false;

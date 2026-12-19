@@ -1,6 +1,6 @@
 # Native 浏览器过程 / 轨迹预览方案
 
-> 状态：P1 已实施（按评审意见改为 Composer 横幅 + 独立窗口形态）；P2/P3 待立项。对照原版 Web `BrowserLiveSurface.vue` + `SessionWorkspace.vue` 与后端 `browser_live.go` / `port.BrowserWatcher`。
+> 状态：P1 已实施（按评审意见改为 Composer 横幅 + 独立窗口形态）；P2/P3 待立项。对照原版 Web `BrowserLiveSurface.vue` + `SessionWorkspace.vue` 与后端 Browser live 接口。
 
 ## 1. 原版做了什么
 
@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | Agent 浏览器**实时过程**预览 | `BrowserLiveSurface`：ws 二进制 JPEG 帧 → `<img>`；文本帧 `{type:status,state,url,title,error}`；状态镜像到 Stage header（单 chrome 行）；只读标识；断线重试 ≤3 | `GET /sessions/:id/browser/live`（ws，每会话 ≤4 观察者；**观察者绝不启动浏览器**）；关闭时补发 `LastPageFrame` 再 close | 无 |
 | 活动自动打开 | `SessionWorkspace` watch 到最后一条 `browser_navigate/act/snapshot/screenshot` 的 `tool.running` → `openBrowserLive(session, true)`；`browser_close` 清除 dismissed 标记 | 事件流已有这些工具事件 | 无（浏览器 tab 是用户自驱 wry WebView） |
-| **历史轨迹**（步骤+截图） | 无独立回放；截图仅作为模型输入 | `browser_screenshot` 的 PNG base64 在 `ToolResult.Parts`，**stream/history 的 `tool.completed` 只带 `Output` 文本**（`turn_runner.go:756`），截图不落盘 | 无 |
+| **历史轨迹**（步骤+截图） | 无独立回放；截图仅作为模型输入 | `browser_screenshot` 的 PNG base64 在 `ToolResult.Parts`，**stream/history 的 `tool.completed` 只带 `Output` 文本**，截图不落盘 | 无 |
 | 帧持久化 | — | `BrowserFrame` 明确 ephemeral，仅进程内 `LastPageFrame` | — |
 
 结论：实时预览可**零后端改动**落地；历史轨迹缩略图需要后端最小产物化改动；真·视频回放（scrub）需要帧环缓冲，列为可选 P3。

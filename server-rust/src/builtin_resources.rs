@@ -66,8 +66,8 @@ fn copy_directory(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Materialize embedded builtin agents and skills into the data home.
-/// Mirrors Go `service.SyncBuiltinToFS` hash-gated sync with backups.
+/// Materialize embedded builtin agents and skills into the data home with
+/// hash-gated sync and backups.
 pub fn sync_builtin_to_fs(data_dir: &Path) -> Result<(), String> {
     let hash = builtin_home_hash();
     let agents_dir = data_dir.join("agents");
@@ -268,7 +268,7 @@ fn clean_retired_builtin_plugins(plugins_dir: &Path) {
 }
 
 /// Materialize embedded first-party plugins into `$WORK_HOME/plugins` and
-/// record them in installed.json (Builtin=true). Mirrors Go SyncBuiltinPlugins.
+/// record them in installed.json (Builtin=true).
 pub fn sync_builtin_plugins(data_dir: &Path) -> Result<(), String> {
     let hash = builtin_plugins_hash();
     let plugins_dir = data_dir

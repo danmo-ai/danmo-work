@@ -182,7 +182,7 @@ brew install --cask danmo-work
     projects/…
 ```
 
-旧 Go 工作区（`work.db` / `history.db`）可用 `WORK_RUN_STARTUP_MIGRATION=1` 做一次性迁移；旧 LLM Key 与 provider 别名不会导入。
+旧版工作区（`work.db` / `history.db`）可用 `WORK_RUN_STARTUP_MIGRATION=1` 做一次性迁移；旧 LLM Key 与 provider 别名不会导入。
 
 ### 从源码运行
 

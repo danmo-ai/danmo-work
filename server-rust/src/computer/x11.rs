@@ -1063,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn x11_parsers_match_go_behavior() {
+    fn x11_parsers_behavior() {
         let out = "0x03a00007  0 1234 10 20 800 600 firefox.Firefox Example Page\n";
         let windows = parse_wmctrl(out, "example");
         assert_eq!(windows.len(), 1);
@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn x11_shared_commands_follow_go_semantics() {
+    async fn x11_shared_commands_semantics() {
         let runner = Arc::new(RecordingRunner {
             outputs: Mutex::new(std::collections::VecDeque::from([
                 Ok("WINDOW=1\nX=10\nY=20\nWIDTH=30\nHEIGHT=40\n".into()),

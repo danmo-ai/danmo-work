@@ -17,7 +17,7 @@ const STANDARD_NO_PAD: GeneralPurpose = GeneralPurpose::new(
 
 const MAX_IMAGE_BYTES: usize = 10 << 20;
 
-fn go_base64_error(error: &base64::DecodeError) -> String {
+fn base64_error_text(error: &base64::DecodeError) -> String {
     match error {
         base64::DecodeError::InvalidByte(offset, _)
         | base64::DecodeError::InvalidLastSymbol(offset, _) => {
@@ -95,7 +95,7 @@ pub(crate) fn normalize_user_attachments(
             .map_err(|error| {
                 format!(
                     "attachments[{index}]: invalid base64: {}",
-                    go_base64_error(&error)
+                    base64_error_text(&error)
                 )
             })?;
         if raw.is_empty() {

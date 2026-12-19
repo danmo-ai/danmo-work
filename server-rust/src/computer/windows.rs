@@ -603,7 +603,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_helpers_match_go_behavior() {
+    fn windows_helpers_behavior() {
         let output = "123\t77\t10\t20\t800\t600\tExample Window\r\n";
         let windows = parse_windows_windows(output, "example");
         assert_eq!(windows.len(), 1);

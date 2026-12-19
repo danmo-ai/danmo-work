@@ -768,11 +768,11 @@ fn sanitize_kind(kind: Kind, value: &Value, owner: &str, path: &str) -> Result<V
                 Err(field_error(kind_name(value), owner, path, "string"))
             }
         }
-        Kind::NamedStr(go_type) => {
+        Kind::NamedStr(schema_type) => {
             if value.is_string() {
                 Ok(value.clone())
             } else {
-                Err(field_error(kind_name(value), owner, path, go_type))
+                Err(field_error(kind_name(value), owner, path, schema_type))
             }
         }
         Kind::SliceStr => {
@@ -836,9 +836,9 @@ fn sanitize_kind(kind: Kind, value: &Value, owner: &str, path: &str) -> Result<V
             }
             Ok(Value::Object(out))
         }
-        Kind::Struct(schema, go_type) => {
+        Kind::Struct(schema, schema_type) => {
             let Some(object) = value.as_object() else {
-                return Err(field_error(kind_name(value), owner, path, go_type));
+                return Err(field_error(kind_name(value), owner, path, schema_type));
             };
             Ok(Value::Object(sanitize_object(schema, object, path)?))
         }

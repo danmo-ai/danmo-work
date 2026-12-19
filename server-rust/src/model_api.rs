@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    json::{GoQuery, Json},
+    json::{FirstValueQuery, Json},
     model_auth::ProviderAuthMethod,
     model_catalog::{CatalogProvider, ModelCatalog, ModelCatalogError},
     model_provider::merge_catalog_models,
@@ -134,7 +134,7 @@ pub struct ModelCatalogModelsResponse {
 
 pub(crate) async fn list_model_providers(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<ModelScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<ModelScopeQuery>,
 ) -> Result<Json<ModelProvidersResponse>, ApiError> {
     let settings = model_settings(&state)?;
     let values = settings.get(query.scope()).await?;
@@ -343,7 +343,7 @@ pub(crate) async fn set_model_enabled(
 
 pub(crate) async fn list_enabled_models(
     State(state): State<AppState>,
-    GoQuery(query): GoQuery<ModelScopeQuery>,
+    FirstValueQuery(query): FirstValueQuery<ModelScopeQuery>,
 ) -> Result<Json<Vec<EnabledModel>>, ApiError> {
     Ok(Json(
         model_settings(&state)?
@@ -713,7 +713,7 @@ mod tests {
                 .as_deref(),
             Some("top-secret")
         );
-        let models = list_enabled_models(State(state), GoQuery(ModelScopeQuery::default()))
+        let models = list_enabled_models(State(state), FirstValueQuery(ModelScopeQuery::default()))
             .await
             .unwrap()
             .0;

@@ -58,7 +58,7 @@ pub enum SecretStoreError {
     Base64(#[from] base64::DecodeError),
 }
 
-/// Encrypted work.db secret store compatible with the Go `secrets` table
+/// Encrypted work.db secret store compatible with the legacy `secrets` table
 /// (AES-256-GCM, base64(nonce || ciphertext), key derived from WORK_SECRET_KEY or machine+home).
 #[derive(Clone)]
 pub struct WorkSecretStore {
