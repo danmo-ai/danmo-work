@@ -49,7 +49,7 @@ native_build_backend() {
   echo "==> Building Rust backend sidecar (version $version)"
   ( cd "$DQ_ROOT/server-rust" && \
       CARGO_TARGET_DIR="$DQ_ROOT/server-rust/target" \
-      DANMO_APP_VERSION="$version" cargo +1.100.1 build --release --offline )
+      DANMO_APP_VERSION="$version" cargo +1.100.1 build --release --locked )
   local built="$DQ_ROOT/server-rust/target/release/danmo-work-server"
   [[ "$out_name" == *".exe" ]] && built="${built}.exe"
   [[ -f "$built" ]] || { echo "ERROR: Rust backend binary missing: $built" >&2; exit 1; }
