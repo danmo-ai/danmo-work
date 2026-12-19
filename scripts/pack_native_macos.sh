@@ -235,7 +235,8 @@ ARCH_LABEL="$(uname -m)"
 DMG_NAME="Danmo.Work_${VERSION}_${ARCH_LABEL}.dmg"
 DMG_PATH="$DMG_DIR/$DMG_NAME"
 echo "==> Creating DMG: $DMG_NAME"
-hdiutil create -volname "$APP_DISPLAY" -srcfolder "$DMG_STAGING" -ov -format UDBZ "$DMG_PATH"
+# ULMO (LZMA) compresses ~10% better than UDBZ (bzip2); needs macOS 10.15+ (we target 11.0).
+hdiutil create -volname "$APP_DISPLAY" -srcfolder "$DMG_STAGING" -ov -format ULMO "$DMG_PATH"
 rm -rf "$DMG_STAGING"
 
 if [[ "$NOTARIZED" == 1 ]]; then
