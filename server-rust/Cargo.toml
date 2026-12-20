@@ -1,6 +1,6 @@
 [package]
 name = "danmo-work-server"
-version = "0.9.88"
+version = "0.9.89"
 edition = "2021"
 rust-version = "1.100"
 license = "MIT"
