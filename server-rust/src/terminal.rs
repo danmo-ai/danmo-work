@@ -4,7 +4,7 @@ use agent_core::ToolContext;
 use agent_runtime::{RunError, ToolApprovalRequirement, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -623,8 +623,8 @@ mod tests {
         let (_temp, projects, id) = projects();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
             vec![
-                llm_client::ChatResponse {
-                    tool_calls: vec![llm_client::ToolCall::new(
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
                         "shell-approved",
                         "exec_shell",
                         json!({"command":"printf approved"}),
@@ -691,8 +691,8 @@ mod tests {
     async fn cancelling_approval_expires_it_and_prevents_late_decision() {
         let (_temp, projects, id) = projects();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
-            vec![llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            vec![model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "shell-cancelled",
                     "exec_shell",
                     json!({"command":"printf should-not-run"}),

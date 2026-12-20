@@ -4,7 +4,7 @@ use agent_core::ToolContext;
 use agent_runtime::{RunError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -212,7 +212,7 @@ mod tests {
     }
 
     fn manager(
-        responses: Vec<llm_client::ChatResponse>,
+        responses: Vec<model_client::ChatResponse>,
     ) -> (ProductManager, Arc<ProductStore>, EmbeddedAgent) {
         let provider = Arc::new(TraceChatProvider::with_responses(responses));
         let agent = EmbeddedAgent::new(
@@ -230,8 +230,8 @@ mod tests {
     #[tokio::test]
     async fn ask_user_waits_for_product_answer_and_projects_pending_and_completion() {
         let (manager, store, agent) = manager(vec![
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "ask-1",
                     "ask_user",
                     json!({"question":"Choose one","options":["A","B"],"defaultOption":"A"}),
@@ -287,8 +287,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_ask_user_removes_waiter_and_rejects_late_answer() {
-        let (manager, store, agent) = manager(vec![llm_client::ChatResponse {
-            tool_calls: vec![llm_client::ToolCall::new(
+        let (manager, store, agent) = manager(vec![model_client::ChatResponse {
+            tool_calls: vec![model_client::ToolCall::new(
                 "ask-cancel",
                 "ask_user",
                 json!({"question":"Wait"}),

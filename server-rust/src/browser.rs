@@ -18,7 +18,7 @@ use base64::Engine;
 use danmo_agent::{AgentError, EmbeddedAgent};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use llm_client::{ContentPart, ImageSource, Tool};
+use model_client::{ContentPart, ImageSource, Tool};
 use reqwest::Url;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -336,6 +336,11 @@ impl BrowserManager {
         let mut child = tokio::process::Command::new(&executable)
             .arg("--headless=new")
             .arg("--disable-gpu")
+            // Use an in-memory mock keychain so macOS never blocks on a Safe
+            // Storage authorization prompt (which stalls navigation until the
+            // CDP timeout). The agent browser uses a throwaway user-data-dir,
+            // so encrypted cookie persistence is not needed.
+            .arg("--use-mock-keychain")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-background-networking")

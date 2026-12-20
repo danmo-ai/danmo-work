@@ -622,8 +622,8 @@ mod tests {
         skills.set_home_dirs(vec![home]);
         let chat = std::sync::Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
             vec![
-                llm_client::ChatResponse {
-                    tool_calls: vec![llm_client::ToolCall::new(
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
                         "read-id",
                         "read_skill",
                         serde_json::json!({"path":"{danmo_work_home}/skills/demo"}),

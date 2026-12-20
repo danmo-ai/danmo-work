@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::model_metadata::{ModelsDevV2Adapter, ModelsDevV2Input};
-use llm_client::{ResolveOptions, ResolvedModel, Resolver};
+use model_client::{ResolveOptions, ResolvedModel, Resolver};
 use reqwest::{header::ETAG, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,7 +30,7 @@ pub enum ModelCatalogError {
     #[error("catalog JSON error: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    Llm(#[from] llm_client::Error),
+    Llm(#[from] model_client::Error),
 }
 
 #[derive(Debug, Clone)]

@@ -9,7 +9,7 @@ use agent_core::ToolContext;
 use agent_runtime::{RunError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

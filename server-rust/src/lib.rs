@@ -27,6 +27,7 @@ pub mod migration;
 pub mod model_api;
 pub mod model_auth;
 pub mod model_catalog;
+pub mod model_dialect;
 pub mod model_metadata;
 pub mod model_provider;
 pub mod model_settings;
@@ -355,10 +356,6 @@ impl AppState {
             .route(
                 "/api/v1/models",
                 axum::routing::get(model_api::list_enabled_models),
-            )
-            .route(
-                "/api/v1/model-dialects",
-                axum::routing::get(model_api::list_model_dialects),
             )
             .route(
                 "/api/v1/search/config",
@@ -2926,8 +2923,8 @@ mod tests {
     async fn product_ask_user_http_closed_loop() {
         let provider = std::sync::Arc::new(
             agent_runtime::trace::TraceChatProvider::with_responses(vec![
-                llm_client::ChatResponse {
-                    tool_calls: vec![llm_client::ToolCall::new(
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
                         "ask-http",
                         "ask_user",
                         serde_json::json!({"question":"Pick","options":["A","B"]}),

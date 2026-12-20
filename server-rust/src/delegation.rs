@@ -5,7 +5,7 @@ use agent_core::{SubmitRun, TurnPathEntry};
 use agent_runtime::{RunError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent, WeakEmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -559,8 +559,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let agents = agents(&temp, "  - tool_id: read_file\n    risk_level: low\n");
         let provider = Arc::new(TraceChatProvider::with_responses(vec![
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "delegate-1",
                     "delegate_agent",
                     json!({"agent_id":"worker","goal":"investigate","context":"details"}),
@@ -684,8 +684,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let agents = agents(&temp, "  - tool_id: wait\n    risk_level: low\n");
         let provider = Arc::new(TraceChatProvider::with_responses(vec![
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "delegate-cancel",
                     "delegate_agent",
                     json!({"agent_id":"worker","goal":"wait"}),
@@ -879,16 +879,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let agents = agents(&temp, "");
         let provider = Arc::new(TraceChatProvider::with_responses(vec![
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "delegate-ask",
                     "delegate_agent",
                     json!({"agent_id":"worker","goal":"ask child"}),
                 )],
                 ..Default::default()
             },
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "child-ask",
                     "ask_user",
                     json!({"question":"Child question"}),

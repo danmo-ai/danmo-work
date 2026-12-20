@@ -1922,7 +1922,7 @@ fn estimate_args_bytes(value: &Value) -> usize {
 
 fn usable_context_tokens(
     config: &SessionCompactionConfig,
-    profile: &llm_types::ModelProfile,
+    profile: &model_types::ModelProfile,
 ) -> u64 {
     let window = if profile.context_window > 0 {
         profile.context_window
@@ -1950,7 +1950,7 @@ fn should_compact(
     turn_count: usize,
     token_estimate: usize,
     max_prompt_tokens: u64,
-    profile: &llm_types::ModelProfile,
+    profile: &model_types::ModelProfile,
     checkpoint: Option<&agent_core::AgentCheckpoint>,
 ) -> bool {
     if !config.enabled {
@@ -2568,7 +2568,7 @@ mod tests {
             3,
             0,
             0,
-            &llm_types::ModelProfile::default(),
+            &model_types::ModelProfile::default(),
             None
         ));
         assert!(!should_compact(
@@ -2576,7 +2576,7 @@ mod tests {
             2,
             0,
             0,
-            &llm_types::ModelProfile::default(),
+            &model_types::ModelProfile::default(),
             None
         ));
         assert!(should_compact(
@@ -2584,7 +2584,7 @@ mod tests {
             1,
             0,
             200_000,
-            &llm_types::ModelProfile::default(),
+            &model_types::ModelProfile::default(),
             None
         ));
         assert!(!should_compact(
@@ -2592,7 +2592,7 @@ mod tests {
             100,
             0,
             1_000,
-            &llm_types::ModelProfile::default(),
+            &model_types::ModelProfile::default(),
             None
         ));
         let checkpoint = agent_core::AgentCheckpoint {
@@ -2604,7 +2604,7 @@ mod tests {
             6,
             0,
             0,
-            &llm_types::ModelProfile::default(),
+            &model_types::ModelProfile::default(),
             Some(&checkpoint)
         ));
         assert!(should_compact(
@@ -2612,7 +2612,7 @@ mod tests {
             7,
             0,
             0,
-            &llm_types::ModelProfile::default(),
+            &model_types::ModelProfile::default(),
             Some(&checkpoint)
         ));
     }

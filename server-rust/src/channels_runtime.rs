@@ -6194,7 +6194,7 @@ mod tests {
     use agent_runtime::{RunError, ToolHandler, ToolResult};
     use agent_tool_registry::{ToolCatalog, ToolDescriptor};
     use danmo_agent::{AgentError, EmbeddedAgent, ProviderPreparation, RunProviderFactory};
-    use llm_client::{ChatResponse, Tool, ToolCall};
+    use model_client::{ChatResponse, Tool, ToolCall};
     use tokio_util::sync::CancellationToken;
 
     struct Factory {

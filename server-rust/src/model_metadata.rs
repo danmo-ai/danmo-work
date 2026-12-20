@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use llm_client::{metadata::*, Effort, Error, Result};
+use model_client::{metadata::*, Effort, Error, Result};
 
 #[derive(Debug, Clone)]
 pub struct ModelsDevV2Input {

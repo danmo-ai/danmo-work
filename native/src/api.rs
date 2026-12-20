@@ -316,8 +316,6 @@ pub struct ModelProviderDto {
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
-    pub default_protocol_dialect: String,
-    #[serde(default)]
     pub models: Vec<ProviderModelDto>,
 }
 
@@ -329,11 +327,9 @@ pub struct ProviderModelDto {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub protocol_dialect: String,
-    #[serde(default)]
     pub upstream_model_id: String,
     #[serde(default)]
-    pub generation: llm_types::GenerationOptions,
+    pub generation: model_types::GenerationOptions,
     #[serde(default)]
     pub overrides: ModelOverrideDto,
 }
@@ -2116,7 +2112,6 @@ pub struct ModelProviderInput<'a> {
     pub base_url: &'a str,
     pub api_key: &'a str,
     pub models: &'a [ProviderModelDto],
-    pub default_protocol_dialect: &'a str,
 }
 
 impl ModelProviderInput<'_> {
@@ -2135,10 +2130,6 @@ impl ModelProviderInput<'_> {
         }
         if !self.api_key.trim().is_empty() {
             body["apiKey"] = serde_json::Value::String(self.api_key.trim().to_owned());
-        }
-        if !self.default_protocol_dialect.trim().is_empty() {
-            body["defaultProtocolDialect"] =
-                serde_json::Value::String(self.default_protocol_dialect.trim().to_owned());
         }
         body
     }

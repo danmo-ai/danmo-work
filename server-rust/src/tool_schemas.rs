@@ -8,7 +8,7 @@ use agent_runtime::{RunError, ToolApprovalRequirement, ToolHandler, ToolResult};
 use agent_tool_registry::ToolDescriptor;
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;

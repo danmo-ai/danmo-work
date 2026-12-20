@@ -7,7 +7,7 @@ use agent_core::ToolContext;
 use agent_runtime::{RunError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -785,8 +785,8 @@ mod tests {
     #[tokio::test]
     async fn agent_table_tools_receive_project_scope_and_execute_locally() {
         let provider = Arc::new(TraceChatProvider::with_responses(vec![
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "upsert-id",
                     "table_upsert",
                     json!({
@@ -795,8 +795,8 @@ mod tests {
                 )],
                 ..Default::default()
             },
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "get-id",
                     "table_get",
                     json!({

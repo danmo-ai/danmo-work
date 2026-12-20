@@ -7,7 +7,7 @@ use agent_runtime::{RunError, ToolApprovalRequirement, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use base64::Engine;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::{ContentPart, ImageSource, Tool};
+use model_client::{ContentPart, ImageSource, Tool};
 use regex::Regex;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, LOCATION};
 use reqwest::{Method, Url};

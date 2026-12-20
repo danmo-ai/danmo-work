@@ -154,7 +154,6 @@ pub(crate) const ROUTES: &[(&str, &[&str])] = &[
     ("/api/v1/model-catalog/providers/{id}/refresh", &["POST"]),
     ("/api/v1/model-catalog/refresh", &["POST"]),
     ("/api/v1/models", &["GET"]),
-    ("/api/v1/model-dialects", &["GET"]),
     ("/api/v1/agent/providers/fetch-models", &["POST"]),
     ("/api/v1/agent/providers/{provider}/fetch-models", &["POST"]),
     ("/api/v1/agent/providers/{provider}/models", &["GET"]),

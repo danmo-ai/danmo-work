@@ -737,16 +737,16 @@ mod tests {
         .unwrap();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
             vec![
-                llm_client::ChatResponse {
-                    tool_calls: vec![llm_client::ToolCall::new(
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
                         "read-note",
                         "read_file",
                         json!({"path":"note.txt"}),
                     )],
                     ..Default::default()
                 },
-                llm_client::ChatResponse {
-                    tool_calls: vec![llm_client::ToolCall::new(
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
                         "write-note",
                         "write",
                         json!({"path":"note.txt","content":"new\n"}),

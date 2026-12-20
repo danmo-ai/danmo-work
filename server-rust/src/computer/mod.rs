@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use axum::extract::State;
 use base64::Engine;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::{ContentPart, ImageSource, Tool};
+use model_client::{ContentPart, ImageSource, Tool};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;

@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use danmo_agent::{AgentError, ProviderPreparation, RunProviderFactory};
-use llm_client::{
+use model_client::{
     dialect::MaxTokensField, metadata::ProviderModelMetadata, AuthStyle, Credential, LlmClient,
     Protocol, RetryPolicy,
 };
-use llm_types::{ChatRequest, ChatResponse, GenerationOptions, ModelProfile};
+use model_types::{ChatRequest, ChatResponse, GenerationOptions, ModelProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -91,7 +91,7 @@ impl RunProviderFactory for WorkRunProviderFactory {
                 connection.enterprise_url.as_deref().unwrap_or_default(),
             )?;
         }
-        let mut resolved = llm_client::Resolver::builtin()
+        let mut resolved = model_client::Resolver::builtin()
             .resolve_metadata(metadata.clone(), options)
             .map_err(|error| AgentError::Provider(error.to_string()))?;
         if resolved.protocol == Protocol::OpenAiChat {

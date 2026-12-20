@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use agent_core::{AgentAttachment, RunResolveContext};
 use danmo_agent::SteerFactory;
-use llm_client::Message;
+use model_client::Message;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 

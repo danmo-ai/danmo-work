@@ -194,7 +194,7 @@ danmo-work/
 | Entry | `server-rust/src/main.rs`、`native/` | HTTP API / Native UI |
 | Services | `server-rust/src/` | 会话、项目、Agent、技能、审批、MCP、配置、**Channel** |
 | Runtime | `danmo-agent` crates | Agent Loop、Tool 执行、权限、压缩、输出硬上限 |
-| Adapters | `server-rust/src/`、`danmo-agent/crates/llm-client` | LLM、IM 通道（飞书 / QQ / 微信 / 企微）、配置加载 |
+| Adapters | `server-rust/src/`、`danmo-agent/crates/model-client` | LLM、IM 通道（飞书 / QQ / 微信 / 企微）、配置加载 |
 | Store | SQLite（work / history / store / agent DB） | 元数据、Turn Log、Checkpoint、channel_bindings |
 
 ---
@@ -278,7 +278,7 @@ Doom-loop 检测、权限门禁、审批阻塞、`ask_user` 阻塞均在此层�
 
 #### 6.3.2 Tool-call 参数 JSON 修复
 
-OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义引号、裸换行写进 `arguments`，严格 JSON 解析会整次 Chat 失败。`llm-client` 在严格解析失败后走 best-effort JSON 修复（转义字符串内裸引号/控制字符、去尾逗号、补全截断括号），再失败才报错。
+OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义引号、裸换行写进 `arguments`，严格 JSON 解析会整次 Chat 失败。`model-client` 在严格解析失败后走 best-effort JSON 修复（转义字符串内裸引号/控制字符、去尾逗号、补全截断括号），再失败才报错。
 
 ### 6.4 核心服务
 

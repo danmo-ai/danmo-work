@@ -35,8 +35,8 @@ sha2 = "0.10"
 zip = "2"
 danmo-agent = { path = "../../danmo-agent/crates/agent" }
 danmo-office = { path = "../../danmo-ui/crates/danmo-office" }
-llm-client = { path = "../../danmo-agent/crates/llm-client" }
-llm-types = { path = "../../danmo-agent/crates/llm-types" }
+model-client = { path = "../../danmo-agent/crates/model-client" }
+model-types = { path = "../../danmo-agent/crates/model-types" }
 futures-core = "0.3"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

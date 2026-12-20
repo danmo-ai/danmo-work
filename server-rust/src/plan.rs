@@ -4,7 +4,7 @@ use agent_core::ToolContext;
 use agent_runtime::{RunError, ToolHandler, ToolResult};
 use async_trait::async_trait;
 use danmo_agent::{AgentError, EmbeddedAgent};
-use llm_client::Tool;
+use model_client::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -437,8 +437,8 @@ mod tests {
     #[tokio::test]
     async fn create_plan_publishes_plan_and_todos_through_tool_stream() {
         let provider = Arc::new(TraceChatProvider::with_responses(vec![
-            llm_client::ChatResponse {
-                tool_calls: vec![llm_client::ToolCall::new(
+            model_client::ChatResponse {
+                tool_calls: vec![model_client::ToolCall::new(
                     "plan-id",
                     "create_plan",
                     json!({

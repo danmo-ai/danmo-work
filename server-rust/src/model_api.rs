@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use llm_types::GenerationOptions;
+use model_types::GenerationOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -26,7 +26,6 @@ use crate::{
 pub struct ModelProviderModelDto {
     pub name: String,
     pub enabled: bool,
-    pub protocol_dialect: String,
     pub upstream_model_id: String,
     pub overrides: crate::model_settings::ModelOverride,
     pub generation: GenerationOptions,
@@ -35,7 +34,7 @@ impl From<ModelProviderModelDto> for ModelSetting {
     fn from(value: ModelProviderModelDto) -> Self {
         Self {
             enabled: value.enabled,
-            dialect: Some(value.protocol_dialect).filter(|value| !value.trim().is_empty()),
+            dialect: None,
             upstream_model_id: Some(value.upstream_model_id)
                 .filter(|value| !value.trim().is_empty()),
             overrides: value.overrides,
@@ -56,7 +55,6 @@ pub struct ModelProviderDto {
     pub api_key: Option<String>,
     pub has_api_key: bool,
     pub base_url: String,
-    pub default_protocol_dialect: String,
     pub upstream_model_id: String,
     pub auth_style: String,
     pub auth_method: String,
@@ -98,7 +96,6 @@ pub struct UpsertModelProviderRequest {
     pub api_key: String,
     /// Optional wire protocol override; catalog resolution is the default.
     pub protocol: String,
-    pub default_protocol_dialect: String,
     pub upstream_model_id: String,
     pub auth_style: String,
     pub auth_method: String,
@@ -238,7 +235,6 @@ pub(crate) async fn upsert_model_provider(
             base_url: nonempty(&request.base_url),
             secret_ref,
             protocol: nonempty(&request.protocol),
-            dialect: nonempty(&request.default_protocol_dialect),
             upstream_model_id: nonempty(&request.upstream_model_id),
             auth_style: nonempty(&request.auth_style),
             auth_method: nonempty(&auth_method),
@@ -417,16 +413,6 @@ pub(crate) async fn refresh_provider_catalog_models(
     }))
 }
 
-pub(crate) async fn list_model_dialects() -> Json<Vec<Value>> {
-    let mut values = llm_client::Resolver::builtin()
-        .dialects()
-        .specs()
-        .map(|spec| json!({"id":spec.id.as_str(),"protocol":spec.protocol.as_str()}))
-        .collect::<Vec<_>>();
-    values.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
-    Json(values)
-}
-
 async fn catalog_models_response(
     state: &AppState,
     provider: String,
@@ -513,7 +499,6 @@ fn provider_dto(id: &str, provider: &ProviderSettings) -> ModelProviderDto {
         .map(|(name, model)| ModelProviderModelDto {
             name: name.clone(),
             enabled: model.enabled,
-            protocol_dialect: model.dialect.clone().unwrap_or_default(),
             upstream_model_id: model.upstream_model_id.clone().unwrap_or_default(),
             overrides: model.overrides.clone(),
             generation: model.generation.clone(),
@@ -532,7 +517,6 @@ fn provider_dto(id: &str, provider: &ProviderSettings) -> ModelProviderDto {
         api_key: None,
         has_api_key: provider.connection.secret_ref.is_some(),
         base_url: provider.connection.base_url.clone().unwrap_or_default(),
-        default_protocol_dialect: provider.connection.dialect.clone().unwrap_or_default(),
         upstream_model_id: provider
             .connection
             .upstream_model_id
@@ -598,9 +582,6 @@ fn model_dtos(
             ModelProviderModelDto {
                 name,
                 enabled: current.map(|model| model.enabled).unwrap_or(false),
-                protocol_dialect: current
-                    .and_then(|model| model.dialect.clone())
-                    .unwrap_or_default(),
                 upstream_model_id: current
                     .and_then(|model| model.upstream_model_id.clone())
                     .unwrap_or_default(),
