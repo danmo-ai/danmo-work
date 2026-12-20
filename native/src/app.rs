@@ -567,7 +567,6 @@ pub struct NativeApp {
     provider_model_filter: String,
     provider_suggested_base_url: String,
     provider_existing_key: String,
-    provider_default_dialect: String,
     provider_models_busy: bool,
     provider_model_input: String,
     provider_refreshing: Option<String>,
@@ -718,6 +717,11 @@ pub struct NativeApp {
     right_maximized: bool,
     right_tab: usize,
     right_tabs: Vec<usize>,
+    /// Previous frame's centre+right row width. A change (window resize, rail
+    /// drag, zoom) shifts the right panel so the centre keeps its width.
+    last_row_width: Option<f32>,
+    /// Dragged right-panel width per tab, persisted in `native-ui.json`.
+    right_widths: HashMap<usize, f32>,
     web: Option<danmo_webview::WebViewPanel>,
     embedded_views: Option<eframe::EmbeddedViews>,
     palette: CommandPaletteState,
@@ -839,7 +843,6 @@ impl NativeApp {
             provider_model_filter: String::new(),
             provider_suggested_base_url: String::new(),
             provider_existing_key: String::new(),
-            provider_default_dialect: String::new(),
             provider_models_busy: false,
             provider_model_input: String::new(),
             provider_refreshing: None,
@@ -983,6 +986,8 @@ impl NativeApp {
             right_maximized: false,
             right_tab: TAB_PLAN,
             right_tabs: vec![TAB_PLAN],
+            last_row_width: None,
+            right_widths: HashMap::new(),
             web: None,
             embedded_views: None,
             palette: CommandPaletteState::new(),
@@ -4331,6 +4336,12 @@ impl NativeApp {
             self.apply_reduce_motion(&ctx);
             self.session_view = prefs.session_view;
             self.traj_fold_tools = prefs.fold_tools;
+            self.right_widths = prefs
+                .right_widths
+                .iter()
+                .filter(|(tab, width)| **tab <= TAB_BROWSER && width.is_finite() && **width > 0.0)
+                .map(|(tab, width)| (*tab, *width))
+                .collect();
             self.prefs_saved = prefs;
         }
         self.drain();
@@ -5059,10 +5070,46 @@ impl NativeApp {
             // centre keeps its reading width and the right panel takes the rest.
             let available_width = root.available_rect_before_wrap().width();
             let panel_maximized = self.right_maximized && self.inspector_open;
+            let (default_width, normal_min, normal_max) =
+                right_panel_widths(available_width, self.right_tab);
+            // egui's Panel prefers its stored PanelState over default_size on
+            // every frame after the first, so a window/rail/zoom resize would
+            // otherwise freeze the right panel and let the centre column
+            // absorb the whole change. Shift the stored width by the row-width
+            // delta so the centre keeps its reading width (764pt default, or
+            // the user's dragged width) and the right panel takes the rest.
+            // Panel::right below receives an already-persistent id as its salt,
+            // so the stored PanelState lives under the doubly-scoped id.
+            let normal_id = root.make_persistent_id(root.make_persistent_id((
+                "native-right-panel",
+                self.right_tab,
+                false,
+            )));
+            if let Some(prev) = self.last_row_width {
+                let delta = available_width - prev;
+                if delta.abs() > 0.01 {
+                    if let Some(state) = egui::PanelState::load(&ctx, normal_id) {
+                        let width =
+                            (state.outer_rect.width() + delta).clamp(normal_min, normal_max);
+                        let mut rect = state.outer_rect;
+                        rect.set_width(width);
+                        ctx.data_mut(|d| {
+                            d.insert_persisted(normal_id, egui::PanelState { outer_rect: rect });
+                        });
+                    }
+                }
+            }
+            self.last_row_width = Some(available_width);
             let (panel_width, panel_min, panel_max) = if panel_maximized {
                 (available_width, available_width, available_width)
             } else {
-                right_panel_widths(available_width, self.right_tab)
+                let width = self
+                    .right_widths
+                    .get(&self.right_tab)
+                    .copied()
+                    .filter(|width| width.is_finite() && *width > 0.0)
+                    .unwrap_or(default_width);
+                (width, normal_min, normal_max)
             };
             let mut panel_open = self.inspector_open;
             // Per-tab panel ids keep each tab's dragged width and default separate.
@@ -5224,6 +5271,24 @@ impl NativeApp {
                 }
             });
             self.inspector_open = panel_open;
+            // Remember user-dragged widths per tab so they survive restarts.
+            // Only drags count: defaults and resize corrections must stay
+            // recomputed from the window size on the next launch. The release
+            // frame stores the final dragged width into PanelState.
+            if self.inspector_open && !panel_maximized {
+                let resize_id = normal_id.with("__resize");
+                let dragged = ctx
+                    .read_response(resize_id)
+                    .is_some_and(|response| response.dragged() || response.drag_stopped());
+                if dragged {
+                    if let Some(state) = egui::PanelState::load(&ctx, normal_id) {
+                        let width = state.outer_rect.width();
+                        if width.is_finite() && width > 0.0 {
+                            self.right_widths.insert(self.right_tab, width);
+                        }
+                    }
+                }
+            }
         }
         let mut computer_open = self.computer_window;
         let (desktop_w, desktop_h) = self
@@ -6822,6 +6887,7 @@ impl NativeApp {
             theme_id: self.theme_id.to_owned(),
             theme_scheme: Some(self.theme_scheme.name().to_owned()),
             theme_dark: self.theme_dark,
+            right_widths: self.right_widths.clone(),
             zoom_percent: self.zoom_percent,
             reduce_motion: self.reduce_motion,
         };
@@ -10786,11 +10852,6 @@ impl NativeApp {
                             .truncate(),
                         );
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(protocol_label(&config.default_protocol_dialect))
-                                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                    .color(theme.palette.label_quaternary),
-                            );
                             Badge::new(crate::i18n::fill(
                                 t!("{enabled_count} 个可用模型"),
                                 &[("enabled_count", enabled_count.to_string())],
@@ -11007,7 +11068,6 @@ impl NativeApp {
         self.provider_model_filter.clear();
         self.provider_suggested_base_url.clear();
         self.provider_existing_key.clear();
-        self.provider_default_dialect.clear();
         self.provider_model_input.clear();
         self.provider_models_busy = false;
     }
@@ -11041,7 +11101,6 @@ impl NativeApp {
         } else {
             String::new()
         };
-        self.provider_default_dialect = config.default_protocol_dialect;
         self.provider_stage = ProviderStage::Connect;
         self.provider_open = true;
     }
@@ -11088,7 +11147,6 @@ impl NativeApp {
         }
         let provider_id = self.provider_config_id.clone();
 
-        let dialect = self.provider_default_dialect.clone();
         let existing_models = self.provider_models.clone();
         let has_api_key = !api_key.is_empty() || !self.provider_existing_key.is_empty();
         self.provider_error = None;
@@ -11103,7 +11161,6 @@ impl NativeApp {
                 account: String::new(),
                 enterprise_url: String::new(),
                 base_url,
-                default_protocol_dialect: dialect,
                 models: existing_models,
                 ..Default::default()
             };
@@ -11134,7 +11191,6 @@ impl NativeApp {
                 base_url: &base_url,
                 api_key: &api_key,
                 models: &existing_models,
-                default_protocol_dialect: &dialect,
             };
             let message = match api.save_model_provider(&provider_id, &input) {
                 Ok(saved) => match api.fetch_catalog_models(&provider) {
@@ -11165,7 +11221,6 @@ impl NativeApp {
         }
         let (provider, name, base_url, _) = self.provider_form.clone();
         let provider_id = self.provider_config_id.clone();
-        let dialect = self.provider_default_dialect.clone();
         let models = self.provider_models.clone();
         if !self.network {
             if let Some(config) = self
@@ -11194,7 +11249,6 @@ impl NativeApp {
                 base_url: &base_url,
                 api_key: "",
                 models: &models,
-                default_protocol_dialect: &dialect,
             };
             let message = match api.save_model_provider(&provider_id, &input) {
                 Ok(_) => Loaded::ProviderSaved {
@@ -18531,16 +18585,6 @@ fn right_tab_label(tab: usize) -> &'static str {
     }
 }
 
-fn protocol_label(dialect: &str) -> &'static str {
-    match dialect {
-        "anthropic" => "Anthropic Messages",
-        "openai" | "openai-chat" => "OpenAI Chat Completions",
-        "openai-responses" => "OpenAI Responses",
-        "gemini" => "Gemini GenerateContent",
-        _ => "OpenAI Chat Completions",
-    }
-}
-
 struct SearchProviderMeta {
     value: &'static str,
     label: &'static str,
@@ -19855,11 +19899,21 @@ fn composer_footer_stays_within_composer_card() {
     std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
     let handle = app.clone();
+    let ids: Rc<RefCell<Option<(egui::Id, egui::Id)>>> = Rc::new(RefCell::new(None));
+    let id_cell = ids.clone();
     let mut harness = Harness::builder()
         .with_size([1600.0, 1000.0])
         .build_ui(move |ui| {
             let mut guard = handle.borrow_mut();
             let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            *id_cell.borrow_mut() = Some((
+                ui.make_persistent_id("native-sessions"),
+                ui.make_persistent_id(ui.make_persistent_id((
+                    "native-right-panel",
+                    app.right_tab,
+                    false,
+                ))),
+            ));
             app.show_ui(ui);
         });
     harness.run_steps(6);
@@ -19871,9 +19925,21 @@ fn composer_footer_stays_within_composer_card() {
         card.width() <= 686.0,
         "composer card widened by overflowing child: {card:?}"
     );
+    // The card sits centred in the centre column (rail edge .. right panel
+    // edge), which keeps its 764pt reading target at this window size.
+    let (rail_id, panel_id) = ids.borrow().expect("panel ids");
+    let rail_right = egui::PanelState::load(&harness.ctx, rail_id)
+        .expect("rail state")
+        .outer_rect
+        .right();
+    let panel_left = egui::PanelState::load(&harness.ctx, panel_id)
+        .expect("right panel state")
+        .outer_rect
+        .left();
+    let centre_mid = (rail_right + panel_left) / 2.0;
     assert!(
-        (card.left() + card.right()) / 2.0 > 700.0,
-        "composer card shifted off-centre: {card:?}"
+        ((card.left() + card.right()) / 2.0 - centre_mid).abs() <= 2.0,
+        "composer card shifted off-centre: {card:?} centre_mid={centre_mid}"
     );
     let context = harness
         .query_all_by_label_contains("16.0K / 1.0M")
@@ -19886,6 +19952,140 @@ fn composer_footer_stays_within_composer_card() {
     );
 }
 
+#[test]
+fn window_resize_keeps_centre_reading_width() {
+    use egui_kittest::Harness;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+    let handle = app.clone();
+    let ids: Rc<RefCell<Option<(egui::Id, egui::Id)>>> = Rc::new(RefCell::new(None));
+    let id_cell = ids.clone();
+    let mut harness = Harness::builder()
+        .with_size([1600.0, 1000.0])
+        .build_ui(move |ui| {
+            let mut guard = handle.borrow_mut();
+            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            *id_cell.borrow_mut() = Some((
+                ui.make_persistent_id(ui.make_persistent_id((
+                    "native-right-panel",
+                    app.right_tab,
+                    false,
+                ))),
+                ui.make_persistent_id("native-sessions"),
+            ));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    let (panel_id, rail_id) = ids.borrow().expect("panel ids");
+
+    let panel_width = |harness: &Harness<'_>| {
+        egui::PanelState::load(&harness.ctx, panel_id)
+            .expect("right panel state")
+            .outer_rect
+            .width()
+    };
+    let rail_right = egui::PanelState::load(&harness.ctx, rail_id)
+        .expect("rail state")
+        .outer_rect
+        .right();
+    let panel_left = egui::PanelState::load(&harness.ctx, panel_id)
+        .expect("right panel state")
+        .outer_rect
+        .left();
+    let before = panel_width(&harness);
+    let centre = panel_left - rail_right;
+    assert!(
+        (centre - CENTER_PANEL_TARGET_W).abs() < 2.0,
+        "centre should start at the 764pt reading target: {centre}"
+    );
+
+    // Widen: the right panel absorbs the whole delta, the centre stays put.
+    harness.set_size(egui::Vec2::new(1900.0, 1000.0));
+    harness.run_steps(4);
+    let grown = panel_width(&harness);
+    assert!(
+        (grown - before - 300.0).abs() < 2.0,
+        "right panel must absorb the window delta: before={before} grown={grown}"
+    );
+
+    // Shrink back: the split restores instead of freezing the right panel.
+    harness.set_size(egui::Vec2::new(1600.0, 1000.0));
+    harness.run_steps(4);
+    let restored = panel_width(&harness);
+    assert!(
+        (restored - before).abs() < 2.0,
+        "shrinking back must restore the split: before={before} restored={restored}"
+    );
+}
+
+#[test]
+fn dragged_right_width_persists_per_tab() {
+    use egui_kittest::Harness;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+    let handle = app.clone();
+    let ids: Rc<RefCell<Option<(egui::Id, egui::Id)>>> = Rc::new(RefCell::new(None));
+    let id_cell = ids.clone();
+    let mut harness = Harness::builder()
+        .with_size([1600.0, 1000.0])
+        .build_ui(move |ui| {
+            let mut guard = handle.borrow_mut();
+            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            *id_cell.borrow_mut() = Some((
+                ui.make_persistent_id("native-sessions"),
+                ui.make_persistent_id(ui.make_persistent_id((
+                    "native-right-panel",
+                    app.right_tab,
+                    false,
+                ))),
+            ));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    let (rail_id, panel_id) = ids.borrow().expect("panel ids");
+    let state = |harness: &Harness<'_>| {
+        egui::PanelState::load(&harness.ctx, panel_id).expect("right panel state")
+    };
+    let before = state(&harness).outer_rect.width();
+    let edge = state(&harness).outer_rect.left();
+    assert!(
+        egui::PanelState::load(&harness.ctx, rail_id).is_some(),
+        "rail state"
+    );
+
+    // Drag the splitter 100pt left: the right panel grows, the centre yields.
+    harness.drag_at(egui::pos2(edge, 500.0));
+    harness.step();
+    harness.hover_at(egui::pos2(edge - 100.0, 500.0));
+    harness.step();
+    harness.drop_at(egui::pos2(edge - 100.0, 500.0));
+    harness.run_steps(3);
+    let after = state(&harness).outer_rect.width();
+    assert!(
+        (after - before - 100.0).abs() < 3.0,
+        "splitter drag must resize the panel: before={before} after={after}"
+    );
+    let guard = app.borrow();
+    let a = guard.as_ref().expect("app");
+    let recorded = a.right_widths.get(&a.right_tab).copied();
+    assert!(
+        recorded.is_some_and(|width| (width - after).abs() < 3.0),
+        "dragged width must be recorded for persistence: {recorded:?} after={after}"
+    );
+    assert!(
+        a.prefs_saved
+            .right_widths
+            .get(&a.right_tab)
+            .is_some_and(|width| (width - after).abs() < 3.0),
+        "dragged width must reach the prefs snapshot"
+    );
+}
 #[cfg(test)]
 mod usage_ui_tests {
     use super::*;

@@ -1,5 +1,6 @@
 //! Persisted UI preferences (`~/.danmo-work/native-ui.json`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,10 @@ pub struct Prefs {
     /// still read this field; `theme_scheme` is authoritative.
     #[serde(default = "default_true")]
     pub theme_dark: bool,
+    /// Dragged right-panel outer widths per tab. Tabs without an entry use
+    /// the reading-column default (centre 764pt, right takes the remainder).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub right_widths: HashMap<usize, f32>,
     /// Whole-app zoom, in percent.
     #[serde(default = "default_zoom")]
     pub zoom_percent: u32,
@@ -150,6 +155,7 @@ impl Default for Prefs {
             theme_id: default_theme_id(),
             theme_scheme: Some("system".to_owned()),
             theme_dark: true,
+            right_widths: HashMap::new(),
             zoom_percent: 100,
             reduce_motion: ReduceMotion::System,
         }

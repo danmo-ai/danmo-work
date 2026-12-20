@@ -11,7 +11,7 @@ use danmo_office::{
     CellValue, CsvTable, OfficeDocument, OfficeKind, Presentation, RenderOptions, SlideOutline,
     TextMatch,
 };
-use llm_client::{ContentPart, ImageSource, Tool};
+use model_client::{ContentPart, ImageSource, Tool};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -75,6 +75,29 @@ const CSV_EDIT_OPERATIONS: &[&str] = &[
     "insert_rows",
     "delete_rows",
 ];
+
+/// Per-operation parameter shapes for `office_edit`, shown in the tool
+/// description so the model does not have to discover them through errors.
+/// Keep in sync with `apply_edit` / `apply_csv_edit`.
+const EDIT_PARAMETER_GUIDE: &str = concat!(
+    "Parameters (all indexes 0-based; sheet defaults to 0; range=[top,left,bottom,right] inclusive; rect=[x,y,width,height]): ",
+    "docx index is the paragraph index from office_read paragraphs (table-cell paragraphs included): ",
+    "set_paragraph_text{index,text} (plain single-run paragraphs only); ",
+    "insert_paragraph{index,text,before?,style?} (inserts before/after the block containing index; index==paragraph count with before=false appends at the end); ",
+    "delete_paragraph{index}; set_paragraph_style{index,style}; format_paragraph{index,bold?,italic?,alignment?}. ",
+    "xlsx: edit_cells{cells:[{row,col,input}]} (input starting with '=' is a formula), e.g. {\"type\":\"edit_cells\",\"sheet\":0,\"cells\":[{\"row\":0,\"col\":0,\"input\":\"value\"}]}; ",
+    "paste_tsv{top,left,text}; clear_cells{range}; merge_cells{range}; unmerge_cells{range}; freeze_panes{rows,cols}; unfreeze_panes{}; ",
+    "insert_rows{at,count}; delete_rows{at,count}; insert_columns{at,count}; delete_columns{at,count}; ",
+    "patch_style{range,style:{bold?,italic?,strikethrough?,fontFamily?,fontSize?,textColor?,fillColor?,border?,horizontalAlignment?,verticalAlignment?,textWrapping?,clear?}}; ",
+    "set_number_format{range,format:{type}} where type is automatic|plainText|number|percent|scientific|currency|date|time|custom|increaseDecimal|decreaseDecimal and custom requires pattern, e.g. {\"type\":\"custom\",\"pattern\":\"0.00\"}; ",
+    "undo{}; redo{}. ",
+    "csv: edit_cells{cells:[{row,col,input}]}; paste_tsv{top,left,text}; clear_cells{range}; append_row{row:[values]}; insert_rows{at,count}; delete_rows{at,count}. ",
+    "pptx: set_story_lines{storyId,lines:[strings]}; format_story{storyId,style}; format_story_range{storyId,start,end,style}; align_story{storyId,alignment}; ",
+    "insert_slide{index}; duplicate_slide{index}; delete_slide{index}; move_slide{from,to}; ",
+    "add_text_box{slide?,rect,text}; add_shape{slide?,geometry,rect,fill?}; add_picture{slide?,rect,data (base64),contentType}; ",
+    "set_shape_fill{slide?,shapeId,fill}; set_shape_stroke{slide?,shapeId,color?,widthPt?}; arrange_shape{slide?,shapeId,front?}; ",
+    "move_shape{slide?,shapeId,x,y}; resize_shape{slide?,shapeId,width,height}; remove_shape{slide?,shapeId}; undo{}; redo{}.",
+);
 
 #[derive(Clone, Copy)]
 enum OfficeOperation {
@@ -143,11 +166,12 @@ impl ToolHandler for OfficeToolHandler {
                 (
                     self.name(),
                     format!(
-                        "Batch-edit an existing docx/xlsx/pptx/csv with BetterOffice and atomically save to the original or saveAs path. Operation names are snake_case and family-specific: docx [{}]; xlsx [{}]; pptx [{}]; csv [{}]. Cells use 0-based numeric row/col with input text, e.g. {{\"type\":\"edit_cells\",\"sheet\":0,\"cells\":[{{\"row\":0,\"col\":0,\"input\":\"value\"}}]}}. Worksheets cannot be added or removed; create a new multi-sheet workbook with office_create instead. PDF and legacy formats are rejected.",
+                        "Batch-edit an existing docx/xlsx/pptx/csv with BetterOffice and atomically save to the original or saveAs path. Operation names are snake_case and family-specific: docx [{}]; xlsx [{}]; pptx [{}]; csv [{}]. Worksheets cannot be added or removed; create a new multi-sheet workbook with office_create instead. PDF and legacy formats are rejected. {}",
                         WORD_EDIT_OPERATIONS.join(", "),
                         SHEET_EDIT_OPERATIONS.join(", "),
                         SLIDES_EDIT_OPERATIONS.join(", "),
                         CSV_EDIT_OPERATIONS.join(", "),
+                        EDIT_PARAMETER_GUIDE,
                     ),
                     vec!["path", "operations"],
                     json!({
@@ -155,7 +179,7 @@ impl ToolHandler for OfficeToolHandler {
                         "saveAs": {"type": "string"},
                         "operations": {
                             "type": "array",
-                            "description": "Ordered operations applied atomically; the first invalid operation fails the whole batch",
+                            "description": "Ordered operations applied atomically; the first invalid operation fails the whole batch. Each item needs type plus the parameters listed in the tool description",
                             "items": {"type": "object", "properties": {"type": {"type": "string", "enum": operation_names}}, "required": ["type"]}
                         }
                     }),
@@ -565,7 +589,11 @@ fn edit_document(
     }
     let mut document = OfficeDocument::open(source).map_err(office_error)?;
     for operation in operations {
-        apply_edit(&mut document, operation)?;
+        let kind = string_arg(operation, "type");
+        apply_edit(&mut document, operation).map_err(|error| match error {
+            RunError::Tool(message) => RunError::Tool(format!("operation \"{kind}\": {message}")),
+            other => other,
+        })?;
     }
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(io_error)?;
@@ -625,7 +653,11 @@ fn edit_csv_document(
     let bytes = std::fs::read(source).map_err(io_error)?;
     let mut rows = read_csv(&bytes, false).map_err(office_error)?.rows;
     for operation in operations {
-        apply_csv_edit(&mut rows, operation)?;
+        let kind = string_arg(operation, "type");
+        apply_csv_edit(&mut rows, operation).map_err(|error| match error {
+            RunError::Tool(message) => RunError::Tool(format!("operation \"{kind}\": {message}")),
+            other => other,
+        })?;
     }
     let output = write_csv(&CsvTable {
         headers: None,
@@ -749,16 +781,20 @@ fn apply_edit(document: &mut OfficeDocument, operation: &Value) -> Result<(), Ru
                     &string_arg(operation, "text"),
                 )
                 .map_err(office_error),
-            "insert_paragraph" => word
-                .insert_paragraph(
+            "insert_paragraph" => {
+                let style = string_arg(operation, "style");
+                word.insert_paragraph_with_style(
                     usize_arg(operation, "index", 0),
                     operation
                         .get("before")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     &string_arg(operation, "text"),
+                    (!style.is_empty()).then_some(style.as_str()),
                 )
-                .map_err(office_error),
+                .map(|_| ())
+                .map_err(office_error)
+            }
             "delete_paragraph" => word
                 .delete_paragraph(usize_arg(operation, "index", 0))
                 .map_err(office_error),
@@ -2082,5 +2118,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn word_insert_paragraph_applies_style_and_appends_at_end() {
+        let (_temp, projects, id, _root) = setup();
+        let context = ToolContext {
+            project_id: id.clone(),
+            ..Default::default()
+        };
+        let edit = OfficeToolHandler {
+            operation: OfficeOperation::Edit,
+            projects: projects.clone(),
+        };
+        let read = OfficeToolHandler {
+            operation: OfficeOperation::Read,
+            projects,
+        };
+        let before = read
+            .execute(
+                json!({"path": "sample.docx", "action": "paragraphs"}),
+                &context,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let count = serde_json::from_str::<Vec<Value>>(&before.content)
+            .unwrap()
+            .len();
+        edit.execute(
+            json!({
+                "path": "sample.docx",
+                "operations": [
+                    {"type": "insert_paragraph", "index": count, "text": "文末新增", "style": "Heading2"}
+                ]
+            }),
+            &context,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let after = read
+            .execute(
+                json!({"path": "sample.docx", "action": "paragraphs"}),
+                &context,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let paragraphs: Vec<Value> = serde_json::from_str(&after.content).unwrap();
+        assert_eq!(paragraphs.len(), count + 1);
+        assert_eq!(paragraphs[count]["text"], "文末新增");
+        assert_eq!(paragraphs[count]["style"], "Heading2");
+    }
+
+    #[tokio::test]
+    async fn edit_errors_name_the_failing_operation() {
+        let (_temp, projects, id, _root) = setup();
+        let context = ToolContext {
+            project_id: id.clone(),
+            ..Default::default()
+        };
+        let edit = OfficeToolHandler {
+            operation: OfficeOperation::Edit,
+            projects,
+        };
+        let error = edit
+            .execute(
+                json!({
+                    "path": "sample.xlsx",
+                    "operations": [{"type": "freeze_panes", "sheet": 0, "row": 1, "col": 0}]
+                }),
+                &context,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("operation \"freeze_panes\""), "{error}");
+        assert!(error.contains("rows is required"), "{error}");
     }
 }

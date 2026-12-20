@@ -216,4 +216,5 @@ server-rust/ (axum REST API + embedded danmo-agent)
 
 - Process stop uses `DQ_DEV` / `DQ_DEV_ROOT` markers (`scripts/stop.sh`)
 - Requires sibling `danmo-ui` and `danmo-agent` repos (path dependencies in `native/Cargo.toml` and `server-rust/Cargo.toml`)
+- Native builds use a vendored patched egui (`../danmo-ui/vendor/egui-0.38.0`, `[patch.crates-io]` in `native/Cargo.toml`) fixing a word-selection underflow panic; see its `PATCH.md`. Regression guard: `native/tests/text_selection_crash.rs`
 - `native` and `server-rust` pin Rust 1.100.1 via `rust-toolchain.toml`

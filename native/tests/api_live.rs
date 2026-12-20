@@ -524,7 +524,9 @@ fn module_write_roundtrips() {
     api.save_skill_file(&skill_id, "references/roundtrip.md", "hello")
         .expect("write skill file");
     let files = api.skill_files(&skill_id).expect("skill files");
-    assert!(files.iter().any(|file| file.path == "references/roundtrip.md"));
+    assert!(files
+        .iter()
+        .any(|file| file.path == "references/roundtrip.md"));
     assert_eq!(
         api.skill_file_text(&skill_id, "references/roundtrip.md")
             .expect("skill file text"),
@@ -534,7 +536,9 @@ fn module_write_roundtrips() {
         .expect("delete skill file");
     api.delete_skill(&skill_id).expect("delete skill");
 
-    let base_id = api.create_base("Roundtrip KB", "test").expect("create base");
+    let base_id = api
+        .create_base("Roundtrip KB", "test")
+        .expect("create base");
     assert!(!base_id.is_empty());
     let doc_id = api
         .create_doc(&base_id, "Roundtrip Doc", "hello world")

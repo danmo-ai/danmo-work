@@ -410,4 +410,92 @@ mod tests {
         assert_eq!(manifest[0].file, "turn-z.jsonl");
         assert!(!manifest[0].missing);
     }
+
+    #[test]
+    fn zip_events_keep_the_tail_beyond_500_timeline_entries() {
+        let store = ProductStore::in_memory().unwrap();
+        store
+            .create_session(&crate::product::ProductSession {
+                id: "sess-1".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .create_turn(&crate::product::ProductTurn {
+                id: "turn-z".into(),
+                session_id: "sess-1".into(),
+                project_id: "proj-a".into(),
+                agent_id: "agent-1".into(),
+                goal: "goal".into(),
+                status: "completed".into(),
+                agent_run_id: "run-z".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let run_store = Arc::new(SqliteRunStore::in_memory().unwrap());
+        run_store
+            .create_run(&RunRecord {
+                id: "run-z".into(),
+                command_id: "turn-z".into(),
+                request: SubmitRun {
+                    command_id: "turn-z".into(),
+                    external_session_id: "sess-1".into(),
+                    external_turn_id: "turn-z".into(),
+                    goal: "goal".into(),
+                    ..Default::default()
+                },
+                provider_snapshot: None,
+                model_profile: Default::default(),
+                status: "completed".into(),
+                result: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        run_store
+            .append_journal(
+                "run-z",
+                "turn.started",
+                json!({"turnId":"turn-z","agentId":"agent-1","goal":"goal"}),
+                false,
+                true,
+            )
+            .unwrap();
+        for step in 0..503 {
+            run_store
+                .append_journal("run-z", "step.started", json!({"step": step}), false, true)
+                .unwrap();
+        }
+        run_store
+            .append_journal(
+                "run-z",
+                "turn.ended",
+                json!({"turnId":"turn-z","status":"completed"}),
+                false,
+                true,
+            )
+            .unwrap();
+        run_store
+            .append_model("run-z", "user", &json!({"content":"goal"}))
+            .unwrap();
+        run_store
+            .append_model("run-z", "assistant", &json!({"content":"done"}))
+            .unwrap();
+        let agent = agent(run_store);
+        let bytes = load_turn_log_zip(&store, &agent, "sess-1", "turn-z").unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("events.jsonl").unwrap(), &mut text)
+            .unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            lines.len(),
+            505,
+            "export must paginate past the first 500 timeline events"
+        );
+        assert_eq!(lines.last().unwrap()["type"], "turn.ended");
+    }
 }
