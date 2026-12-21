@@ -47,6 +47,12 @@ const TAB_TRAJECTORY: usize = 6;
 const TAB_INSPECTOR: usize = 7;
 const TAB_BROWSER: usize = 8;
 
+/// While the bundled sidecar is still booting, the first `/sessions` request
+/// can race the listener. Retry with a short fixed delay instead of leaving an
+/// empty error screen until the user clicks Refresh.
+const SESSIONS_STARTUP_RETRY_DELAY: Duration = Duration::from_millis(500);
+const SESSIONS_STARTUP_RETRY_ATTEMPTS: u32 = 90;
+
 /// Centre column outer width that keeps the 696pt reading column (744pt
 /// container) and the 720pt composer dock at full width. The centre panel adds
 /// 20pt of inner horizontal padding to the 744pt container.
@@ -354,6 +360,7 @@ enum Loaded {
         agents: Vec<AgentDto>,
         models: Vec<ModelDto>,
     },
+    SessionsFailed(String),
     Session {
         id: String,
         turns: Vec<TurnDto>,
@@ -732,6 +739,8 @@ pub struct NativeApp {
     stream_alive: bool,
     stream_generation: u64,
     last_stream_retry: Instant,
+    sessions_retry_at: Option<Instant>,
+    sessions_retry_count: u32,
     cancel: Option<Arc<AtomicBool>>,
     last_seq: i64,
     sending: bool,
@@ -998,6 +1007,8 @@ impl NativeApp {
             stream_alive: false,
             stream_generation: 0,
             last_stream_retry: Instant::now(),
+            sessions_retry_at: None,
+            sessions_retry_count: 0,
             cancel: None,
             last_seq: 0,
             sending: false,
@@ -1815,7 +1826,7 @@ impl NativeApp {
                     agents: api.agents().unwrap_or_default(),
                     models: api.models().unwrap_or_default(),
                 },
-                Err(error) => Loaded::Error(error),
+                Err(error) => Loaded::SessionsFailed(error),
             };
             let _ = tx.send(message);
             ctx.request_repaint();
@@ -2775,6 +2786,12 @@ impl NativeApp {
                     models,
                 } => {
                     self.loading_sessions = false;
+                    let recovered =
+                        self.sessions_retry_at.take().is_some() || self.sessions_retry_count > 0;
+                    self.sessions_retry_count = 0;
+                    if recovered {
+                        self.error = None;
+                    }
                     self.projects = projects;
                     self.activity = activity
                         .into_iter()
@@ -3304,8 +3321,26 @@ impl NativeApp {
                     self.error = Some(error.clone());
                     self.toasts.danger(&self.ctx, error);
                 }
-                Loaded::Error(error) => {
+                Loaded::SessionsFailed(error) => {
                     self.loading_sessions = false;
+                    self.error = Some(error.clone());
+                    if self.auto_poll
+                        && self.sessions.is_empty()
+                        && self.sessions_retry_count < SESSIONS_STARTUP_RETRY_ATTEMPTS
+                    {
+                        // The backend is usually still starting; retry quietly
+                        // and show the toast only once, not on every attempt.
+                        if self.sessions_retry_count == 0 {
+                            self.toasts.danger(&self.ctx, error);
+                        }
+                        self.sessions_retry_count += 1;
+                        self.sessions_retry_at =
+                            Some(Instant::now() + SESSIONS_STARTUP_RETRY_DELAY);
+                    } else {
+                        self.toasts.danger(&self.ctx, error);
+                    }
+                }
+                Loaded::Error(error) => {
                     self.loading_session = false;
                     self.error = Some(error.clone());
                     self.toasts.danger(&self.ctx, error);
@@ -4361,6 +4396,17 @@ impl NativeApp {
         // SSE and visible animated widgets own repainting. A historical
         // tool.running event must not keep a completed session repainting forever.
         // Disconnected streams get exactly one wake-up for their retry deadline.
+        if self.auto_poll && !self.loading_sessions {
+            if let Some(at) = self.sessions_retry_at.take() {
+                let now = Instant::now();
+                if now >= at {
+                    self.refresh_sessions();
+                } else {
+                    self.sessions_retry_at = Some(at);
+                    ctx.request_repaint_after(at - now);
+                }
+            }
+        }
         if self.auto_poll && self.selected.is_some() && !self.loading_session && !self.stream_alive
         {
             let retry_after = Duration::from_secs(2);

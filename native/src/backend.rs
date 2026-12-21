@@ -25,6 +25,26 @@ const READY_INTERVAL: Duration = Duration::from_millis(200);
 const PID_FILE: &str = "backend.pid";
 const BACKEND_PORT_ENV: &str = "DQ_BACKEND_PORT";
 
+/// Sidecar diagnostics go to stderr (visible in dev) and to a persistent file
+/// in the data home, because Finder-launched apps lose stderr.
+macro_rules! sidecar_log {
+    ($($arg:tt)*) => {
+        log_sidecar(&format!($($arg)*))
+    };
+}
+
+fn log_sidecar(message: &str) {
+    eprintln!("{message}");
+    let path = teams_home().join("sidecar.log");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{stamp}] {message}");
+    }
+}
+
 /// The process-wide sidecar (started once by `run`, stopped on exit or update).
 static GUARD: OnceLock<BackendGuard> = OnceLock::new();
 
@@ -57,7 +77,7 @@ impl BackendGuard {
     pub fn ensure() -> Option<Self> {
         let home = teams_home();
         if external_backend_requested() {
-            eprintln!("[sidecar] external backend mode — not spawning");
+            sidecar_log!("[sidecar] external backend mode — not spawning");
             return None;
         }
         let addr = backend_addr();
@@ -71,12 +91,12 @@ impl BackendGuard {
                 .and_then(|raw| raw.trim().parse::<u32>().ok())
                 .filter(|pid| pid_alive(*pid));
             if let Some(pid) = previous {
-                eprintln!("[sidecar] reclaiming previous app backend pid={pid} on {addr}");
+                sidecar_log!("[sidecar] reclaiming previous app backend pid={pid} on {addr}");
                 stop_pid(pid);
                 let _ = fs::remove_file(&pid_path);
                 std::thread::sleep(Duration::from_millis(300));
             } else {
-                eprintln!("[sidecar] backend already listening on {addr} — reusing it");
+                sidecar_log!("[sidecar] backend already listening on {addr} — reusing it");
                 return None;
             }
         }
@@ -84,14 +104,14 @@ impl BackendGuard {
         // when the window appears; do not reclaim its port while it comes up or
         // the dev flow fights itself.
         if port_listening(&addr) && wait_until_version_ok(&addr, Duration::from_secs(3)) {
-            eprintln!("[sidecar] backend answered late on {addr} — reusing it");
+            sidecar_log!("[sidecar] backend answered late on {addr} — reusing it");
             return None;
         }
         match spawn(&home, &addr) {
             Ok(guard) => Some(guard),
             Err(e) => {
-                eprintln!("[sidecar] backend spawn failed: {e}");
-                eprintln!("[sidecar] continuing without API; start one manually if needed");
+                sidecar_log!("[sidecar] backend spawn failed: {e}");
+                sidecar_log!("[sidecar] continuing without API; start one manually if needed");
                 None
             }
         }
@@ -115,7 +135,7 @@ impl BackendGuard {
         let pid_path = self.home.join(PID_FILE);
         if let Ok(raw) = fs::read_to_string(&pid_path) {
             if let Ok(pid) = raw.trim().parse::<u32>() {
-                eprintln!("[sidecar] exit: stopping pidfile backend pid={pid}");
+                sidecar_log!("[sidecar] exit: stopping pidfile backend pid={pid}");
                 stop_pid(pid);
             }
         }
@@ -236,7 +256,7 @@ fn prepare_runtime_binary(bundled: &Path, home: &Path) -> Result<PathBuf, String
             fs::set_permissions(&runtime_bin, perms).map_err(|e| format!("sidecar chmod: {e}"))?;
         }
         let _ = fs::write(&stamp_path, &wanted_stamp);
-        eprintln!("[sidecar] refreshed runtime binary ({wanted_stamp})");
+        sidecar_log!("[sidecar] refreshed runtime binary ({wanted_stamp})");
     }
     Ok(runtime_bin)
 }
@@ -273,7 +293,7 @@ fn prepare_coreutils(home: &Path) -> Option<(PathBuf, PathBuf)> {
         let dst_exe = root.join("coreutils.exe");
         let bin_dir = root.join("bin");
         if let Err(e) = fs::create_dir_all(&bin_dir) {
-            eprintln!("[coreutils] create dir: {e}");
+            sidecar_log!("[coreutils] create dir: {e}");
             return None;
         }
         let need_copy = match (fs::metadata(&bundled), fs::metadata(&dst_exe)) {
@@ -288,13 +308,13 @@ fn prepare_coreutils(home: &Path) -> Option<(PathBuf, PathBuf)> {
             }
             (Ok(_), Err(_)) => true,
             (Err(e), _) => {
-                eprintln!("[coreutils] metadata: {e}");
+                sidecar_log!("[coreutils] metadata: {e}");
                 return None;
             }
         };
         if need_copy {
             if let Err(e) = fs::copy(&bundled, &dst_exe) {
-                eprintln!("[coreutils] copy: {e}");
+                sidecar_log!("[coreutils] copy: {e}");
                 return None;
             }
         }
@@ -349,7 +369,7 @@ fn prepare_coreutils(home: &Path) -> Option<(PathBuf, PathBuf)> {
             }
         }
         if !bin_dir.join("ls.exe").is_file() {
-            eprintln!("[coreutils] ls.exe missing after prepare");
+            sidecar_log!("[coreutils] ls.exe missing after prepare");
             return None;
         }
         Some((dst_exe, bin_dir))
@@ -430,7 +450,7 @@ fn enriched_host_path(home: &Path) -> Option<String> {
 fn prepare_first_launch(home: &Path) {
     let dest_dir = home.join("first_launch");
     if let Err(e) = fs::create_dir_all(&dest_dir) {
-        eprintln!("[first-launch] create dir: {e}");
+        sidecar_log!("[first-launch] create dir: {e}");
         return;
     }
     #[cfg(windows)]
@@ -454,7 +474,7 @@ fn prepare_first_launch(home: &Path) {
             }
             (Ok(_), Err(_)) => true,
             (Err(e), _) => {
-                eprintln!("[first-launch] metadata {}: {e}", src.display());
+                sidecar_log!("[first-launch] metadata {}: {e}", src.display());
                 continue;
             }
         };
@@ -462,7 +482,7 @@ fn prepare_first_launch(home: &Path) {
             continue;
         }
         if let Err(e) = fs::copy(&src, &dst) {
-            eprintln!("[first-launch] copy {}: {e}", name);
+            sidecar_log!("[first-launch] copy {}: {e}", name);
             continue;
         }
         #[cfg(unix)]
@@ -474,7 +494,7 @@ fn prepare_first_launch(home: &Path) {
                 let _ = fs::set_permissions(&dst, perms);
             }
         }
-        eprintln!("[first-launch] staged {}", dst.display());
+        sidecar_log!("[first-launch] staged {}", dst.display());
     }
 }
 
@@ -519,8 +539,8 @@ fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
     }
 
     reclaim_backend_port(&pid_path, &log_path);
-    eprintln!("[sidecar] home: {}", home.display());
-    eprintln!("[sidecar] runtime: {}", binary.display());
+    sidecar_log!("[sidecar] home: {}", home.display());
+    sidecar_log!("[sidecar] runtime: {}", binary.display());
 
     let coreutils = prepare_coreutils(home);
     prepare_first_launch(home);
@@ -567,7 +587,7 @@ fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
         .map_err(|e| format!("failed to spawn backend: {e}"))?;
 
     if let Err(e) = fs::write(&pid_path, child.id().to_string()) {
-        eprintln!("[sidecar] write pid file: {e}");
+        sidecar_log!("[sidecar] write pid file: {e}");
     }
 
     // Fail fast if the process dies immediately (App Translocation, bad perms).
@@ -596,15 +616,15 @@ fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
     let pid_for_ready = pid_path.clone();
     std::thread::spawn(move || {
         if wait_for_our_backend(&addr_owned, child_pid, READY_TIMEOUT, READY_INTERVAL) {
-            eprintln!("[sidecar] backend pid={child_pid} listening on {addr_owned}");
+            sidecar_log!("[sidecar] backend pid={child_pid} listening on {addr_owned}");
         } else {
             let _ = fs::remove_file(&pid_for_ready);
             let tail = tail_of(&log_for_ready, 2000);
-            eprintln!("[sidecar] backend not ready within {READY_TIMEOUT:?}. log tail:\n{tail}");
+            sidecar_log!("[sidecar] backend not ready within {READY_TIMEOUT:?}. log tail:\n{tail}");
         }
     });
 
-    eprintln!(
+    sidecar_log!(
         "[sidecar] backend spawned pid={child_pid} on {addr} (log: {})",
         log_path.display()
     );
@@ -621,13 +641,13 @@ fn tail_of(path: &Path, chars: usize) -> String {
 fn reclaim_backend_port(pid_path: &Path, log_path: &Path) {
     if let Ok(raw) = fs::read_to_string(pid_path) {
         if let Ok(pid) = raw.trim().parse::<u32>() {
-            eprintln!("[sidecar] stopping previous backend pid={pid}");
+            sidecar_log!("[sidecar] stopping previous backend pid={pid}");
             stop_pid(pid);
         }
         let _ = fs::remove_file(pid_path);
     }
     for pid in listeners_on_backend_port() {
-        eprintln!("[sidecar] reclaiming backend port from pid={pid}");
+        sidecar_log!("[sidecar] reclaiming backend port from pid={pid}");
         stop_pid(pid);
     }
     std::thread::sleep(Duration::from_millis(300));
@@ -683,7 +703,7 @@ fn stop_pid(pid: u32) {
 
 fn terminate_child(child: &mut Child) {
     let pid = child.id();
-    eprintln!("[sidecar] terminating backend pid={pid}");
+    sidecar_log!("[sidecar] terminating backend pid={pid}");
     #[cfg(unix)]
     {
         let group = format!("-{pid}");
@@ -694,13 +714,13 @@ fn terminate_child(child: &mut Child) {
         std::thread::sleep(Duration::from_millis(250));
         match child.try_wait() {
             Ok(Some(status)) => {
-                eprintln!("[sidecar] backend pid={pid} exited ({status})");
+                sidecar_log!("[sidecar] backend pid={pid} exited ({status})");
             }
             _ => {
                 let _ = Command::new("kill").args(["-KILL", &group]).status();
                 let _ = child.kill();
                 let _ = child.wait();
-                eprintln!("[sidecar] backend pid={pid} force-killed");
+                sidecar_log!("[sidecar] backend pid={pid} force-killed");
             }
         }
     }
@@ -710,7 +730,7 @@ fn terminate_child(child: &mut Child) {
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status();
         let _ = child.wait();
-        eprintln!("[sidecar] backend pid={pid} taskkilled");
+        sidecar_log!("[sidecar] backend pid={pid} taskkilled");
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -781,7 +801,7 @@ fn wait_for_our_backend(addr: &str, child_pid: u32, timeout: Duration, interval:
                 return true;
             }
         } else {
-            eprintln!("[sidecar] {addr} held by {listeners:?}, expected pid={child_pid}");
+            sidecar_log!("[sidecar] {addr} held by {listeners:?}, expected pid={child_pid}");
             for pid in listeners {
                 if pid != child_pid {
                     stop_pid(pid);

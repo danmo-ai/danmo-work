@@ -4,10 +4,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if danmo_work_server::sandbox::maybe_reexec() {
         return Ok(());
     }
+    init_tracing();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async_main())
+}
+
+fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
