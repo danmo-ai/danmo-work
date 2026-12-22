@@ -5481,10 +5481,11 @@ impl NativeApp {
             let center_rect = root.available_rect_before_wrap();
             let composer_width = (center_rect.width() - 24.0).clamp(180.0, 720.0);
             // Entrance slide when the dock hands the keyboard back to the composer.
-            let slide = ctx.animate_value_with_time(
+            let slide = danmo_ui::widgets::motion::toggle(
+                &ctx,
                 root.make_persistent_id("native-composer-slide"),
-                if self.had_pending { 0.0 } else { 1.0 },
-                0.18,
+                !self.had_pending,
+                theme.motion.disclosure,
             );
             let composer_anchor = egui::pos2(
                 center_rect.center().x - composer_width / 2.0,
@@ -5649,10 +5650,11 @@ impl NativeApp {
                         self.refocus_composer = true;
                     }
                     self.had_pending = dock_open;
-                    let m = ui.ctx().animate_value_with_time(
+                    let m = danmo_ui::widgets::motion::toggle(
+                        ui.ctx(),
                         ui.make_persistent_id("native-morph"),
-                        if dock_open { 1.0 } else { 0.0 },
-                        0.18,
+                        dock_open,
+                        theme.motion.disclosure,
                     );
                     if m > 0.02 {
                         ui.set_opacity(m);
@@ -16326,13 +16328,7 @@ fn plan_expand_toggle(ui: &mut egui::Ui, theme: &Theme, expanded: bool) -> bool 
         theme.motion.hover,
     );
     if hover_t > 0.0 {
-        let color = theme.palette.surface_inset_hover;
-        let fill = egui::Color32::from_rgba_unmultiplied(
-            color.r(),
-            color.g(),
-            color.b(),
-            (color.a() as f32 * hover_t).round().clamp(0.0, 255.0) as u8,
-        );
+        let fill = theme.palette.surface_inset_hover.gamma_multiply(hover_t);
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(theme.radius.button), fill);
     }
@@ -16363,6 +16359,12 @@ fn plan_expand_toggle(ui: &mut egui::Ui, theme: &Theme, expanded: bool) -> bool 
         galley,
         color,
     );
+    let turn = danmo_ui::widgets::motion::toggle(
+        ui.ctx(),
+        response.id.with("chevron"),
+        expanded,
+        theme.motion.disclosure,
+    );
     Icon::ChevronDown.paint_rotated(
         ui.painter(),
         egui::Rect::from_center_size(
@@ -16370,7 +16372,7 @@ fn plan_expand_toggle(ui: &mut egui::Ui, theme: &Theme, expanded: bool) -> bool 
             Vec2::splat(chevron),
         ),
         color,
-        if expanded { std::f32::consts::PI } else { 0.0 },
+        turn * std::f32::consts::PI,
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
@@ -16538,13 +16540,7 @@ fn plan_disclosure<R>(
         theme.motion.hover,
     );
     if hover_t > 0.0 {
-        let color = theme.palette.surface_inset_hover;
-        let fill = egui::Color32::from_rgba_unmultiplied(
-            color.r(),
-            color.g(),
-            color.b(),
-            (color.a() as f32 * hover_t).round().clamp(0.0, 255.0) as u8,
-        );
+        let fill = theme.palette.surface_inset_hover.gamma_multiply(hover_t);
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(theme.radius.button), fill);
     }
