@@ -1,0 +1,100 @@
+{
+  "plugins": {
+    "blender": {
+      "name": "blender",
+      "version": "1.0.0",
+      "rootPath": "./plugins/blender",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "browser": {
+      "name": "browser",
+      "version": "1.0.0",
+      "rootPath": "./plugins/browser",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "computer": {
+      "name": "computer",
+      "version": "1.0.0",
+      "rootPath": "./plugins/computer",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "danmo-make": {
+      "name": "danmo-make",
+      "version": "1.1.0",
+      "rootPath": "./plugins/danmo-make",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "danmo-novel": {
+      "name": "danmo-novel",
+      "version": "1.0.0",
+      "rootPath": "./plugins/danmo-novel",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "data": {
+      "name": "data",
+      "version": "1.0.0",
+      "rootPath": "./plugins/data",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "explorer": {
+      "name": "explorer",
+      "version": "1.0.0",
+      "rootPath": "./plugins/explorer",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "github": {
+      "name": "github",
+      "version": "1.0.0",
+      "rootPath": "./plugins/github",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "implementer": {
+      "name": "implementer",
+      "version": "1.0.0",
+      "rootPath": "./plugins/implementer",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "researcher": {
+      "name": "researcher",
+      "version": "1.0.0",
+      "rootPath": "./plugins/researcher",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "reviewer": {
+      "name": "reviewer",
+      "version": "1.0.0",
+      "rootPath": "./plugins/reviewer",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    },
+    "ui-test": {
+      "name": "ui-test",
+      "version": "1.0.0",
+      "rootPath": "./plugins/ui-test",
+      "marketSource": "builtin",
+      "builtin": true,
+      "installedAt": "2026-12-23T16:08:26Z"
+    }
+  }
+}

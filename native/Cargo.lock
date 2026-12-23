@@ -1332,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "danmo-work-native"
-version = "0.9.91"
+version = "0.9.92"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
