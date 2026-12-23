@@ -64,7 +64,11 @@ native_build_backend() {
       -framework ApplicationServices -framework CoreFoundation -framework Carbon
     chmod +x "$input"
     mkdir -p "$HOME/.danmo-work/bin"
-    cp "$input" "$HOME/.danmo-work/bin/dq-darwin-input"
+    # Atomic replace: in-place cp of a previously executed Mach-O makes macOS
+    # SIGKILL the next launch with Code Signature Invalid.
+    cp "$input" "$HOME/.danmo-work/bin/.dq-darwin-input.installing"
+    chmod +x "$HOME/.danmo-work/bin/.dq-darwin-input.installing"
+    mv -f "$HOME/.danmo-work/bin/.dq-darwin-input.installing" "$HOME/.danmo-work/bin/dq-darwin-input"
   fi
   echo "==> Backend sidecar: $dest ($(du -h "$dest" | cut -f1))"
 }

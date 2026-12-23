@@ -78,8 +78,10 @@ stage_home() {
   if [[ "${RG_NO_HOME_BIN:-}" != "1" ]]; then
     HOME_BIN="${HOME:-.}/.danmo-work/bin"
     mkdir -p "$HOME_BIN"
-    cp -f "$DEST_BIN" "$HOME_BIN/$BIN_NAME"
-    chmod +x "$HOME_BIN/$BIN_NAME" 2>/dev/null || true
+    # Atomic replace so macOS does not keep a stale vnode signature cache.
+    cp -f "$DEST_BIN" "$HOME_BIN/.$BIN_NAME.installing"
+    chmod +x "$HOME_BIN/.$BIN_NAME.installing" 2>/dev/null || true
+    mv -f "$HOME_BIN/.$BIN_NAME.installing" "$HOME_BIN/$BIN_NAME"
     echo "==> Copied to $HOME_BIN/$BIN_NAME"
   fi
   if [[ -n "${1:-}" ]]; then

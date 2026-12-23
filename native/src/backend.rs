@@ -4,9 +4,12 @@
 //! packaged app brings its own Rust backend sidecar:
 //!
 //! - reuse an already-listening backend (dev: `make dev-server` / `make dev`),
-//! - otherwise copy the bundled Rust backend binary out of the app bundle into
+//! - otherwise install the bundled Rust backend binary out of the app bundle into
 //!   `~/.danmo-work/bin` (macOS App Translocation / Gatekeeper kills helpers run
-//!   straight from a quarantined bundle path),
+//!   straight from a quarantined bundle path). The install writes a sibling
+//!   temp file and renames it into place so the copy keeps a fresh inode and
+//!   its code signature; overwriting a previously executed Mach-O in place
+//!   makes the kernel kill the next launch with Code Signature Invalid.
 //! - spawn it with `WORK_HOME`-based env, in its own process group, log to
 //!   `~/.danmo-work/backend.log`, record `backend.pid`,
 //! - terminate the whole process group on exit — dropping a `Child` never kills it.
@@ -76,6 +79,7 @@ impl BackendGuard {
     /// bundled); the UI still runs and reports the connection state itself.
     pub fn ensure() -> Option<Self> {
         let home = teams_home();
+        prepare_bundled_helpers(&home);
         if external_backend_requested() {
             sidecar_log!("[sidecar] external backend mode — not spawning");
             return None;
@@ -225,38 +229,207 @@ fn find_sidecar_binary() -> Result<PathBuf, String> {
     Err(format!("sidecar binary not found in {}", exe_dir.display()))
 }
 
-/// Copy the bundled sidecar into `~/.danmo-work/bin` before running it.
-fn prepare_runtime_binary(bundled: &Path, home: &Path) -> Result<PathBuf, String> {
-    let bin_dir = home.join("bin");
-    fs::create_dir_all(&bin_dir).map_err(|e| format!("create bin dir: {e}"))?;
-    let runtime_bin = bin_dir.join(if cfg!(windows) {
-        "danmo-work-backend.exe"
-    } else {
-        "danmo-work-backend"
-    });
-    let stamp_path = bin_dir.join("danmo-work-backend.stamp");
-    let src_meta = fs::metadata(bundled).map_err(|e| format!("sidecar metadata: {e}"))?;
-    let src_mtime = src_meta
+fn file_stamp(path: &Path) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("metadata {}: {e}", path.display()))?;
+    let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let wanted_stamp = format!("{}:{}", src_meta.len(), src_mtime);
-    let have_stamp = fs::read_to_string(&stamp_path).unwrap_or_default();
-    if have_stamp.trim() != wanted_stamp || !runtime_bin.exists() {
-        fs::copy(bundled, &runtime_bin).map_err(|e| format!("copy sidecar: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&runtime_bin)
-                .map_err(|e| format!("sidecar chmod stat: {e}"))?
-                .permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&runtime_bin, perms).map_err(|e| format!("sidecar chmod: {e}"))?;
+    Ok(format!("{}:{}", meta.len(), mtime))
+}
+
+fn runtime_backend_name() -> &'static str {
+    if cfg!(windows) {
+        "danmo-work-backend.exe"
+    } else {
+        "danmo-work-backend"
+    }
+}
+
+/// Install `src` at `dst` through a sibling temp file + rename.
+///
+/// macOS caches a Mach-O's code signature on the vnode. `fs::copy` onto an
+/// existing path rewrites that inode, so the next `exec` is SIGKILL'd with
+/// Code Signature Invalid even though `codesign --verify` still passes.
+fn install_executable(src: &Path, dst: &Path) -> Result<(), String> {
+    let file_name = dst
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("bin");
+    let tmp = dst.with_file_name(format!(".{file_name}.installing"));
+    let _ = fs::remove_file(&tmp);
+    fs::copy(src, &tmp).map_err(|e| format!("copy {}: {e}", src.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&tmp)
+            .map_err(|e| format!("chmod stat {}: {e}", tmp.display()))?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&tmp, perms).map_err(|e| format!("chmod {}: {e}", tmp.display()))?;
+    }
+    macos_prepare_executable(&tmp);
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_file(dst);
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("rename {} -> {}: {e}", tmp.display(), dst.display())
+    })?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_macho(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    matches!(
+        magic,
+        [0xfe, 0xed, 0xfa, 0xce]
+            | [0xce, 0xfa, 0xed, 0xfe]
+            | [0xfe, 0xed, 0xfa, 0xcf]
+            | [0xcf, 0xfa, 0xed, 0xfe]
+            | [0xca, 0xfe, 0xba, 0xbe]
+            | [0xbe, 0xba, 0xfe, 0xca]
+            | [0xca, 0xfe, 0xba, 0xbf]
+            | [0xbf, 0xba, 0xfe, 0xca]
+    )
+}
+
+fn macos_prepare_executable(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("xattr")
+            .args(["-d", "com.apple.quarantine"])
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !is_macho(path) {
+            return;
         }
+        let verified = Command::new("codesign")
+            .args(["--verify"])
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !verified {
+            let signed = Command::new("codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if signed {
+                sidecar_log!("[sidecar] ad-hoc signed {}", path.display());
+            } else {
+                sidecar_log!("[sidecar] codesign failed for {}", path.display());
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+    }
+}
+
+fn staged_helper_path(home: &Path, name: &str) -> PathBuf {
+    home.join("bin").join(name)
+}
+
+fn find_bundled_helper(relatives: &[&[&str]]) -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))?;
+    for parts in relatives {
+        let mut candidate = exe_dir.clone();
+        for part in *parts {
+            candidate.push(part);
+        }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Stage bundled helpers next to the runtime backend so the copied sidecar
+/// can still find the signed `rg` / input helper that lives in the app bundle.
+fn prepare_bundled_helpers(home: &Path) {
+    let bin_dir = home.join("bin");
+    if let Err(e) = fs::create_dir_all(&bin_dir) {
+        sidecar_log!("[sidecar] create bin dir: {e}");
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(src) =
+            find_bundled_helper(&[&["rg"], &["rg", "rg"], &["..", "Resources", "rg", "rg"]])
+        {
+            if let Err(e) = stage_helper_if_needed(&src, &staged_helper_path(home, "rg")) {
+                sidecar_log!("[sidecar] stage rg: {e}");
+            }
+        }
+        if let Some(src) = find_bundled_helper(&[&["dq-darwin-input"]]) {
+            if let Err(e) =
+                stage_helper_if_needed(&src, &staged_helper_path(home, "dq-darwin-input"))
+            {
+                sidecar_log!("[sidecar] stage dq-darwin-input: {e}");
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let name = if cfg!(windows) { "rg.exe" } else { "rg" };
+        if let Some(src) = find_bundled_helper(&[&[name], &["rg", name]]) {
+            if let Err(e) = stage_helper_if_needed(&src, &staged_helper_path(home, name)) {
+                sidecar_log!("[sidecar] stage rg: {e}");
+            }
+        }
+    }
+}
+
+fn stage_helper_if_needed(src: &Path, dst: &Path) -> Result<(), String> {
+    let stamp_path = dst.with_extension("stamp");
+    let wanted = file_stamp(src)?;
+    let have = fs::read_to_string(&stamp_path).unwrap_or_default();
+    if have.trim() != wanted || !dst.exists() {
+        install_executable(src, dst)?;
+        let _ = fs::write(&stamp_path, &wanted);
+        sidecar_log!("[sidecar] staged helper {}", dst.display());
+    } else {
+        macos_prepare_executable(dst);
+    }
+    Ok(())
+}
+
+/// Copy the bundled sidecar into `~/.danmo-work/bin` before running it.
+fn prepare_runtime_binary(bundled: &Path, home: &Path, force: bool) -> Result<PathBuf, String> {
+    let bin_dir = home.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("create bin dir: {e}"))?;
+    let runtime_bin = bin_dir.join(runtime_backend_name());
+    let stamp_path = bin_dir.join("danmo-work-backend.stamp");
+    let wanted_stamp = file_stamp(bundled).map_err(|e| format!("sidecar {e}"))?;
+    let have_stamp = fs::read_to_string(&stamp_path).unwrap_or_default();
+    if force || have_stamp.trim() != wanted_stamp || !runtime_bin.exists() {
+        install_executable(bundled, &runtime_bin).map_err(|e| format!("install sidecar: {e}"))?;
         let _ = fs::write(&stamp_path, &wanted_stamp);
         sidecar_log!("[sidecar] refreshed runtime binary ({wanted_stamp})");
+    } else {
+        macos_prepare_executable(&runtime_bin);
     }
     Ok(runtime_bin)
 }
@@ -520,53 +693,37 @@ fn resolve_first_launch(name: &str) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
-    fs::create_dir_all(home).map_err(|e| format!("create {}: {e}", home.display()))?;
-    let work_dir = home.join("data");
-    fs::create_dir_all(&work_dir).map_err(|e| format!("create data dir: {e}"))?;
-
-    let config_path = home.join("config.yaml");
-    let log_path = home.join("backend.log");
-    let pid_path = home.join(PID_FILE);
-
-    // Look the sidecar up first: without one there is nothing to replace, and
-    // reclaiming the port would kill a backend the app is about to connect to.
-    let bundled = find_sidecar_binary()?;
-    let binary = prepare_runtime_binary(&bundled, home)?;
-    if backend_version_ok(addr) {
-        // Lost the race against a backend that finished booting meanwhile.
-        return Err(format!("{addr} already serving — not spawning"));
-    }
-
-    reclaim_backend_port(&pid_path, &log_path);
-    sidecar_log!("[sidecar] home: {}", home.display());
-    sidecar_log!("[sidecar] runtime: {}", binary.display());
-
-    let coreutils = prepare_coreutils(home);
-    prepare_first_launch(home);
-
+fn spawn_runtime_backend(
+    binary: &Path,
+    home: &Path,
+    addr: &str,
+    config_path: &Path,
+    work_dir: &Path,
+    log_path: &Path,
+    coreutils: &Option<(PathBuf, PathBuf)>,
+) -> Result<Child, String> {
     let log_file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&log_path)
+        .open(log_path)
         .map_err(|e| format!("open backend log: {e}"))?;
     let log_err = log_file
         .try_clone()
         .map_err(|e| format!("clone backend log: {e}"))?;
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
         let _ = writeln!(f, "\n--- native sidecar spawn ---");
         let _ = writeln!(f, "binary={}", binary.display());
     }
 
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::new(binary);
     cmd.current_dir(home)
         .env("WORK_HOME", home)
         .env("WORK_ADDR", addr)
         .env("WORK_REST_LISTEN", addr)
         .env("WORK_DB_PATH", home.join("work.db"))
         .env("WORK_STORE_DB_PATH", home.join("store.db"))
-        .env("WORK_CONFIG", &config_path)
-        .env("WORK_DATA_DIR", &work_dir)
+        .env("WORK_CONFIG", config_path)
+        .env("WORK_DATA_DIR", work_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err));
@@ -582,26 +739,99 @@ fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
         cmd.env("WORK_COREUTILS_EXE", exe);
         cmd.env("WORK_COREUTILS_BIN", bin);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn backend: {e}"))?;
+    let rg_name = if cfg!(windows) { "rg.exe" } else { "rg" };
+    let staged_rg = staged_helper_path(home, rg_name);
+    if staged_rg.is_file() {
+        cmd.env("WORK_RIPGREP_BIN", &staged_rg);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let staged_input = staged_helper_path(home, "dq-darwin-input");
+        if staged_input.is_file() {
+            cmd.env("DQ_DARWIN_INPUT", &staged_input);
+        }
+    }
+    cmd.spawn()
+        .map_err(|e| format!("failed to spawn backend: {e}"))
+}
+
+fn wait_if_exited_immediately(
+    child: &mut Child,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    std::thread::sleep(Duration::from_millis(400));
+    child
+        .try_wait()
+        .map_err(|e| format!("backend wait failed: {e}"))
+}
+
+fn spawn(home: &Path, addr: &str) -> Result<BackendGuard, String> {
+    fs::create_dir_all(home).map_err(|e| format!("create {}: {e}", home.display()))?;
+    let work_dir = home.join("data");
+    fs::create_dir_all(&work_dir).map_err(|e| format!("create data dir: {e}"))?;
+
+    let config_path = home.join("config.yaml");
+    let log_path = home.join("backend.log");
+    let pid_path = home.join(PID_FILE);
+
+    // Look the sidecar up first: without one there is nothing to replace, and
+    // reclaiming the port would kill a backend the app is about to connect to.
+    let bundled = find_sidecar_binary()?;
+    let mut binary = prepare_runtime_binary(&bundled, home, false)?;
+    if backend_version_ok(addr) {
+        // Lost the race against a backend that finished booting meanwhile.
+        return Err(format!("{addr} already serving — not spawning"));
+    }
+
+    reclaim_backend_port(&pid_path, &log_path);
+    sidecar_log!("[sidecar] home: {}", home.display());
+    sidecar_log!("[sidecar] runtime: {}", binary.display());
+
+    let coreutils = prepare_coreutils(home);
+    prepare_first_launch(home);
+    prepare_bundled_helpers(home);
+
+    let mut child = spawn_runtime_backend(
+        &binary,
+        home,
+        addr,
+        &config_path,
+        &work_dir,
+        &log_path,
+        &coreutils,
+    )?;
 
     if let Err(e) = fs::write(&pid_path, child.id().to_string()) {
         sidecar_log!("[sidecar] write pid file: {e}");
     }
 
-    // Fail fast if the process dies immediately (App Translocation, bad perms).
-    std::thread::sleep(Duration::from_millis(400));
-    match child.try_wait() {
-        Ok(Some(status)) => {
+    // Fail fast if the process dies immediately (App Translocation, bad perms,
+    // or a stale vnode signature after an in-place overwrite).
+    if let Some(status) = wait_if_exited_immediately(&mut child)? {
+        let _ = fs::remove_file(&pid_path);
+        sidecar_log!(
+            "[sidecar] backend exited immediately ({status}); reinstalling runtime binary"
+        );
+        binary = prepare_runtime_binary(&bundled, home, true)?;
+        sidecar_log!("[sidecar] retry runtime: {}", binary.display());
+        child = spawn_runtime_backend(
+            &binary,
+            home,
+            addr,
+            &config_path,
+            &work_dir,
+            &log_path,
+            &coreutils,
+        )?;
+        if let Err(e) = fs::write(&pid_path, child.id().to_string()) {
+            sidecar_log!("[sidecar] write pid file: {e}");
+        }
+        if let Some(status) = wait_if_exited_immediately(&mut child)? {
             let _ = fs::remove_file(&pid_path);
             let tail = tail_of(&log_path, 2000);
             return Err(format!(
                 "backend exited immediately ({status}). log tail:\n{tail}"
             ));
         }
-        Ok(None) => {}
-        Err(e) => return Err(format!("backend wait failed: {e}")),
     }
 
     let child_pid = child.id();
@@ -864,4 +1094,107 @@ fn wait_for_listen(addr: &str, timeout: Duration, interval: Duration) -> bool {
         std::thread::sleep(interval);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("danmo-backend-{label}-{nanos}"));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn install_executable_replaces_destination_inode() {
+        let dir = temp_dir("inode");
+        let src_a = dir.join("src-a");
+        let src_b = dir.join("src-b");
+        let dst = dir.join("tool");
+        fs::write(&src_a, b"binary-a").unwrap();
+        fs::write(&src_b, b"binary-b").unwrap();
+        install_executable(&src_a, &dst).unwrap();
+        #[cfg(unix)]
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&dst).unwrap().ino()
+        };
+        install_executable(&src_b, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"binary-b");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode_after = fs::metadata(&dst).unwrap().ino();
+            assert_ne!(inode_before, inode_after);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_runtime_binary_installs_and_stamps() {
+        let dir = temp_dir("stamp");
+        let bundled = dir.join("bundled-backend");
+        fs::write(&bundled, b"sidecar-bytes").unwrap();
+        let home = dir.join("home");
+        let runtime = prepare_runtime_binary(&bundled, &home, false).unwrap();
+        assert_eq!(runtime, home.join("bin").join(runtime_backend_name()));
+        assert_eq!(fs::read(&runtime).unwrap(), b"sidecar-bytes");
+        let stamp = fs::read_to_string(home.join("bin").join("danmo-work-backend.stamp")).unwrap();
+        assert!(!stamp.trim().is_empty());
+        let again = prepare_runtime_binary(&bundled, &home, false).unwrap();
+        assert_eq!(again, runtime);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn atomic_install_keeps_upgraded_helper_runnable() {
+        if Command::new("clang").arg("--version").status().is_err() {
+            return;
+        }
+        let dir = temp_dir("codesign");
+        let src_a = dir.join("helper-a.c");
+        let src_b = dir.join("helper-b.c");
+        fs::write(&src_a, "int main(void){return 0;}\n").unwrap();
+        fs::write(&src_b, "int main(void){return 1;}\n").unwrap();
+        let bin_a = dir.join("helper-a");
+        let bin_b = dir.join("helper-b");
+        assert!(Command::new("clang")
+            .args(["-O2", "-o"])
+            .arg(&bin_a)
+            .arg(&src_a)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("clang")
+            .args(["-O2", "-o"])
+            .arg(&bin_b)
+            .arg(&src_b)
+            .status()
+            .unwrap()
+            .success());
+        let _ = Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bin_a)
+            .status();
+        let _ = Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bin_b)
+            .status();
+
+        let dest = dir.join("helper");
+        install_executable(&bin_a, &dest).unwrap();
+        assert!(Command::new(&dest).status().unwrap().success());
+
+        install_executable(&bin_b, &dest).unwrap();
+        let upgraded = Command::new(&dest).status().unwrap();
+        assert_eq!(upgraded.code(), Some(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
