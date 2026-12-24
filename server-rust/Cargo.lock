@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "danmo-work-server"
-version = "0.9.93"
+version = "0.9.94"
 dependencies = [
  "aes",
  "aes-gcm",

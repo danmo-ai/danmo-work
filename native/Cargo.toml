@@ -1,6 +1,6 @@
 [package]
 name = "danmo-work-native"
-version = "0.9.93"
+version = "0.9.94"
 edition = "2021"
 rust-version = "1.100"
 publish = false
