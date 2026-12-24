@@ -27,7 +27,8 @@ env:
 jobs:
   macos-native:
     name: macOS desktop (native)
-    runs-on: macos-latest
+    # Pin macos-26 arm64: macos-latest is currently cancelled while queued.
+    runs-on: macos-26
     # 正常 10 分钟；Apple 公证队列偶尔要 30 分钟以上（实测一次 33 分钟），
     # 给足余量但别用默认的 6 小时——真卡住时占着 runner 白烧配额。
     timeout-minutes: 90
