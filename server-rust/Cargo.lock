@@ -2677,6 +2677,7 @@ name = "model-client"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "base64 0.22.1",
  "bytes",
  "futures-core",
  "futures-util",
