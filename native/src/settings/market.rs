@@ -123,7 +123,7 @@ impl MarketModule {
                 }
                 for (index, source) in sources.iter_mut().enumerate() {
                     source_card(ui, module.theme, source, index, &mut remove);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 }
             },
         );
@@ -289,7 +289,7 @@ fn source_card(
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or(t!("未命名来源"));
-            ui.label(RichText::new(name).strong());
+            ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if Button::danger(t!("移除来源"))
                     .size(ControlSize::Small)
@@ -304,7 +304,7 @@ fn source_card(
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.columns(2, |columns| {
             source_text(
                 &mut columns[0],
@@ -325,7 +325,7 @@ fn source_card(
                 false,
             );
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.columns(2, |columns| {
             source_select(
                 &mut columns[0],
@@ -353,7 +353,7 @@ fn source_card(
         });
         let kind = source["kind"].as_str().unwrap_or("git").to_owned();
         if kind == "git" {
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             source_select(
                 ui,
                 theme,
@@ -368,7 +368,7 @@ fn source_card(
                 ],
             );
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         let repo_placeholder = match kind.as_str() {
             "clawhub" => "https://clawhub.ai",
             "techleads" => "@tech-leads-club/skills-catalog",
@@ -384,7 +384,7 @@ fn source_card(
             false,
         );
         if kind == "git" || kind == "techleads" {
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             source_text(
                 ui,
                 theme,
@@ -400,7 +400,7 @@ fn source_card(
             );
         }
         if kind == "git" {
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             source_text(
                 ui,
                 theme,
@@ -411,7 +411,7 @@ fn source_card(
                 false,
             );
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         let token_hint = if source["hasToken"].as_bool().unwrap_or(false) {
             t!("留空保留已保存的 Token")
         } else {

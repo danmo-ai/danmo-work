@@ -110,7 +110,7 @@ impl PluginsModule {
                         Segmented::new("native-plugins-source", &mut market, &tabs)
                             .full_width(true)
                             .show(ui);
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         if market {
                             let empty = market_error
                                 .clone()
@@ -208,18 +208,14 @@ impl PluginsModule {
                                 ))
                                 .bordered(false)
                                 .show(ui);
-                                Badge::new(if plugin.builtin {
-                                    crate::i18n::tr("内置")
-                                } else {
-                                    crate::i18n::tr("市场")
-                                })
-                                .tone(if plugin.builtin {
-                                    Tone::Neutral
-                                } else {
-                                    Tone::Accent
-                                })
-                                .bordered(false)
-                                .show(ui);
+                                Badge::new(plugin_source_label(&plugin))
+                                    .tone(if plugin.builtin {
+                                        Tone::Neutral
+                                    } else {
+                                        Tone::Accent
+                                    })
+                                    .bordered(false)
+                                    .show(ui);
                             },
                             |_| {},
                         );
@@ -227,7 +223,7 @@ impl PluginsModule {
                             .id_salt("native-plugin-detail")
                             .auto_shrink([false, false])
                             .max_height(
-                                (ui.available_height() - if plugin.builtin { 0.0 } else { 56.0 })
+                                (ui.available_height() - if plugin.builtin { 0.0 } else { 64.0 })
                                     .max(120.0),
                             )
                             .show(ui, |ui| {
@@ -239,7 +235,7 @@ impl PluginsModule {
                                         dash(plugin.version.as_str()),
                                     );
                                     if plugin.builtin {
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         info_row(
                                             ui,
                                             theme,
@@ -247,14 +243,14 @@ impl PluginsModule {
                                             crate::i18n::tr("内置"),
                                         );
                                     }
-                                    ui.add_space(10.0);
+                                    ui.add_space(8.0);
                                     info_row(
                                         ui,
                                         theme,
                                         crate::i18n::tr("作者"),
                                         dash(plugin.author.name.as_str()),
                                     );
-                                    ui.add_space(10.0);
+                                    ui.add_space(8.0);
                                     info_row(
                                         ui,
                                         theme,
@@ -262,7 +258,7 @@ impl PluginsModule {
                                         dash(plugin.license.as_str()),
                                     );
                                     if !plugin.homepage.is_empty() {
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         info_row(
                                             ui,
                                             theme,
@@ -271,7 +267,7 @@ impl PluginsModule {
                                         );
                                     }
                                     if !plugin.repository.is_empty() {
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         info_row(
                                             ui,
                                             theme,
@@ -279,12 +275,12 @@ impl PluginsModule {
                                             &plugin.repository,
                                         );
                                     }
-                                    ui.add_space(10.0);
+                                    ui.add_space(8.0);
                                     info_row(
                                         ui,
                                         theme,
                                         crate::i18n::tr("安装时间"),
-                                        dash(plugin.installed_at.as_str()),
+                                        &format_timestamp(plugin.installed_at.as_str()),
                                     );
                                 });
                                 ui.add_space(12.0);
@@ -301,7 +297,7 @@ impl PluginsModule {
                                         .wrap(),
                                     );
                                     if !plugin.keywords.is_empty() {
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         ui.horizontal_wrapped(|ui| {
                                             for keyword in &plugin.keywords {
                                                 Badge::new(keyword.as_str())
@@ -520,5 +516,19 @@ fn dash(value: &str) -> &str {
         "-"
     } else {
         value
+    }
+}
+
+fn format_timestamp(value: &str) -> String {
+    super::format_timestamp(value)
+}
+
+fn plugin_source_label(plugin: &super::dto::Plugin) -> &'static str {
+    if plugin.builtin {
+        crate::i18n::tr("内置")
+    } else if plugin.market_source.is_empty() {
+        crate::i18n::tr("本地")
+    } else {
+        crate::i18n::tr("市场")
     }
 }

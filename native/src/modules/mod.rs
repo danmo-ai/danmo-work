@@ -418,6 +418,17 @@ pub fn field_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
     ui.add_space(4.0);
 }
 
+/// Show an RFC 3339 timestamp as `YYYY-MM-DD HH:MM` when it has that shape.
+pub fn format_timestamp(value: &str) -> String {
+    if value.len() >= 16 && value.as_bytes().get(10) == Some(&b'T') {
+        format!("{} {}", &value[..10], &value[11..16])
+    } else if value.is_empty() {
+        "-".to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
 /// Truncate to `max` chars with an ellipsis.
 pub fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -430,7 +441,7 @@ pub fn truncate(text: &str, max: usize) -> String {
 }
 
 /// Horizontal padding of a module page inside the centre pane.
-const PAGE_PAD: f32 = 20.0;
+const PAGE_PAD: f32 = 16.0;
 /// Width of the list pane of a master-detail page.
 const LIST_WIDTH: f32 = 276.0;
 /// Gap between the list pane and the detail pane.
@@ -458,7 +469,7 @@ pub fn page_shell(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (tile, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
                 ui.painter().rect_filled(
                     tile,
                     egui::CornerRadius::same(8),
@@ -469,25 +480,32 @@ pub fn page_shell(
                     egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(16.0)),
                     theme.palette.accent,
                 );
-                ui.add_space(10.0);
-                ui.vertical(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .font(theme.heading_font(17.0))
-                                .color(theme.palette.label_primary),
-                        )
-                        .truncate(),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(description)
-                                .font(theme.font_id(TextRole::Caption))
-                                .color(theme.palette.label_secondary),
-                        )
-                        .truncate(),
-                    );
-                });
+                ui.add_space(8.0);
+                // Keep the title column from running under 返回 / 刷新.
+                let title_width = (ui.available_width() - 220.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(title_width);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title)
+                                    .font(theme.font_id(TextRole::Title))
+                                    .color(theme.palette.label_primary),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(description)
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(theme.palette.label_secondary),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
             });
             ui.add_space(12.0);
@@ -574,7 +592,7 @@ pub fn group_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
                 .color(theme.palette.label_tertiary),
         );
     });
-    ui.add_space(3.0);
+    ui.add_space(4.0);
 }
 
 /// Stable colour slot for an avatar, from the id.
@@ -635,24 +653,30 @@ pub fn detail_header(
     ui.horizontal(|ui| {
         avatar_tile(ui, theme, avatar);
         ui.add_space(12.0);
-        ui.vertical(|ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(title)
-                        .font(theme.heading_font(18.0))
-                        .color(theme.palette.label_primary),
-                )
-                .truncate(),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                meta(ui);
-            });
-        });
+        let title_width = (ui.available_width() - 160.0).max(96.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(title_width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(title_width);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(theme.font_id(TextRole::Title))
+                            .color(theme.palette.label_primary),
+                    )
+                    .truncate(),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    meta(ui);
+                });
+            },
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
     });
-    ui.add_space(14.0);
+    ui.add_space(16.0);
 }
 
 /// A titled card that groups related fields.
@@ -667,7 +691,7 @@ pub fn section<R>(
         .fill(theme.palette.bg_base)
         .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
-        .inner_margin(egui::Margin::symmetric(16, 14))
+        .inner_margin(egui::Margin::symmetric(16, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !title.is_empty() {
@@ -680,7 +704,7 @@ pub fn section<R>(
                     .wrap(),
                 );
                 if !description.is_empty() {
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
                     ui.add(
                         egui::Label::new(
                             RichText::new(description)
@@ -720,7 +744,7 @@ pub fn setting_row<R>(
                 .wrap(),
             );
             if !description.is_empty() {
-                ui.add_space(3.0);
+                ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(description)
@@ -731,7 +755,7 @@ pub fn setting_row<R>(
                 );
             }
         });
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             control(ui)
@@ -743,15 +767,24 @@ pub fn setting_row<R>(
 
 /// A read-only settings row: label on the left, value starting beside it.
 pub fn info_row(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str) {
+    let label_width = (ui.available_width() * 0.28).clamp(96.0, 160.0);
     ui.horizontal_top(|ui| {
-        ui.add_sized(
-            egui::Vec2::new(88.0, 18.0),
-            egui::Label::new(
-                RichText::new(label)
-                    .font(theme.font_id(TextRole::Caption))
-                    .color(theme.palette.label_secondary),
-            ),
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(label_width);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(label)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    )
+                    .wrap(),
+                );
+            },
         );
+        ui.add_space(8.0);
         ui.add(
             egui::Label::new(
                 RichText::new(value)
@@ -792,11 +825,22 @@ pub fn pane_title_action(
     action: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(
-            RichText::new(title)
-                .font(theme.font_id(TextRole::Title))
-                .color(theme.palette.label_primary),
-        ));
+        let title_width = (ui.available_width() - 220.0).max(96.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(title_width, 0.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_max_width(title_width);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(theme.font_id(TextRole::Title))
+                            .color(theme.palette.label_primary),
+                    )
+                    .truncate(),
+                );
+            },
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
     });
     if !description.is_empty() {
@@ -823,27 +867,33 @@ pub fn setting_toggle(
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(label)
-                        .font(theme.medium_font(13.0))
-                        .color(theme.palette.label_primary),
-                )
-                .wrap(),
-            );
-            if !description.is_empty() {
-                ui.add_space(3.0);
+        let label_width = (ui.available_width() - 56.0).max(96.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(label_width);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(description)
-                            .font(theme.font_id(TextRole::Caption))
-                            .color(theme.palette.label_secondary),
+                        RichText::new(label)
+                            .font(theme.medium_font(13.0))
+                            .color(theme.palette.label_primary),
                     )
                     .wrap(),
                 );
-            }
-        });
+                if !description.is_empty() {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description)
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_secondary),
+                        )
+                        .wrap(),
+                    );
+                }
+            },
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut current = *value;
             // The switch carries the row's label: the text beside it is the
@@ -971,9 +1021,10 @@ pub fn bottom_bar(
         egui::CornerRadius::ZERO,
         theme.palette.border_hairline,
     );
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.y = 8.0;
         if let Some(shortcut) = shortcut {
             // The shortcut chip only: a trailing word would repeat the primary
             // button's label for assistive tech.
@@ -989,7 +1040,7 @@ pub fn stat_tile(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str, hin
         .fill(theme.palette.bg_base)
         .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
-        .inner_margin(egui::Margin::symmetric(16, 14))
+        .inner_margin(egui::Margin::symmetric(16, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(
@@ -1001,11 +1052,14 @@ pub fn stat_tile(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str, hin
                 .truncate(),
             );
             ui.add_space(4.0);
-            ui.add(egui::Label::new(
-                RichText::new(value)
-                    .font(theme.heading_font(22.0))
-                    .color(theme.palette.label_primary),
-            ));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(value)
+                        .font(theme.font_id(TextRole::Display))
+                        .color(theme.palette.label_primary),
+                )
+                .truncate(),
+            );
             if !hint.is_empty() {
                 ui.add_space(2.0);
                 ui.add(
@@ -1030,7 +1084,7 @@ pub fn detail_empty(ui: &mut egui::Ui, theme: &Theme, icon: Icon, message: &str)
             egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(26.0)),
             theme.palette.label_tertiary,
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.label(
             RichText::new(message)
                 .font(theme.medium_font(13.0))
@@ -1607,7 +1661,7 @@ pub fn market_detail(
                     ui.hyperlink_to(label, url);
                 }
                 if !item.keywords.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for keyword in &item.keywords {
                             Badge::new(keyword.as_str()).bordered(false).show(ui);
@@ -1619,7 +1673,7 @@ pub fn market_detail(
             section(ui, theme, crate::i18n::tr("市场信息"), "", |ui| {
                 info_row(ui, theme, "ID", item.id.as_str());
                 if !item.version.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     info_row(ui, theme, crate::i18n::tr("版本"), item.version.as_str());
                 }
                 let source = if item.source_name.is_empty() {
@@ -1627,22 +1681,22 @@ pub fn market_detail(
                 } else {
                     item.source_name.as_str()
                 };
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 info_row(ui, theme, crate::i18n::tr("来源"), source);
                 if !item.author.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     info_row(ui, theme, crate::i18n::tr("作者"), item.author.as_str());
                 }
                 if !item.license.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     info_row(ui, theme, crate::i18n::tr("许可"), item.license.as_str());
                 }
                 if !item.category.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     info_row(ui, theme, crate::i18n::tr("分类"), item.category.as_str());
                 }
                 if !item.updated_at.is_empty() {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     info_row(
                         ui,
                         theme,

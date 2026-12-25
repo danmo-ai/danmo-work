@@ -157,6 +157,17 @@ pub fn pending_queue(
                                     )
                                     .truncate(),
                                 );
+                                let meta = queue_meta(item);
+                                if !meta.is_empty() {
+                                    ui.label(
+                                        RichText::new(meta)
+                                            .font(
+                                                danmo_ui::theme(ui.ctx())
+                                                    .font_id(TextRole::Caption),
+                                            )
+                                            .color(palette.label_secondary),
+                                    );
+                                }
                                 if index == 0 || item.status == "steering" {
                                     ui.label(
                                         RichText::new(if item.status == "steering" {
@@ -237,6 +248,26 @@ pub fn pending_queue(
             }
         });
     action
+}
+
+fn queue_meta(item: &PendingDto) -> String {
+    let mut parts = Vec::new();
+    if !item.agent_id.is_empty() {
+        parts.push(item.agent_id.clone());
+    }
+    if !item.model_id.is_empty() {
+        parts.push(item.model_id.clone());
+    }
+    let names: Vec<&str> = item
+        .attachments
+        .iter()
+        .map(|attachment| attachment.name.as_str())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if !names.is_empty() {
+        parts.push(names.join("、"));
+    }
+    parts.join(" · ")
 }
 
 fn preview(content: &str) -> String {

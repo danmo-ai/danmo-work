@@ -178,7 +178,7 @@ impl SkillsModule {
                         Segmented::new("native-skills-source", &mut market, &tabs)
                             .full_width(true)
                             .show(ui);
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         if market {
                             let empty = market_error
                                 .clone()
@@ -440,7 +440,7 @@ impl SkillsModule {
         let theme = ctx.theme;
         let Some(mut form) = self.form.clone() else {
             detail_empty(ui, theme, Icon::Star, crate::i18n::tr("选择技能"));
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.vertical_centered(|ui| {
                 ui.horizontal(|ui| {
                     let total = 250.0;
@@ -546,9 +546,9 @@ impl SkillsModule {
                                         .accessible_name(crate::i18n::tr("名称"))
                                         .show(ui)
                                 });
-                                field(&mut columns[1], theme, "License", "", |ui| {
+                                field(&mut columns[1], theme, crate::i18n::tr("许可"), "", |ui| {
                                     TextInput::new(&mut form.license)
-                                        .accessible_name("License")
+                                        .accessible_name(crate::i18n::tr("许可"))
                                         .placeholder("MIT")
                                         .show(ui)
                                 });
@@ -571,18 +571,30 @@ impl SkillsModule {
                             );
                             ui.add_space(12.0);
                             ui.columns(2, |columns| {
-                                field(&mut columns[0], theme, "Compatibility", "", |ui| {
-                                    TextInput::new(&mut form.compatibility)
-                                        .accessible_name("Compatibility")
-                                        .placeholder("Requires git, python3")
-                                        .show(ui)
-                                });
-                                field(&mut columns[1], theme, "Allowed Tools", "", |ui| {
-                                    TextInput::new(&mut form.allowed_tools)
-                                        .accessible_name("Allowed Tools")
-                                        .placeholder("Bash Read")
-                                        .show(ui)
-                                });
+                                field(
+                                    &mut columns[0],
+                                    theme,
+                                    crate::i18n::tr("兼容性要求"),
+                                    "",
+                                    |ui| {
+                                        TextInput::new(&mut form.compatibility)
+                                            .accessible_name(crate::i18n::tr("兼容性要求"))
+                                            .placeholder("Requires git, python3")
+                                            .show(ui)
+                                    },
+                                );
+                                field(
+                                    &mut columns[1],
+                                    theme,
+                                    crate::i18n::tr("允许的工具"),
+                                    "",
+                                    |ui| {
+                                        TextInput::new(&mut form.allowed_tools)
+                                            .accessible_name(crate::i18n::tr("允许的工具"))
+                                            .placeholder("Bash Read")
+                                            .show(ui)
+                                    },
+                                );
                             });
                             ui.add_space(12.0);
                             field(ui, theme, crate::i18n::tr("关键词"), "", |ui| {
@@ -645,17 +657,17 @@ impl SkillsModule {
                                 });
                             });
                             ui.add_space(12.0);
-                            field(ui, theme, "Metadata", "", |ui| {
+                            field(ui, theme, crate::i18n::tr("元数据"), "", |ui| {
                                 let mut remove: Option<usize> = None;
                                 for (index, (key, value)) in self.meta_rows.iter_mut().enumerate() {
                                     ui.horizontal(|ui| {
                                         TextInput::new(key)
-                                            .accessible_name("Metadata key")
+                                            .accessible_name(crate::i18n::tr("元数据键"))
                                             .placeholder("key")
                                             .width((ui.available_width() * 0.32).max(90.0))
                                             .show(ui);
                                         TextInput::new(value)
-                                            .accessible_name("Metadata value")
+                                            .accessible_name(crate::i18n::tr("元数据值"))
                                             .placeholder("value")
                                             .width((ui.available_width() * 0.55).max(120.0))
                                             .show(ui);
@@ -849,7 +861,7 @@ impl SkillsModule {
                                         self.pending_tool.clear();
                                     }
                                 });
-                                ui.add_space(10.0);
+                                ui.add_space(8.0);
                                 if form.tool_ids.is_empty() {
                                     ui.label(
                                         RichText::new(crate::i18n::tr("暂无工具"))
@@ -1160,7 +1172,7 @@ impl SkillsModule {
                             .show(ui);
                     },
                 );
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 field(ui, theme, crate::i18n::tr("文件内容"), "", |ui| {
                     TextInput::new(&mut editor.content)
                         .accessible_name(crate::i18n::tr("文件内容"))
@@ -1400,11 +1412,6 @@ fn skill_row(
     } else {
         ""
     };
-    let trailing = if skill.template_diverged {
-        Some((crate::i18n::tr("模板已修改"), Tone::Warning))
-    } else {
-        None
-    };
     if list_row(
         ui,
         theme,
@@ -1412,7 +1419,7 @@ fn skill_row(
         initial(title).as_str(),
         title,
         subtitle,
-        trailing,
+        None,
     )
     .clicked()
     {

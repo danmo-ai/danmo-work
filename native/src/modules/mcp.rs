@@ -143,7 +143,7 @@ impl McpModule {
                         Segmented::new("native-mcp-source", &mut market, &tabs)
                             .full_width(true)
                             .show(ui);
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         if market {
                             let empty = market_error
                                 .clone()
@@ -217,6 +217,7 @@ impl McpModule {
                                         ui.add_space(6.0);
                                         if Button::new(crate::i18n::tr("安装 CodeGraph"))
                                             .size(ControlSize::Small)
+                                            .full_width()
                                             .show(ui)
                                             .clicked()
                                         {
@@ -336,7 +337,7 @@ impl McpModule {
         let theme = ctx.theme;
         let Some(mut form) = self.form.clone() else {
             detail_empty(ui, theme, Icon::Terminal, crate::i18n::tr("选择连接器"));
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.vertical_centered(|ui| {
                 ui.horizontal(|ui| {
                     let total = 320.0;
@@ -461,16 +462,22 @@ impl McpModule {
                     |ui| {
                         if form.transport == "stdio" {
                             ui.columns(2, |columns| {
-                                field(&mut columns[0], theme, "Command", "", |ui| {
-                                    TextInput::new(&mut form.command)
-                                        .accessible_name("Command")
-                                        .placeholder("npx")
-                                        .mono(true)
-                                        .show(ui)
-                                });
-                                field(&mut columns[1], theme, "Args", "", |ui| {
+                                field(
+                                    &mut columns[0],
+                                    theme,
+                                    crate::i18n::tr("启动命令"),
+                                    "",
+                                    |ui| {
+                                        TextInput::new(&mut form.command)
+                                            .accessible_name(crate::i18n::tr("启动命令"))
+                                            .placeholder("npx")
+                                            .mono(true)
+                                            .show(ui)
+                                    },
+                                );
+                                field(&mut columns[1], theme, crate::i18n::tr("参数"), "", |ui| {
                                     TextInput::new(&mut form.args)
-                                        .accessible_name("Args")
+                                        .accessible_name(crate::i18n::tr("参数"))
                                         .placeholder("-y @modelcontextprotocol/server-memory")
                                         .mono(true)
                                         .show(ui)
@@ -498,6 +505,44 @@ impl McpModule {
                                     .mono(true)
                                     .multiline(4)
                                     .show(ui);
+                            },
+                        );
+                        ui.add_space(12.0);
+                        setting_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("工具超时"),
+                            crate::i18n::tr("秒。0 表示使用默认超时。"),
+                            |ui| {
+                                let mut timeout = form.tool_timeout.max(0) as f32;
+                                if Slider::new(&mut timeout)
+                                    .range(0.0, 600.0)
+                                    .step(1.0)
+                                    .show_value(true)
+                                    .width(ui.available_width())
+                                    .show(ui)
+                                    .changed()
+                                {
+                                    form.tool_timeout = timeout as i64;
+                                }
+                            },
+                        );
+                        ui.add_space(12.0);
+                        setting_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("网络策略"),
+                            crate::i18n::tr("留空时跟随运行时沙箱网络。"),
+                            |ui| {
+                                let networks = [
+                                    (String::new(), crate::i18n::tr("跟随沙箱")),
+                                    ("deny".to_owned(), crate::i18n::tr("禁止联网")),
+                                    ("allow".to_owned(), crate::i18n::tr("允许")),
+                                    ("allowlist".to_owned(), crate::i18n::tr("域名白名单")),
+                                ];
+                                Select::new("native-mcp-network", &mut form.network, &networks)
+                                    .width(ui.available_width())
+                                    .show(ui)
                             },
                         );
                         if form.transport != "stdio" {
@@ -543,6 +588,44 @@ impl McpModule {
                                             .show(ui);
                                     },
                                 );
+                            }
+                            if form.auth == "oauth" {
+                                ui.add_space(12.0);
+                                field(ui, theme, crate::i18n::tr("OAuth 客户端 ID"), "", |ui| {
+                                    TextInput::new(&mut form.oauth_client_id)
+                                        .accessible_name(crate::i18n::tr("OAuth 客户端 ID"))
+                                        .mono(true)
+                                        .show(ui);
+                                });
+                                ui.add_space(12.0);
+                                field(ui, theme, crate::i18n::tr("授权地址"), "", |ui| {
+                                    TextInput::new(&mut form.oauth_authorize_url)
+                                        .accessible_name(crate::i18n::tr("授权地址"))
+                                        .mono(true)
+                                        .show(ui);
+                                });
+                                ui.add_space(12.0);
+                                field(ui, theme, crate::i18n::tr("令牌地址"), "", |ui| {
+                                    TextInput::new(&mut form.oauth_token_url)
+                                        .accessible_name(crate::i18n::tr("令牌地址"))
+                                        .mono(true)
+                                        .show(ui);
+                                });
+                                ui.add_space(12.0);
+                                field(ui, theme, crate::i18n::tr("授权范围"), "", |ui| {
+                                    TextInput::new(&mut form.oauth_scopes)
+                                        .accessible_name(crate::i18n::tr("授权范围"))
+                                        .show(ui);
+                                });
+                                if !form.oauth_status.is_empty() {
+                                    ui.add_space(8.0);
+                                    super::info_row(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("授权状态"),
+                                        form.oauth_status.as_str(),
+                                    );
+                                }
                             }
                             if !creating && form.auth == "oauth" {
                                 ui.add_space(12.0);
@@ -609,7 +692,7 @@ impl McpModule {
                         crate::i18n::tr("关闭后 Agent 不会看到这个连接器。"),
                         &mut form.enabled,
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     setting_toggle(
                         ui,
                         theme,

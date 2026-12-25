@@ -417,7 +417,7 @@ pub struct ModelDto {
     #[serde(default)]
     pub context_window: i64,
     #[serde(default)]
-    pub max_output: i64,
+    pub max_output_tokens: i64,
 }
 
 /// Git status for a project from `GET /projects/:id/git-changes`.
@@ -860,6 +860,21 @@ pub struct PendingDto {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub attachments: Vec<PendingAttachmentDto>,
+}
+
+/// Attachment metadata returned with a queued message. The payload bytes stay
+/// on the backend; the queue only needs the file name.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAttachmentDto {
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Deserialize)]
@@ -2097,11 +2112,16 @@ impl Api {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CatalogModelsDto {
     #[serde(default)]
     pub models: Vec<ProviderModelDto>,
     #[serde(default)]
     pub base_url: String,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub retrieved_at: String,
 }
 
 /// Fields shared by models.dev-backed provider connection saves.
@@ -2185,5 +2205,36 @@ mod tests {
         assert_eq!(value[0]["name"], "shot.png");
         assert_eq!(value[0]["mimeType"], "image/png");
         assert_eq!(value[0]["data"], "Zm9v");
+    }
+
+    #[test]
+    fn catalog_models_read_camel_case_base_url() {
+        let dto: CatalogModelsDto = serde_json::from_str(
+            r#"{"models":[],"baseUrl":"https://api.example.com","stale":false,"retrievedAt":"2026-12-25T00:00:00Z"}"#,
+        )
+        .expect("catalog models");
+        assert_eq!(dto.base_url, "https://api.example.com");
+        assert_eq!(dto.retrieved_at, "2026-12-25T00:00:00Z");
+    }
+
+    #[test]
+    fn enabled_model_reads_max_output_tokens() {
+        let dto: ModelDto = serde_json::from_str(
+            r#"{"id":"demo","name":"Demo","maxOutputTokens":8192,"contextWindow":128000}"#,
+        )
+        .expect("enabled model");
+        assert_eq!(dto.max_output_tokens, 8192);
+        assert_eq!(dto.context_window, 128000);
+    }
+
+    #[test]
+    fn pending_message_keeps_agent_model_and_attachments() {
+        let dto: PendingDto = serde_json::from_str(
+            r#"{"id":"p1","content":"go","agentId":"team","modelId":"demo","attachments":[{"name":"shot.png","mimeType":"image/png"}]}"#,
+        )
+        .expect("pending");
+        assert_eq!(dto.agent_id, "team");
+        assert_eq!(dto.model_id, "demo");
+        assert_eq!(dto.attachments[0].name, "shot.png");
     }
 }

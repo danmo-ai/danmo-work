@@ -200,7 +200,7 @@ fn automations_module_shows_schedule() {
     let (harness, _app) = open(Module::Automations);
     assert!(harness.query_all_by_label("每日发布清单").next().is_some());
     assert!(harness
-        .query_all_by_role_and_label(egui::Role::TextInput, "Cron")
+        .query_all_by_role_and_label(egui::Role::TextInput, "定时表达式")
         .next()
         .is_some());
     assert!(harness.query_all_by_label("立即运行").next().is_some());
@@ -238,11 +238,11 @@ fn automation_create_and_delete() {
         .type_text("nightly");
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "Prompt")
+        .get_by_role_and_label(egui::Role::TextInput, "提示词")
         .focus();
     harness.run_steps(1);
     harness
-        .get_by_role_and_label(egui::Role::TextInput, "Prompt")
+        .get_by_role_and_label(egui::Role::TextInput, "提示词")
         .type_text("summarize");
     harness.run_steps(1);
     harness.get_by_label("保存").click_accesskit();

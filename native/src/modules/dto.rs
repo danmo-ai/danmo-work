@@ -105,8 +105,6 @@ pub struct Skill {
     pub project_id: String,
     #[serde(default, deserialize_with = "null_default")]
     pub market_source: String,
-    #[serde(default)]
-    pub template_diverged: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
