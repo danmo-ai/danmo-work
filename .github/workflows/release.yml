@@ -470,6 +470,16 @@ jobs:
           cp -f "$SIGNED" "$DEST"
           echo "Replaced $DEST with Authenticode-signed installer"
 
+      - name: Resign updater payload after Authenticode
+        if: steps.signpath.outputs.enabled == 'true' && env.HAS_TAURI_SIGNING_KEY == 'true'
+        working-directory: ${{ env.REPO_DIR }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/ci_resign_windows_updater.sh out/desktop/native
+
       - name: Upload Windows desktop artifact
         uses: actions/upload-artifact@v6
         with:
