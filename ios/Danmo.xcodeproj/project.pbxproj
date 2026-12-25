@@ -1,0 +1,268 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000065 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000064 /* AppModel.swift */; };
+		A10000000000000000000067 /* DanmoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000066 /* DanmoApp.swift */; };
+		A10000000000000000000069 /* FoldAvoidingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000068 /* FoldAvoidingSession.swift */; };
+		A1000000000000000000006B /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006A /* KeychainStore.swift */; };
+		A1000000000000000000006D /* PairView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006C /* PairView.swift */; };
+		A1000000000000000000006F /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006E /* RootView.swift */; };
+		A10000000000000000000071 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000070 /* SessionView.swift */; };
+		A10000000000000000000073 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000072 /* WorkspaceView.swift */; };
+		A10000000000000000000075 /* FoldSplit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000074 /* FoldSplit.swift */; };
+		A10000000000000000000077 /* HubClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000076 /* HubClient.swift */; };
+		A10000000000000000000079 /* HubURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* HubURL.swift */; };
+		A1000000000000000000007B /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* JSONValue.swift */; };
+		A1000000000000000000007D /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* Models.swift */; };
+		A1000000000000000000007F /* SSEParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007E /* SSEParser.swift */; };
+		A10000000000000000000081 /* TimelineProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000080 /* TimelineProjection.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A10000000000000000000006 /* Danmo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Danmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A10000000000000000000064 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppModel.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000066 /* DanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/DanmoApp.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000068 /* FoldAvoidingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/FoldAvoidingSession.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000006A /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/KeychainStore.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000006C /* PairView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/PairView.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000006E /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/RootView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000070 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SessionView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000072 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/WorkspaceView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000074 /* FoldSplit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/FoldSplit.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000076 /* HubClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/HubClient.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000078 /* HubURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/HubURL.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000007A /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/JSONValue.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000007C /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/Models.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000007E /* SSEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/SSEParser.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000080 /* TimelineProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/TimelineProjection.swift; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A10000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A10000000000000000000007 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000008 /* App */,
+				A10000000000000000000009 /* DanmoHubClient */,
+				A1000000000000000000000A /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1000000000000000000000A /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000006 /* Danmo.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000008 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000011 /* Info.plist */,
+				A10000000000000000000064 /* AppModel.swift */,
+				A10000000000000000000066 /* DanmoApp.swift */,
+				A10000000000000000000068 /* FoldAvoidingSession.swift */,
+				A1000000000000000000006A /* KeychainStore.swift */,
+				A1000000000000000000006C /* PairView.swift */,
+				A1000000000000000000006E /* RootView.swift */,
+				A10000000000000000000070 /* SessionView.swift */,
+				A10000000000000000000072 /* WorkspaceView.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000009 /* DanmoHubClient */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000074 /* FoldSplit.swift */,
+				A10000000000000000000076 /* HubClient.swift */,
+				A10000000000000000000078 /* HubURL.swift */,
+				A1000000000000000000007A /* JSONValue.swift */,
+				A1000000000000000000007C /* Models.swift */,
+				A1000000000000000000007E /* SSEParser.swift */,
+				A10000000000000000000080 /* TimelineProjection.swift */,
+			);
+			name = DanmoHubClient;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000000000000000000002 /* Danmo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000000C /* Build configuration list for PBXNativeTarget "Danmo" */;
+			buildPhases = (
+				A10000000000000000000003 /* Sources */,
+				A10000000000000000000004 /* Frameworks */,
+				A10000000000000000000005 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = Danmo;
+			productName = Danmo;
+			productReference = A10000000000000000000006 /* Danmo.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A1000000000000000000000B /* Build configuration list for PBXProject "Danmo" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = ("zh-Hans", en, Base);
+			mainGroup = A10000000000000000000007;
+			productRefGroup = A1000000000000000000000A /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000000000000000000002 /* Danmo */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A10000000000000000000005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A10000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000065 /* AppModel.swift in Sources */,
+				A10000000000000000000067 /* DanmoApp.swift in Sources */,
+				A10000000000000000000069 /* FoldAvoidingSession.swift in Sources */,
+				A1000000000000000000006B /* KeychainStore.swift in Sources */,
+				A1000000000000000000006D /* PairView.swift in Sources */,
+				A1000000000000000000006F /* RootView.swift in Sources */,
+				A10000000000000000000071 /* SessionView.swift in Sources */,
+				A10000000000000000000073 /* WorkspaceView.swift in Sources */,
+				A10000000000000000000075 /* FoldSplit.swift in Sources */,
+				A10000000000000000000077 /* HubClient.swift in Sources */,
+				A10000000000000000000079 /* HubURL.swift in Sources */,
+				A1000000000000000000007B /* JSONValue.swift in Sources */,
+				A1000000000000000000007D /* Models.swift in Sources */,
+				A1000000000000000000007F /* SSEParser.swift in Sources */,
+				A10000000000000000000081 /* TimelineProjection.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A1000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A1000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		A1000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.danmo.hub;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000000000000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.danmo.hub;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A1000000000000000000000B /* Build configuration list for PBXProject "Danmo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000000D /* Debug */,
+				A1000000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000000C /* Build configuration list for PBXNativeTarget "Danmo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000000F /* Debug */,
+				A10000000000000000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A10000000000000000000001 /* Project object */;
+}

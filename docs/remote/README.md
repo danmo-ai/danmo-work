@@ -2,6 +2,8 @@
 
 Mobile / remote clients reach a NAT’d Danmo Work PC through **danmo-hub** (separate repo: `../danmo-hub` or `github.com/danmo-ai/danmo-hub`).
 
+The native iPhone client is in [`ios/`](../../ios/README.md). It uses the Hub HTTPS API; the agent stays on this computer.
+
 Wire protocol: [tunnel-v1.md](./tunnel-v1.md).
 
 ## PC config

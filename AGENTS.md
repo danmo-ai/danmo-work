@@ -12,6 +12,7 @@
 | Builtin plugins | `server-rust/resources/plugins/` (all builtin subagent experts) |
 | Plugin hooks | `<plugin>/hooks.json` — Codex-style context hooks (`userPromptSubmit`/`subagentStart`, command handler, stdin JSON → stdout `additionalContext`); builtin-only, output joins `TurnContext.EphemeralContext` |
 | Native UI | `native/` — Rust + `danmo-ui`, sessions/SSE/composer (`make dev`); packaged app spawns the Rust backend sidecar itself (`native/src/backend.rs`) |
+| iOS client | `ios/` — SwiftUI app that pairs through danmo-hub and drives this PC; see `ios/README.md` |
 | Native packaging assets | `native/packaging/{icons,computer,keys,windows}/` |
 | Native desktop packs | `scripts/pack_native_{macos,linux,windows}.sh` (+ shared `scripts/native_pack_common.sh`) → `out/desktop/native/`; `make pack-native-*` |
 | Dev scripts | `scripts/start_rust_backend.sh`, `scripts/start_native.sh`, `scripts/stop.sh` |
