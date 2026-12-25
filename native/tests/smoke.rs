@@ -9,16 +9,18 @@ use egui_kittest::Harness;
 use danmo_work_native::NativeApp;
 
 fn harness() -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
+    harness_with_size([1280.0, 860.0])
+}
+
+fn harness_with_size(size: [f32; 2]) -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>) {
     std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
     let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
     let handle = app.clone();
-    let harness = Harness::builder()
-        .with_size([1280.0, 860.0])
-        .build_ui(move |ui| {
-            let mut guard = handle.borrow_mut();
-            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
-            app.show_ui(ui);
-        });
+    let harness = Harness::builder().with_size(size).build_ui(move |ui| {
+        let mut guard = handle.borrow_mut();
+        let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+        app.show_ui(ui);
+    });
     (harness, app)
 }
 
@@ -2480,6 +2482,47 @@ fn theme_picker_supports_keyboard() {
     harness.key_press(egui::Key::Escape);
     harness.run_steps(2);
     assert!(harness.query_all_by_label("搜索主题").next().is_none());
+}
+
+#[test]
+fn theme_picker_layout_remains_stable() {
+    let (mut harness, app) = harness_with_size([2000.0, 1255.0]);
+    harness.run_steps(4);
+    app.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .open_module(danmo_work_native::modules::Module::Settings);
+    harness.run_steps(4);
+    harness.get_by_label("外观").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "主题")
+        .click_accesskit();
+    harness.run_steps(3);
+
+    let search_rect = harness.get_by_label("搜索主题").rect();
+    let first_row_rect = harness
+        .get_by_role_and_label(egui::Role::RadioButton, "石墨蓝")
+        .rect();
+    assert!(
+        first_row_rect.top() - search_rect.bottom() < 20.0,
+        "theme list should start directly below search: search={search_rect:?}, first row={first_row_rect:?}"
+    );
+    for step in 0..12 {
+        harness.step();
+        assert_eq!(
+            harness.get_by_label("搜索主题").rect(),
+            search_rect,
+            "theme popup moved at step {step}"
+        );
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::Role::RadioButton, "石墨蓝")
+                .rect(),
+            first_row_rect,
+            "theme option moved at step {step}"
+        );
+    }
 }
 
 #[test]
