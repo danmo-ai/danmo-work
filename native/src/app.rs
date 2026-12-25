@@ -990,7 +990,7 @@ impl NativeApp {
             loading_session: false,
             error: None,
             composer_height: 220.0,
-            theme_id: DEFAULT_THEME,
+            theme_id: "system-blue",
             theme_dark: true,
             theme_scheme: crate::prefs::ColorScheme::System,
             theme_picker_open: false,
@@ -1690,7 +1690,7 @@ impl NativeApp {
     }
 
     fn set_theme(&mut self, id: &'static str, dark: bool) {
-        let id = theme_info(id).map(|info| info.id).unwrap_or(DEFAULT_THEME);
+        let id = theme_info(id).map(|info| info.id).unwrap_or("system-blue");
         self.theme_id = id;
         self.theme_dark = dark;
         self.theme_preview = None;
@@ -4063,8 +4063,19 @@ impl NativeApp {
         let mut window_action: Option<egui::ViewportCommand> = None;
 
         ui.horizontal_centered(|ui| {
-            // macOS keeps its native traffic lights over this row; leave room for them.
-            ui.add_space(if macos { 92.0 } else { 8.0 });
+            // macOS keeps its native traffic lights over this row. Linux draws
+            // the same controls; Windows keeps its caption buttons on the right.
+            if macos {
+                ui.add_space(92.0);
+            } else if cfg!(not(target_os = "windows")) {
+                ui.add_space(12.0);
+                if let Some(action) = crate::widgets::traffic_lights(ui) {
+                    window_action = Some(action);
+                }
+                ui.add_space(10.0);
+            } else {
+                ui.add_space(8.0);
+            }
             if IconButton::new(
                 Icon::Sidebar,
                 if self.rail_collapsed {
@@ -4085,7 +4096,13 @@ impl NativeApp {
 
             let tabs = self.tabs.clone();
             let compose_open = self.compose_open;
-            let controls_w = if macos { 48.0 } else { 190.0 };
+            let controls_w = if macos {
+                48.0
+            } else if cfg!(target_os = "windows") {
+                190.0
+            } else {
+                72.0
+            };
             let tabs_max = (ui.available_width() - controls_w - 36.0).max(160.0);
             ScrollArea::horizontal()
                 .id_salt("native-titlebar-tabs")
@@ -4180,16 +4197,14 @@ impl NativeApp {
                 } else {
                     8.0
                 });
-                if !macos {
+                if cfg!(target_os = "windows") {
                     let maximized = ui
                         .ctx()
                         .input(|input| input.viewport().maximized.unwrap_or(false));
                     let is_fullscreen = ui
                         .ctx()
                         .input(|input| input.viewport().fullscreen.unwrap_or(false));
-                    if cfg!(target_os = "windows") {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                    }
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     if caption_button(ui, theme, Icon::Close, t!("关闭窗口"), true) {
                         window_action = Some(egui::ViewportCommand::Close);
                     }
@@ -4222,11 +4237,7 @@ impl NativeApp {
                     if caption_button(ui, theme, Icon::Minus, t!("最小化窗口"), false) {
                         window_action = Some(egui::ViewportCommand::Minimized(true));
                     }
-                    ui.add_space(if cfg!(target_os = "windows") {
-                        8.0
-                    } else {
-                        6.0
-                    });
+                    ui.add_space(8.0);
                 }
                 if IconButton::new(Icon::Command, t!("命令面板"))
                     .size(ControlSize::Medium)
@@ -4393,7 +4404,7 @@ impl NativeApp {
             self.inspector_open = prefs.panel_open;
             self.theme_id = theme_info(&prefs.theme_id)
                 .map(|info| info.id)
-                .unwrap_or(DEFAULT_THEME);
+                .unwrap_or("system-blue");
             self.theme_scheme =
                 crate::prefs::ColorScheme::parse(prefs.theme_scheme.as_deref().unwrap_or("system"));
             self.theme_dark = Self::scheme_is_dark(self.theme_scheme, &ctx);
@@ -4559,7 +4570,11 @@ impl NativeApp {
             style.spacing.scroll.bar_outer_margin = 0.0;
         }
         egui::Panel::top("native-titlebar")
-            .exact_size(40.0)
+            .exact_size(if cfg!(target_os = "windows") {
+                40.0
+            } else {
+                52.0
+            })
             .show_separator_line(true)
             .frame(egui::Frame::new().fill(palette.bg_elevated))
             .show(root, |ui| self.titlebar(ui, &theme));
@@ -4905,7 +4920,7 @@ impl NativeApp {
                                                         .live(tone == Tone::Accent)
                                                         .trailing(time.as_str())
                                                         .selected(selected)
-                                                        .neutral_selected(true);
+                                                        .source_selected(true);
                                                 let response = row
                                                     .show(ui)
                                                     .on_hover_text(Self::session_title(session));
@@ -6078,7 +6093,7 @@ impl NativeApp {
                             );
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
-                                    .floating(true)
+                                    .floating(false)
                                     .autofocus(self.refocus_composer)
                                     .running(turn_running)
                                     .queue_mode(turn_running || dock_open)
@@ -7646,7 +7661,7 @@ impl NativeApp {
                     .live(tone == Tone::Accent)
                     .trailing(time.as_str())
                     .selected(selected)
-                    .neutral_selected(true);
+                    .source_selected(true);
                 if !state_label.is_empty() {
                     row = row.badge(state_label, tone);
                 }
@@ -18476,6 +18491,7 @@ fn paint_theme_swatch(ui: &egui::Ui, rect: egui::Rect, swatch: ThemeSwatch, bord
 
 /// A caption button styled per platform: 46×40 flush segments on Windows,
 /// compact ghost buttons elsewhere (macOS uses the native traffic lights instead).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn caption_button(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str, close: bool) -> bool {
     let windows = cfg!(target_os = "windows");
     let size = if windows {
