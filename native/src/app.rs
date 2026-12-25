@@ -4051,7 +4051,7 @@ impl NativeApp {
                 .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
         ui.painter()
-            .rect_filled(rect, egui::CornerRadius::ZERO, palette.bg_page);
+            .rect_filled(rect, egui::CornerRadius::ZERO, palette.bg_elevated);
 
         let mut activate: Option<String> = None;
         let mut close_tab: Option<String> = None;
@@ -4531,6 +4531,13 @@ impl NativeApp {
         let palette = theme.palette;
         root.painter()
             .rect_filled(root.max_rect(), egui::CornerRadius::ZERO, palette.bg_page);
+        let shell_column = |fill| {
+            WorkspacePane::new()
+                .column(true)
+                .fill(fill)
+                .padding(8, 8)
+                .frame(&theme)
+        };
 
         let mut new_session_request: Option<Option<String>> = None;
         let mut new_project_request = false;
@@ -4553,19 +4560,19 @@ impl NativeApp {
         }
         egui::Panel::top("native-titlebar")
             .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(palette.bg_page))
+            .show_separator_line(true)
+            .frame(egui::Frame::new().fill(palette.bg_elevated))
             .show(root, |ui| self.titlebar(ui, &theme));
 
         let collapsed_rail = egui::Panel::left("native-sessions-rail")
             .show_separator_line(false)
-            .frame(WorkspacePane::new().compact(true).frame(&theme))
+            .frame(shell_column(palette.bg_elevated))
             .exact_size(0.0)
             .resizable(false)
             .max_size(0.0);
         let expanded_rail = egui::Panel::left("native-sessions")
-            .show_separator_line(false)
-            .frame(WorkspacePane::new().margin(4, 8).frame(&theme))
+            .show_separator_line(true)
+            .frame(shell_column(palette.bg_elevated))
             .resizable(true)
             .default_size(rail_width)
             .min_size(200.0)
@@ -5220,13 +5227,13 @@ impl NativeApp {
                 self.right_tab,
                 panel_maximized,
             )))
-            .show_separator_line(false)
+            .show_separator_line(true)
             .drag_to_open(false)
             .resizable(!panel_maximized)
             .default_size(panel_width)
             .min_size(panel_min)
             .max_size(panel_max)
-            .frame(WorkspacePane::new().margin(4, 8).frame(&theme));
+            .frame(shell_column(palette.bg_base));
             right_panel.show_collapsible(root, &mut panel_open, |ui| {
                 let mut activate = None;
                 let mut close = None;
@@ -6830,7 +6837,7 @@ impl NativeApp {
 
         let mut actions = Vec::new();
         egui::CentralPanel::default()
-            .frame(WorkspacePane::new().margin(4, 8).frame(&theme))
+            .frame(shell_column(palette.bg_page))
             .show(root, |ui| {
                 if self.module == Module::Settings {
                     self.settings_view(ui, &theme);
@@ -15558,7 +15565,7 @@ impl NativeApp {
                     } else {
                         t!("可编辑")
                     };
-                    if Button::new(label)
+                    if Button::ghost(label)
                         .icon(Icon::Lock)
                         .size(ControlSize::Small)
                         .selected(office_read_only)
@@ -18620,7 +18627,7 @@ fn tab_chip(
     ui.data_mut(|data| data.insert_temp(active_id, active));
     let hovered = response.hovered() || response.has_focus();
     let fill = if active {
-        theme.palette.bg_elevated
+        theme.palette.bg_page
     } else {
         match (style, hovered) {
             (TabStyle::Session, false) => egui::Color32::TRANSPARENT,
