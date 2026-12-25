@@ -4653,7 +4653,7 @@ impl NativeApp {
                                             .font(theme.font_id(TextRole::Caption))
                                             .color(palette.label_tertiary),
                                     );
-                                    ui.add_space(10.0);
+                                    ui.add_space(8.0);
                                     if Button::new(t!("清除搜索"))
                                         .variant(ButtonVariant::Ghost)
                                         .size(ControlSize::Small)
@@ -4962,7 +4962,7 @@ impl NativeApp {
                                         );
                                     }
                                 }
-                                ui.add_space(3.0);
+                                ui.add_space(4.0);
                             }
                             drop(groups);
                             if clear_search_request {
@@ -5484,7 +5484,9 @@ impl NativeApp {
         let mut decisions: Vec<UiAction> = Vec::new();
         if self.module == Module::Sessions {
             let center_rect = root.available_rect_before_wrap();
-            let composer_width = (center_rect.width() - 24.0).clamp(180.0, 720.0);
+            let composer_width = (center_rect.width() - 16.0)
+                .clamp(160.0, 720.0)
+                .min((center_rect.width() - 8.0).max(160.0));
             // Entrance slide when the dock hands the keyboard back to the composer.
             let slide = danmo_ui::widgets::motion::toggle(
                 &ctx,
@@ -5548,7 +5550,7 @@ impl NativeApp {
                             .inner_margin(Margin::symmetric(0, 2))
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.add_space(18.0);
+                                    ui.add_space(16.0);
                                     for (agent, child, waiting) in &experts {
                                         let label = if *waiting {
                                             crate::i18n::fill(
@@ -5579,7 +5581,7 @@ impl NativeApp {
                     let attachments = self.attachments.clone();
                     if !attachments.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.add_space(18.0);
+                            ui.add_space(16.0);
                             for (index, attachment) in attachments.iter().enumerate() {
                                 egui::Frame::new()
                                     .fill(palette.surface_inset)
@@ -5669,7 +5671,10 @@ impl NativeApp {
                         // and Composer reachable on shorter windows.
                         ScrollArea::vertical()
                             .id_salt("native-request-decisions")
-                            .max_height(if self.show_all_requests { 560.0 } else { 420.0 })
+                            .max_height({
+                                let cap = if self.show_all_requests { 560.0 } else { 420.0 };
+                                (center_rect.height() * 0.36).clamp(160.0, cap)
+                            })
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 let visible = if self.show_all_requests {
@@ -5777,9 +5782,9 @@ impl NativeApp {
                     // drafts queue while a turn or approval is active.
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
-                        ui.add_space(18.0);
+                        ui.add_space(16.0);
                         ui.vertical(|ui| {
-                            ui.set_max_width((ui.available_width() - 18.0).min(720.0));
+                            ui.set_max_width((ui.available_width() - 16.0).min(720.0));
                             let has_skill_chips = !skill_tokens.is_empty();
                             let has_expert_chips = !experts.is_empty();
                             let has_attachments = !self.attachments.is_empty();
@@ -6506,8 +6511,8 @@ impl NativeApp {
                                 self.composer_card_rect
                             } else {
                                 egui::Rect::from_min_size(
-                                    egui::pos2(composer_anchor.x + 18.0, composer_anchor.y),
-                                    egui::vec2((composer_width - 36.0).max(240.0), 0.0),
+                                    egui::pos2(composer_anchor.x + 16.0, composer_anchor.y),
+                                    egui::vec2((composer_width - 32.0).max(240.0), 0.0),
                                 )
                             };
                             let picker_pos = egui::pos2(card.left(), card.top() - 8.0);
@@ -6526,6 +6531,7 @@ impl NativeApp {
                                         .order(egui::Order::Foreground)
                                         .fixed_pos(picker_pos)
                                         .pivot(egui::Align2::LEFT_BOTTOM)
+                                        .constrain_to(ui.ctx().content_rect())
                                         .show(ui.ctx(), |ui| {
                                             ui.set_width(card.width());
                                             ui.set_max_width(card.width());
@@ -6564,6 +6570,7 @@ impl NativeApp {
                                         .order(egui::Order::Foreground)
                                         .fixed_pos(picker_pos)
                                         .pivot(egui::Align2::LEFT_BOTTOM)
+                                        .constrain_to(ui.ctx().content_rect())
                                         .show(ui.ctx(), |ui| {
                                             ui.set_width(card.width());
                                             ui.set_max_width(card.width());
@@ -6607,6 +6614,7 @@ impl NativeApp {
                                     .order(egui::Order::Foreground)
                                     .fixed_pos(picker_pos)
                                     .pivot(egui::Align2::LEFT_BOTTOM)
+                                    .constrain_to(ui.ctx().content_rect())
                                     .show(ui.ctx(), |ui| {
                                         let max_w = composer_width.max(240.0);
                                         ui.set_max_width(max_w.min(460.0));
@@ -6737,10 +6745,10 @@ impl NativeApp {
                                 self.summon_experts.remove(&id);
                             }
                         });
-                        ui.add_space(18.0);
+                        ui.add_space(16.0);
                     });
                     ui.set_opacity(1.0);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 });
             if let Some(action) = pending_action {
                 self.mutate_pending(action);
@@ -6783,7 +6791,7 @@ impl NativeApp {
                     self.compose_workspace(ui, &theme);
                     return;
                 }
-                ui.add_space(14.0);
+                ui.add_space(16.0);
                 ui.horizontal_top(|ui| {
                     let content_width = (ui.available_width() - 48.0).clamp(180.0, 696.0);
                     let gutter = ((ui.available_width() - content_width) / 2.0).max(0.0);
@@ -6793,7 +6801,7 @@ impl NativeApp {
                         self.session_header(ui, &theme);
                         if let Some(error) = &self.error {
                             Notice::danger(t!("后端请求失败")).body(error).show(ui);
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                         }
                     });
                 });
@@ -7586,7 +7594,7 @@ impl NativeApp {
             ui.add_space(8.0);
         }
         if !any {
-            ui.add_space(20.0);
+            ui.add_space(16.0);
             let mut clear_search = false;
             ui.vertical_centered(|ui| {
                 ui.label(
@@ -7960,7 +7968,7 @@ impl NativeApp {
                 }
             });
         });
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         if let Some(turn) = resume {
             self.resume_turn(turn);
         }
@@ -8120,7 +8128,7 @@ impl NativeApp {
                                 }
                             });
                         });
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 }
             } else {
                 EmptyState::new(Icon::Sparkles, t!("没有可显示的内容"))
@@ -8462,7 +8470,7 @@ impl NativeApp {
                         egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(13.0)),
                         theme.palette.label_tertiary,
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(16.0);
                     ui.label(
                         RichText::new(title)
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
@@ -8668,7 +8676,7 @@ impl NativeApp {
                                     ),
                                     theme.palette.accent,
                                 );
-                                ui.add_space(20.0);
+                                ui.add_space(16.0);
                                 let expert = if delegate_display_name.is_empty() {
                                     t!("专家回合").to_owned()
                                 } else {
@@ -8890,7 +8898,7 @@ impl NativeApp {
                     attention,
                     actions,
                 );
-                ui.add_space(20.0);
+                ui.add_space(16.0);
             } else {
                 self.render_event(ui, theme, event, child_links, attention, actions);
             }
@@ -9208,7 +9216,7 @@ impl NativeApp {
                             markdown.show(ui);
                         });
                 }
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
             "error" => {
                 Notice::danger(t!("错误"))
@@ -9218,7 +9226,7 @@ impl NativeApp {
                         text.as_str()
                     })
                     .show(ui);
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
             "permission.ask" => {
                 let id = payload_str(event, "approvalId");
@@ -9323,11 +9331,9 @@ impl NativeApp {
     }
 
     fn module_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.add_space(18.0);
         ui.horizontal_top(|ui| {
-            ui.add_space(22.0);
             ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - 22.0).min(1000.0));
+                ui.set_width(ui.available_width().min(1000.0));
                 let mut ctx = ModuleCtx {
                     api: &self.api,
                     ctx: &self.ctx,
@@ -9361,7 +9367,6 @@ impl NativeApp {
                 }
             });
         });
-        ui.add_space(24.0);
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -9486,7 +9491,7 @@ impl NativeApp {
         crate::modules::pane_title(ui, theme, t!("关于"), t!("连接状态、版本与更新。"));
         crate::modules::section(ui, theme, t!("连接"), "", |ui| {
             crate::modules::info_row(ui, theme, t!("后端"), self.api.base());
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             crate::modules::info_row(
                 ui,
                 theme,
@@ -9499,13 +9504,13 @@ impl NativeApp {
                     t!("未连接")
                 },
             );
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             crate::modules::info_row(ui, theme, t!("版本"), crate::updater::APP_VERSION);
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             crate::modules::info_row(ui, theme, t!("会话"), &self.sessions.len().to_string());
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             crate::modules::info_row(ui, theme, t!("项目"), &self.projects.len().to_string());
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             crate::modules::info_row(ui, theme, t!("模型"), &self.models.len().to_string());
         });
         ui.add_space(12.0);
@@ -9894,7 +9899,7 @@ impl NativeApp {
         if !self.runtime_loaded {
             for _ in 0..5 {
                 Skeleton::new(ui.available_width(), 14.0).show(ui);
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
             return;
         }
@@ -10668,6 +10673,24 @@ impl NativeApp {
                 }
                 if enabled {
                     ui.add_space(12.0);
+                    let mut model = rt_string(&runtime, "compaction.model", "");
+                    crate::modules::setting_row(
+                        ui,
+                        theme,
+                        t!("压缩模型"),
+                        t!("留空时使用当前会话模型。"),
+                        |ui| {
+                            if TextInput::new(&mut model)
+                                .accessible_name(t!("压缩模型"))
+                                .placeholder(t!("跟随当前模型"))
+                                .show(ui)
+                                .changed()
+                            {
+                                rt_set(&mut runtime, "compaction.model", serde_json::json!(model));
+                            }
+                        },
+                    );
+                    ui.add_space(12.0);
                     runtime_ratio_row(
                         ui,
                         theme,
@@ -10743,6 +10766,121 @@ impl NativeApp {
                         1.0,
                     );
                 }
+            },
+        );
+        ui.add_space(12.0);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("历史保留"),
+            t!("0 表示不按时间清理历史。"),
+            |ui| {
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("历史最长保留天数"),
+                    "retention.historyMaxAgeDays",
+                    &mut runtime,
+                    0.0,
+                    3650.0,
+                    1.0,
+                );
+            },
+        );
+        ui.add_space(12.0);
+        crate::modules::section(
+            ui,
+            theme,
+            t!("表格存储"),
+            t!("限制 Agent 表格的行数和体积。"),
+            |ui| {
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("单次写入最多行数"),
+                    "table.maxRowsPerUpsert",
+                    &mut runtime,
+                    1.0,
+                    500.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("每回合最多写入行数"),
+                    "table.maxRowsPerTurn",
+                    &mut runtime,
+                    1.0,
+                    2000.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("每表最多行数"),
+                    "table.maxRowsPerTable",
+                    &mut runtime,
+                    100.0,
+                    200000.0,
+                    100.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("单行最多字节"),
+                    "table.maxRowBytes",
+                    &mut runtime,
+                    1024.0,
+                    262144.0,
+                    1024.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("每个范围最多表数"),
+                    "table.maxTablesPerScope",
+                    &mut runtime,
+                    1.0,
+                    1000.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("查询默认行数"),
+                    "table.queryDefaultLimit",
+                    &mut runtime,
+                    1.0,
+                    200.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("查询最多行数"),
+                    "table.queryMaxLimit",
+                    &mut runtime,
+                    1.0,
+                    1000.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("单行最多字符"),
+                    "table.maxRowChars",
+                    &mut runtime,
+                    100.0,
+                    32000.0,
+                    100.0,
+                );
             },
         );
         runtime_status_block(ui, theme, t!("环境状态"), status.get("environment"));
@@ -10895,7 +11033,7 @@ impl NativeApp {
             crate::modules::section(ui, theme, "", "", |ui| {
                 ui.horizontal(|ui| {
                     crate::modules::provider_avatar(ui, theme, &config.id, &config.name);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.add(
                             egui::Label::new(
@@ -10961,7 +11099,7 @@ impl NativeApp {
                             .color(theme.palette.label_tertiary),
                     );
                 } else {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     for model in &config.models {
                         let busy = self
                             .model_busy
@@ -11410,12 +11548,12 @@ impl NativeApp {
                 match stage {
                     ProviderStage::Catalog => {
                         ui.label(t!("搜索并选择要连接的模型服务。"));
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         TextInput::new(&mut provider_search)
                             .accessible_name(t!("搜索 Provider"))
                             .placeholder(t!("搜索 Provider / 厂商"))
                             .show(ui);
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         let query = provider_search.trim().to_lowercase();
                         let mut catalog = self
                             .provider_catalog
@@ -11466,7 +11604,7 @@ impl NativeApp {
                         {
                             back = true;
                         }
-                        ui.add_space(18.0);
+                        ui.add_space(16.0);
                         ui.horizontal(|ui| {
                             crate::modules::provider_avatar(
                                 ui,
@@ -11474,7 +11612,7 @@ impl NativeApp {
                                 &provider,
                                 &name,
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(&name)
@@ -11489,7 +11627,7 @@ impl NativeApp {
                                 );
                             });
                         });
-                        ui.add_space(20.0);
+                        ui.add_space(16.0);
                         TextInput::new(&mut name)
                             .label(t!("显示名称"))
                             .placeholder(t!("例如 DeepSeek"))
@@ -11560,7 +11698,7 @@ impl NativeApp {
                                 refresh = true;
                             }
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         ScrollArea::vertical()
                             .id_salt("native-provider-models")
                             .auto_shrink([false, true])
@@ -11583,7 +11721,7 @@ impl NativeApp {
                         if models.is_empty() && !self.provider_models_busy {
                             ui.label(t!("目录中没有可用模型，可在下方手动添加。"));
                         }
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             TextInput::new(&mut model_input)
                                 .accessible_name(t!("手动添加模型"))
@@ -11607,14 +11745,14 @@ impl NativeApp {
                     }
                 }
                 if let Some(error) = &self.provider_error {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.label(
                         RichText::new(error)
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(danmo_ui::theme(ui.ctx()).palette.danger),
                     );
                 }
-                ui.add_space(20.0);
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     if Button::new(t!("取消"))
                         .enabled(!self.provider_auth_busy)
@@ -14405,7 +14543,7 @@ impl NativeApp {
                     for row in &group.rows {
                         render_traj_row(ui, theme, row, &mut self.traj_expanded);
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 }
             });
     }
@@ -14696,7 +14834,7 @@ impl NativeApp {
         Collapse::new("native-git-remote-creds", t!("远程与凭据"))
             .open(false)
             .show(ui, |ui| {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(t!("远程"))
@@ -15135,7 +15273,7 @@ impl NativeApp {
     fn file_list_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
         let mut header_action = None;
         // Reference file-panel bar is 48pt; the tree scrolls beneath it.
-        ui.add_space(9.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             let path = if self.files_path.is_empty() {
                 "/"
@@ -15163,7 +15301,7 @@ impl NativeApp {
                 }
             });
         });
-        ui.add_space(9.0);
+        ui.add_space(8.0);
         if header_action.is_some() {
             return header_action;
         }
@@ -15247,7 +15385,7 @@ impl NativeApp {
     }
 
     fn file_view_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.add_space(9.0);
+        ui.add_space(8.0);
         let Some(selected) = self.file_selected.clone() else {
             EmptyState::new(Icon::FileText, t!("选择一个文件查看内容"))
                 .description(t!("左侧选择一个文件，内容会显示在这里。"))
@@ -15408,7 +15546,7 @@ impl NativeApp {
                 }
             });
         });
-        ui.add_space(9.0);
+        ui.add_space(8.0);
         if close {
             self.file_selected = None;
             self.file_preview = None;
@@ -15767,7 +15905,7 @@ impl NativeApp {
                             );
                         }
                         if !plan.plan.is_empty() {
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                             let (rule, _) = ui.allocate_exact_size(
                                 Vec2::new(ui.available_width(), 1.0),
                                 Sense::hover(),
@@ -15777,7 +15915,7 @@ impl NativeApp {
                                 egui::CornerRadius::ZERO,
                                 theme.palette.border_hairline,
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                             let overflow =
                                 plan_content_preview(ui, theme, plan, preview_max, expanded);
                             if overflow {
@@ -15823,10 +15961,10 @@ impl NativeApp {
                             .filter(|present| **present)
                             .count();
                         if categories > 1 {
-                            ui.add_space(7.0);
+                            ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.spacing_mut().item_spacing.y = 4.0;
                                 if completed > 0 {
                                     plan_legend_item(
                                         ui,
@@ -15943,7 +16081,7 @@ impl NativeApp {
                 egui::CornerRadius::ZERO,
                 theme.palette.border_hairline,
             );
-            footer_ui.add_space(10.0);
+            footer_ui.add_space(8.0);
             if busy {
                 egui::Frame::new()
                     .fill(theme.palette.bg_base)
@@ -16448,7 +16586,7 @@ fn plan_group_label(ui: &mut egui::Ui, theme: &Theme, label: &str, count: usize)
 
 fn plan_legend_item(ui: &mut egui::Ui, theme: &Theme, color: egui::Color32, text: String) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let (slot, _) = ui.allocate_exact_size(Vec2::new(8.0, 16.0), Sense::hover());
         ui.painter().circle_filled(slot.center(), 2.5, color);
         ui.label(
@@ -16949,7 +17087,7 @@ fn render_ask_user_tool(
                             );
                         }
                     });
-                ui.add_space(3.0);
+                ui.add_space(4.0);
             }
         }
     }
@@ -16997,7 +17135,7 @@ fn tool_section_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
             .font(theme.font_id(TextRole::Caption))
             .color(theme.palette.label_quaternary),
     );
-    ui.add_space(3.0);
+    ui.add_space(4.0);
 }
 
 fn render_tool_input(ui: &mut egui::Ui, theme: &Theme, input: &serde_json::Value) {
@@ -18962,7 +19100,7 @@ fn runtime_status_block(
     if object.is_empty() {
         return;
     }
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     if let Some(error) = object.get("error").and_then(serde_json::Value::as_str) {
         let heading = format!("{}{}", crate::i18n::tr(title), t!("失败"));
         Notice::danger(heading.as_str()).body(error).show(ui);
@@ -19079,7 +19217,18 @@ fn demo_runtime() -> serde_json::Value {
             "subInterval": 4,
             "toolTruncate": 8192,
             "keepRecentToolSteps": 3
-        }
+        },
+        "table": {
+            "maxRowsPerUpsert": 50,
+            "maxRowsPerTurn": 200,
+            "maxRowsPerTable": 50000,
+            "maxRowBytes": 65536,
+            "maxTablesPerScope": 100,
+            "queryDefaultLimit": 50,
+            "queryMaxLimit": 200,
+            "maxRowChars": 8000
+        },
+        "retention": {"historyMaxAgeDays": 0}
     })
 }
 
@@ -19987,9 +20136,9 @@ fn composer_footer_stays_within_composer_card() {
 
     let card = app.borrow().as_ref().expect("app").composer_card_rect;
     // At 1600 wide the composer is clamped to 720 logical points, with
-    // the card inset 18 on each side. The status strip must not widen it.
+    // the card inset 16 on each side. The status strip must not widen it.
     assert!(
-        card.width() <= 686.0,
+        card.width() <= 690.0,
         "composer card widened by overflowing child: {card:?}"
     );
     // The card sits centred in the centre column (rail edge .. right panel

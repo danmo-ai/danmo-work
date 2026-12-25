@@ -106,7 +106,7 @@ impl RequestView<'_> {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     header(ui, &self);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.horizontal_top(|ui| {
                         ui.add_space(INDENT);
                         ui.vertical(|ui| {
@@ -157,7 +157,7 @@ impl RequestView<'_> {
                                 );
                             }
                             if self.kind == RequestKind::Question {
-                                ui.add_space(10.0);
+                                ui.add_space(8.0);
                                 *reply = answer_area(ui, &self, id);
                             }
                         });

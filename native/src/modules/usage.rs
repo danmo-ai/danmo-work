@@ -167,10 +167,13 @@ impl UsageModule {
         let mut period = self.period;
         let mut project = self.project.clone();
         let mut model = self.model.clone();
-        ui.horizontal(|ui| {
+        let narrow = ui.available_width() < 740.0;
+        let filter_width = if narrow { ui.available_width() } else { 220.0 };
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
+            ui.spacing_mut().item_spacing.y = 8.0;
             ui.allocate_ui_with_layout(
-                egui::Vec2::new(220.0, 0.0),
+                egui::Vec2::new(filter_width, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     field(ui, theme, crate::i18n::tr("周期"), "", |ui| {
@@ -186,7 +189,7 @@ impl UsageModule {
                 },
             );
             ui.allocate_ui_with_layout(
-                egui::Vec2::new(240.0, 0.0),
+                egui::Vec2::new(if narrow { ui.available_width() } else { 240.0 }, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     field(ui, theme, crate::i18n::tr("项目"), "", |ui| {
@@ -208,7 +211,7 @@ impl UsageModule {
                 },
             );
             ui.allocate_ui_with_layout(
-                egui::Vec2::new(240.0, 0.0),
+                egui::Vec2::new(if narrow { ui.available_width() } else { 240.0 }, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     field(ui, theme, crate::i18n::tr("模型"), "", |ui| {
@@ -587,7 +590,7 @@ impl UsageModule {
                             );
                         });
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     let (rect, _) = ui.allocate_exact_size(
                         egui::Vec2::new(ui.available_width(), 4.0),
                         egui::Sense::hover(),

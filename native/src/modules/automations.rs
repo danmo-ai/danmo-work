@@ -5,8 +5,9 @@ use danmo_ui::prelude::*;
 
 use super::dto::Automation;
 use super::{
-    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell, section,
-    setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, format_timestamp, list_empty, list_header,
+    list_row, page_shell, section, setting_row, setting_toggle, split_page, Module, ModuleCtx,
+    Remote,
 };
 
 #[derive(Default)]
@@ -16,6 +17,8 @@ pub struct AutomationsModule {
     form: Option<Automation>,
     filter: usize,
     agents: Remote<Vec<crate::api::AgentDto>>,
+    projects: Remote<Vec<crate::api::ProjectDto>>,
+    models: Remote<Vec<crate::api::ModelDto>>,
     confirm_delete: bool,
 }
 
@@ -26,6 +29,8 @@ impl AutomationsModule {
         }
         ctx.load(&mut self.automations, |api| api.get_json("/automations"));
         ctx.load(&mut self.agents, |api| api.agents());
+        ctx.load(&mut self.projects, |api| api.projects());
+        ctx.load(&mut self.models, |api| api.models());
         let all = self.automations.value().cloned().unwrap_or_default();
         let mut items: Vec<Automation> = all
             .iter()
@@ -88,7 +93,7 @@ impl AutomationsModule {
                         Segmented::new("native-automation-filter", &mut filter, &tabs)
                             .full_width(true)
                             .show(ui);
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         new_request |= list_header(
                             ui,
                             theme,
@@ -101,22 +106,11 @@ impl AutomationsModule {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if items.is_empty() {
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new(crate::i18n::tr("暂无自动化"))
-                                                .font(
-                                                    danmo_ui::theme(ui.ctx())
-                                                        .font_id(TextRole::Caption),
-                                                )
-                                                .color(theme.palette.label_tertiary),
-                                        );
-                                    });
+                                    list_empty(ui, theme, crate::i18n::tr("暂无自动化"));
                                 }
                                 for item in &items {
                                     let active = selected_id.as_deref() == Some(item.id.as_str());
-                                    let subtitle = trigger_label(item.trigger.as_str());
+                                    let subtitle = automation_subtitle(item);
                                     let state = if item.enabled {
                                         (crate::i18n::tr("启用"), Tone::Success)
                                     } else {
@@ -128,7 +122,7 @@ impl AutomationsModule {
                                         active,
                                         item.name.as_str(),
                                         item.name.as_str(),
-                                        subtitle,
+                                        subtitle.as_str(),
                                         Some(state),
                                     )
                                     .clicked()
@@ -203,6 +197,13 @@ impl AutomationsModule {
                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                         .color(theme.palette.label_tertiary),
                 );
+                if !form.last_status.is_empty() {
+                    ui.label(
+                        RichText::new(form.last_status.as_str())
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    );
+                }
             },
             |_| {},
         );
@@ -254,7 +255,7 @@ impl AutomationsModule {
                         setting_row(
                             ui,
                             theme,
-                            "Agent ID",
+                            crate::i18n::tr("执行专家"),
                             crate::i18n::tr("由哪个专家执行。"),
                             |ui| {
                                 let agents = self.agents.value().cloned().unwrap_or_default();
@@ -280,16 +281,84 @@ impl AutomationsModule {
                             },
                         );
                         ui.add_space(12.0);
+                        setting_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("项目"),
+                            crate::i18n::tr("留空时使用当前项目。"),
+                            |ui| {
+                                let projects = self.projects.value().cloned().unwrap_or_default();
+                                let mut options: Vec<(String, String)> =
+                                    vec![(String::new(), crate::i18n::tr("当前项目").to_owned())];
+                                options.extend(
+                                    projects
+                                        .iter()
+                                        .map(|project| (project.id.clone(), project.name.clone())),
+                                );
+                                if !form.project_id.is_empty()
+                                    && !options.iter().any(|(id, _)| id == &form.project_id)
+                                {
+                                    options
+                                        .push((form.project_id.clone(), form.project_id.clone()));
+                                }
+                                let refs: Vec<(String, &str)> = options
+                                    .iter()
+                                    .map(|(id, name)| (id.clone(), name.as_str()))
+                                    .collect();
+                                Select::new(
+                                    "native-automation-project",
+                                    &mut form.project_id,
+                                    &refs,
+                                )
+                                .width(ui.available_width())
+                                .show(ui)
+                            },
+                        );
+                        ui.add_space(12.0);
+                        setting_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("模型"),
+                            crate::i18n::tr("留空时跟随专家的默认模型。"),
+                            |ui| {
+                                let models = self.models.value().cloned().unwrap_or_default();
+                                let mut options: Vec<(String, String)> = vec![(
+                                    String::new(),
+                                    crate::i18n::tr("跟随默认模型").to_owned(),
+                                )];
+                                options.extend(models.iter().map(|model| {
+                                    let label = if model.name.is_empty() {
+                                        model.id.clone()
+                                    } else {
+                                        model.name.clone()
+                                    };
+                                    (model.id.clone(), label)
+                                }));
+                                if !form.model_id.is_empty()
+                                    && !options.iter().any(|(id, _)| id == &form.model_id)
+                                {
+                                    options.push((form.model_id.clone(), form.model_id.clone()));
+                                }
+                                let refs: Vec<(String, &str)> = options
+                                    .iter()
+                                    .map(|(id, name)| (id.clone(), name.as_str()))
+                                    .collect();
+                                Select::new("native-automation-model", &mut form.model_id, &refs)
+                                    .width(ui.available_width())
+                                    .show(ui)
+                            },
+                        );
+                        ui.add_space(12.0);
                         match form.trigger.as_str() {
                             "schedule" => {
                                 setting_row(
                                     ui,
                                     theme,
-                                    "Cron",
+                                    crate::i18n::tr("定时表达式"),
                                     crate::i18n::tr("五段式表达式，例如 0 9 * * *。"),
                                     |ui| {
                                         TextInput::new(&mut form.schedule)
-                                            .accessible_name("Cron")
+                                            .accessible_name(crate::i18n::tr("定时表达式"))
                                             .placeholder("0 9 * * *")
                                             .mono(true)
                                             .show(ui)
@@ -333,17 +402,46 @@ impl AutomationsModule {
                 section(
                     ui,
                     theme,
-                    "Prompt",
+                    crate::i18n::tr("提示词"),
                     crate::i18n::tr("触发时发给 Agent 的指令。"),
                     |ui| {
                         field(ui, theme, "", "", |ui| {
                             TextInput::new(&mut form.prompt)
-                                .accessible_name("Prompt")
+                                .accessible_name(crate::i18n::tr("提示词"))
                                 .multiline(6)
                                 .show(ui);
                         });
                     },
                 );
+                if !form.id.is_empty() {
+                    ui.add_space(12.0);
+                    section(ui, theme, crate::i18n::tr("运行记录"), "", |ui| {
+                        super::info_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("上次运行"),
+                            &dash_time(form.last_run_at.as_str()),
+                        );
+                        ui.add_space(8.0);
+                        super::info_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("下次运行"),
+                            &dash_time(form.next_run_at.as_str()),
+                        );
+                        ui.add_space(8.0);
+                        super::info_row(
+                            ui,
+                            theme,
+                            crate::i18n::tr("最近状态"),
+                            if form.last_status.is_empty() {
+                                "-"
+                            } else {
+                                form.last_status.as_str()
+                            },
+                        );
+                    });
+                }
             });
         bottom_bar(
             ui,
@@ -485,7 +583,7 @@ impl AutomationsModule {
         }
         if form.trigger == "schedule" && form.schedule.trim().is_empty() {
             ctx.toasts
-                .warning(ctx.ctx, crate::i18n::tr("请填写 Cron 表达式"));
+                .warning(ctx.ctx, crate::i18n::tr("请填写定时表达式"));
             return false;
         }
         if form.trigger == "event" && form.event_type.trim().is_empty() {
@@ -571,8 +669,33 @@ impl AutomationsModule {
             schedule: "0 9 * * *".to_owned(),
             agent_id: "team".to_owned(),
             prompt: "汇总昨日变更并给出发布清单".to_owned(),
+            last_run_at: "2026-12-25T01:00:00Z".to_owned(),
+            next_run_at: "2026-12-26T01:00:00Z".to_owned(),
+            last_status: "succeeded".to_owned(),
             ..Default::default()
         }]);
+    }
+}
+
+fn dash_time(value: &str) -> String {
+    if value.is_empty() {
+        "-".to_owned()
+    } else {
+        format_timestamp(value)
+    }
+}
+
+fn automation_subtitle(item: &Automation) -> String {
+    let trigger = trigger_label(item.trigger.as_str());
+    if !item.last_status.is_empty() {
+        format!("{trigger} · {}", item.last_status)
+    } else if !item.next_run_at.is_empty() {
+        format!(
+            "{trigger} · {}",
+            format_timestamp(item.next_run_at.as_str())
+        )
+    } else {
+        trigger.to_owned()
     }
 }
 

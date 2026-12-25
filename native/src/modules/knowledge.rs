@@ -6,8 +6,8 @@ use danmo_ui::prelude::*;
 
 use super::dto::{KnowledgeBase, KnowledgeDoc};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell, section,
-    split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, list_empty, list_header, list_row, page_shell,
+    section, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -182,7 +182,7 @@ impl KnowledgeModule {
                                 },
                             );
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         new_doc |= list_header(
                             ui,
                             theme,
@@ -195,18 +195,7 @@ impl KnowledgeModule {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if docs.is_empty() {
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new(crate::i18n::tr("还没有文档"))
-                                                .font(
-                                                    danmo_ui::theme(ui.ctx())
-                                                        .font_id(TextRole::Caption),
-                                                )
-                                                .color(theme.palette.label_tertiary),
-                                        );
-                                    });
+                                    list_empty(ui, theme, crate::i18n::tr("还没有文档"));
                                 }
                                 if creating_doc {
                                     list_row(
@@ -416,7 +405,7 @@ impl KnowledgeModule {
         let Some(doc) = self.doc.value().cloned() else {
             detail_empty(ui, theme, Icon::FileText, crate::i18n::tr("选择或新建文档"));
             if self.kb.is_some() {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
                     if Button::primary(crate::i18n::tr("新建文档"))
                         .show(ui)
@@ -500,7 +489,7 @@ impl KnowledgeModule {
                     .show(ui);
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         let toc: Vec<(usize, String, usize)> = markdown
             .toc()
@@ -711,7 +700,7 @@ impl KnowledgeModule {
                         .accessible_name(crate::i18n::tr("名称"))
                         .show(ui);
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 field(ui, theme, crate::i18n::tr("描述"), "", |ui| {
                     TextInput::new(description)
                         .accessible_name(crate::i18n::tr("描述"))

@@ -501,7 +501,7 @@ impl ChannelsModule {
                 {
                     add = true;
                 }
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 if accounts.is_empty() {
                     ui.label(
                         RichText::new(t!("还没有微信账号，扫码添加后可绑定项目。"))

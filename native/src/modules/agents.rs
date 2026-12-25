@@ -606,6 +606,25 @@ impl AgentsModule {
             );
         });
         ui.add_space(12.0);
+        field(
+            ui,
+            theme,
+            crate::i18n::tr("分类"),
+            crate::i18n::tr("列表按这个分类分组。"),
+            |ui| {
+                let categories = [
+                    (String::new(), crate::i18n::tr("其他")),
+                    ("coding".to_owned(), crate::i18n::tr("编码协作")),
+                    ("research".to_owned(), crate::i18n::tr("调研与自动化")),
+                    ("office".to_owned(), crate::i18n::tr("职场文档")),
+                    ("creative".to_owned(), crate::i18n::tr("创作")),
+                ];
+                Select::new("native-agent-category", &mut form.category, &categories)
+                    .width(ui.available_width())
+                    .show(ui);
+            },
+        );
+        ui.add_space(12.0);
         field(ui, theme, crate::i18n::tr("人设"), "", |ui| {
             TextInput::new(&mut form.persona)
                 .accessible_name(crate::i18n::tr("人设"))
@@ -635,7 +654,7 @@ impl AgentsModule {
                     &mut form.can_delegate,
                 );
                 if form.can_delegate && form.mode != "subagent" {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     let mut experts: Vec<AgentDto> = self
                         .agents
                         .value()
@@ -725,7 +744,7 @@ impl AgentsModule {
                         add_tool = true;
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 if form.tools.is_empty() {
                     ui.label(
                         RichText::new(crate::i18n::tr("暂无工具"))
@@ -810,7 +829,7 @@ impl AgentsModule {
                         add_mcp = true;
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 if form.mcp_servers.is_empty() {
                     ui.label(
                         RichText::new(crate::i18n::tr("暂无连接器"))

@@ -669,6 +669,22 @@ fn preview_modules() {
             println!("wrote {}", path.display());
         }
 
+        if name == "mcp" {
+            harness
+                .get_all_by_role_and_label(egui::Role::Button, "远程文档")
+                .next()
+                .expect("oauth connector")
+                .click_accesskit();
+            harness.run_steps(4);
+            harness.get_by_label("开始授权").scroll_to_me();
+            harness.run_steps(4);
+            let image = harness.render().expect("render mcp oauth");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../out/run/preview-native-mcp-oauth.png");
+            image.save(&path).expect("save mcp oauth preview");
+            println!("wrote {}", path.display());
+        }
+
         if matches!(name, "skills" | "plugins" | "mcp") {
             harness.get_by_label("市场").click_accesskit();
             harness.run_steps(4);
@@ -1727,6 +1743,7 @@ fn preview_workspace_polish() {
         (true, 1280.0, 860.0, "polish-dark"),
         (false, 1280.0, 860.0, "polish-light"),
         (false, 980.0, 640.0, "polish-narrow"),
+        (true, 1100.0, 720.0, "polish-mid"),
     ] {
         let mut app: Option<NativeApp> = None;
         let mut harness = Harness::builder()

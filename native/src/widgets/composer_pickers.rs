@@ -259,7 +259,7 @@ fn picker_frame(
 }
 
 fn picker_empty(ui: &mut egui::Ui, label: &str) {
-    ui.add_space(18.0);
+    ui.add_space(16.0);
     ui.vertical_centered(|ui| {
         ui.label(
             RichText::new(label)
@@ -267,7 +267,7 @@ fn picker_empty(ui: &mut egui::Ui, label: &str) {
                 .color(ui.danmo_theme().palette.label_tertiary),
         );
     });
-    ui.add_space(18.0);
+    ui.add_space(16.0);
 }
 
 fn picker_row(
