@@ -11998,6 +11998,10 @@ impl NativeApp {
             });
         let mut refocus_trigger = false;
         let mut close_requested = false;
+        // Scroll only when the active row changes. Calling `scroll_to_rect` on
+        // every frame keeps restarting egui's scroll animation and makes the
+        // popup's auto-sized height feed back into its position.
+        let mut scroll_to_cursor = false;
         egui::Popup::new(popup_id, ctx.clone(), &response, response.layer_id)
             .open_memory(None)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -12016,6 +12020,7 @@ impl NativeApp {
                     .show(ui);
                 if search.changed() {
                     self.theme_cursor = 0;
+                    scroll_to_cursor = true;
                 }
                 ui.add_space(6.0);
                 let query = self.theme_query.trim().to_lowercase();
@@ -12053,6 +12058,7 @@ impl NativeApp {
                     });
                     if let Some(cursor) = nav {
                         self.theme_cursor = cursor;
+                        scroll_to_cursor = true;
                     }
                     let confirm = ui.input_mut(|input| {
                         input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -12078,8 +12084,8 @@ impl NativeApp {
                                     egui::vec2(ui.available_width(), 28.0),
                                     egui::Sense::click(),
                                 );
-                                if index == self.theme_cursor {
-                                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                if scroll_to_cursor && index == self.theme_cursor {
+                                    ui.scroll_to_rect(rect, None);
                                 }
                                 let swatch = Theme::named(id, self.mode()).swatch();
                                 if response.hovered() || index == self.theme_cursor {
