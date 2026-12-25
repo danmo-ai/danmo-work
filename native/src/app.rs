@@ -4905,7 +4905,7 @@ impl NativeApp {
                                                         .live(tone == Tone::Accent)
                                                         .trailing(time.as_str())
                                                         .selected(selected)
-                                                        .neutral_selected(true);
+                                                        .source_selected(true);
                                                 let response = row
                                                     .show(ui)
                                                     .on_hover_text(Self::session_title(session));
@@ -7646,7 +7646,7 @@ impl NativeApp {
                     .live(tone == Tone::Accent)
                     .trailing(time.as_str())
                     .selected(selected)
-                    .neutral_selected(true);
+                    .source_selected(true);
                 if !state_label.is_empty() {
                     row = row.badge(state_label, tone);
                 }
