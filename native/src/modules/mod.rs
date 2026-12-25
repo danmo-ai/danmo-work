@@ -523,6 +523,30 @@ pub fn split_page(
 ) {
     let theme = theme(ui.ctx());
     let height = ui.available_height();
+    // Below the compact breakpoint the list stacks above the detail pane so
+    // the form is not squeezed into the leftover strip.
+    if ui.available_width() < danmo_ui::core::spec::layout::COMPACT {
+        let list_height = (height * 0.38).clamp(140.0, 240.0);
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(ui.available_width(), list_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::Frame::new()
+                    .fill(theme.palette.bg_base)
+                    .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(theme.radius.card))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(list_height - 16.0);
+                        left(ui);
+                    });
+            },
+        );
+        ui.add_space(SPLIT_GAP);
+        right(ui);
+        return;
+    }
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
             egui::Vec2::new(LIST_WIDTH, height),
