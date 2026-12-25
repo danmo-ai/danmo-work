@@ -1,15 +1,18 @@
 # Danmo Work configuration file
 # Default location: ~/.danmo-work/config.yaml
-# All entry points (server, cli, tui, desktop) share this home directory.
+# The native desktop app and the Rust REST backend share this home directory.
 # Override with WORK_CONFIG / WORK_DATA_DIR / WORK_DB_PATH if needed.
 
 # Data and persistence paths (defaults resolve under ~/.danmo-work/).
 # All paths derive from one root: $WORK_HOME (default ~/.danmo-work).
 # Relative paths below resolve against that root.
+# Live stores: work.db (secrets), data/product.db, data/agent.db, store.db.
+# history.db is only read by the one-time legacy migration
+# (WORK_RUN_STARTUP_MIGRATION=1).
 data:
-  dir: "data"                 # -> ~/.danmo-work/data
-  database: "work.db"        # -> ~/.danmo-work/work.db (control plane)
-  # history_database: ""      # default: history.db next to the control DB (turn entries + stream events)
+  dir: "data"                 # -> ~/.danmo-work/data (projects, agent.db, product.db, knowledge, skills)
+  database: "work.db"        # -> ~/.danmo-work/work.db (secrets and provider settings)
+  # history_database: ""      # legacy; default history.db next to work.db, used only by migration
   store: "sqlite"             # sqlite only today; memory backend reserved for future use.
 
 # HTTP API server settings.
@@ -83,7 +86,7 @@ runtime:
       cpus: ""      # e.g. "2" — empty = unlimited
       memory: ""    # e.g. "2g" — empty = unlimited
       # pids: 0     # docker/podman --pids-limit; 0 = omit
-  # Headless / CDP browser for web_fetch + browser_* (chromedp).
+  # Headless / CDP browser for web_fetch + browser_*.
   # Does not ship a browser binary. Leave cdp_url empty to auto-launch a local
   # browser, or (with sandbox.profile=desktop) auto-attach to sandbox Chromium.
   # CDP default is http://127.0.0.1:9222 for both host and desktop sandbox.

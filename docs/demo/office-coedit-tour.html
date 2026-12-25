@@ -640,7 +640,7 @@
         <article class="surf-card is-active" data-surf-card="0">
           <div class="workspace">
             <div class="mock">
-              <div class="mock-head"><b>Document Stage · Doc</b><span>brief.md</span></div>
+              <div class="mock-head"><b>Files · Doc</b><span>brief.md</span></div>
               <div class="banner">
                 <span data-i18n="surf.banner"></span>
                 <span class="acts">
@@ -680,7 +680,7 @@ scope: selection</code>
         <article class="surf-card" data-surf-card="1" hidden>
           <div class="workspace">
             <div class="mock">
-              <div class="mock-head"><b>Document Stage · Slides</b><span>deck.md</span></div>
+              <div class="mock-head"><b>Files · Slides</b><span>deck.md</span></div>
               <div class="banner">
                 <span data-i18n="surf.banner"></span>
                 <span class="acts">
@@ -734,7 +734,7 @@ pageIndex: 1</code>
         <article class="surf-card" data-surf-card="2" hidden>
           <div class="workspace">
             <div class="mock">
-              <div class="mock-head"><b>Document Stage · Sheet</b><span>pipeline.csv</span></div>
+              <div class="mock-head"><b>Files · Sheet</b><span>pipeline.csv</span></div>
               <div class="banner">
                 <span data-i18n="surf.banner"></span>
                 <span class="acts">
@@ -835,27 +835,27 @@ range: D2:D4</code>
       zh: {
         eyebrow: "人机共审 · Office",
         title: "人与 AI 协作编辑文档、幻灯片、表格",
-        subtitle: "不是聊天框里倒 Markdown，也不是石墨式多人共编。Document Stage 上走 Intent → Propose → Review → Commit：AI 改稿可见、可回滚、可分块接受，轨迹进 Turn Log。",
+        subtitle: "不是聊天框里倒 Markdown，也不是石墨式多人共编。Files 上走 Intent → Propose → Review → Commit：AI 改稿可见、可回滚、可分块接受，轨迹进 Event Journal。",
         stageTitle: "Office Co-edit",
         stageMeta: "Loop · Surfaces · Review",
         nav: ["四拍协同环", "Doc / Slides / Sheet", "AI Diff 审阅"],
         loop: {
           b1t: "指定意图", b1d: "选区 / 当前页 / 单元格范围 + 一句指令；工具栏组装 [office-edit]。",
           b2t: "AI 提案写盘", b2d: "同一条 Agent Loop：read_file + apply_patch；回合前自动快照。",
-          b3t: "人在 Stage 审阅", b3d: "顶栏 AI 变更条：查看 Diff · 保留 · 回滚；可按 hunk 接受。",
+          b3t: "人在 Files 审阅", b3d: "顶栏 AI 变更条：查看 Diff · 保留 · 回滚；可按 hunk 接受。",
           b4t: "提交真相源", b4d: "Accept 留下 SoT（MD / CSV）；Reject 恢复快照；全程可回放。",
           th: "协同对象是人 ↔ AI",
-          td: "壁垒在 Agent Loop + Turn Log + Stage，不是 CRDT 多人文档。文本仍是真相源——编辑器可换，契约不变。",
+          td: "壁垒在 Agent Loop + Event Journal + Files，不是 CRDT 多人文档。文本仍是真相源——编辑器可换，契约不变。",
           v1k: "不是", v1v: "聊天倒稿、黑盒改写、或嵌入 OnlyOffice 套件。",
           v2k: "而是", v2v: "propose → review → accept/reject；人决定什么进 SoT。",
           v3k: "轨迹", v3v: "提案、接受、回滚都可审计；Web / 桌面 / IM 同一语义。",
           ph: "三条原则",
-          p1t: "人始终可介入", p1d: "默认可看 Diff、可整文件回滚；桌面 Stage 默认审阅条。",
+          p1t: "人始终可介入", p1d: "默认可看 Diff、可整文件回滚；桌面 Files 默认审阅条。",
           p2t: "文本 SoT", p2d: "Doc/Slides = Markdown；Sheet = CSV / .danmo-sheet.json。",
           p3t: "审阅层增强", p3d: "不做 Yjs 多人文档；增强的是共审体验，不是 OT。",
         },
         surf: {
-          t0: "Doc", d0: "选区润色 · TipTap",
+          t0: "Doc", d0: "选区润色 · Markdown",
           t1: "Slides", d1: "按页改稿 · MD 分页",
           t2: "Sheet", d2: "选区填充 · CSV SoT",
           banner: "AI 已修改此文件 — 请审阅后再继续",
@@ -864,10 +864,10 @@ range: D2:D4</code>
           docTitle: "产品定位",
           docOld: "又一个 Coding Agent。",
           docNew: "面向长程工作的 Work Agent——Coding 是车道，不是天花板。",
-          docBody: "Document Stage 交付报告与幻灯片；人通过 ask_user 与 AI Diff 对等参与。",
-          docLead: "选中段落 → 润色 / 改写；Turn 结束后 Stage 顶栏出现审阅条，可对照回合前快照。",
+          docBody: "Files 交付报告与幻灯片；人通过 ask_user 与 AI Diff 对等参与。",
+          docLead: "选中段落 → 润色 / 改写；Turn 结束后 Files 出现审阅条，可对照回合前快照。",
           scopeDoc: "作用域：选区",
-          slidesLead: "当前页 scope；Markdown 以 --- 分页。AI 只改指定页，Present HTML 由 Stage 派生。",
+          slidesLead: "当前页 scope。AI 只改指定页，审阅在 Files / AI review。",
           scopeSlide: "作用域：当前页",
           sl1t: "议程", sl1d: "问题 · 方案 · 节奏",
           sl2t: "方案要点", sl2d: "人机共审四拍环 · 文本 SoT",
@@ -894,35 +894,35 @@ range: D2:D4</code>
           l7: "本周完成试点复盘。",
           n1: "office-edit 走普通 session turn，不是独立 /office/ai 接口。",
           n2: "权限门禁管高风险工具；内容层放行靠 AI Diff 审阅。",
-          n3: "IM 无 Stage 时 Auto-commit；回桌面仍可从 file_changes 回看。",
-          n4: "Code Stage 同样可走 AI Diff；改码不挂 Office 润色工具栏。",
+          n3: "IM 无 Files 面板时仍可提交；回桌面可从 file_changes 回看。",
+          n4: "源码改动同样可走 AI Diff；改码走 Composer，不挂 Office 润色工具栏。",
         },
         hint: "HTML 可切换语言与章节 · 适合落地页嵌入与录屏导出",
       },
       en: {
         eyebrow: "Human ↔ AI · Office",
         title: "Co-edit docs, slides, and sheets with the Agent",
-        subtitle: "Not Markdown dumped into chat. Not multiplayer CRDT docs. On Document Stage: Intent → Propose → Review → Commit — visible edits, revertible, hunk-selectable, logged on the Turn trail.",
+        subtitle: "Not Markdown dumped into chat. Not multiplayer CRDT docs. In Files: Intent → Propose → Review → Commit — visible edits, revertible, hunk-selectable, logged on the Turn trail.",
         stageTitle: "Office Co-edit",
         stageMeta: "Loop · Surfaces · Review",
         nav: ["Four-beat loop", "Doc / Slides / Sheet", "AI Diff review"],
         loop: {
           b1t: "Intent", b1d: "Selection / current page / cell range + instruction; toolbar builds [office-edit].",
           b2t: "Propose", b2d: "Same Agent Loop: read_file + apply_patch; pre-turn snapshot captured.",
-          b3t: "Review", b3d: "Stage banner: View Diff · Keep · Revert; accept selected hunks.",
+          b3t: "Review", b3d: "Files review: View Diff · Keep · Revert; accept selected hunks.",
           b4t: "Commit", b4d: "Accept keeps SoT (MD / CSV); Reject restores snapshot; full replay.",
           th: "The peer is human ↔ AI",
-          td: "The moat is Agent Loop + Turn Log + Stage — not CRDT multiplayer. Text stays source of truth; surfaces can evolve.",
+          td: "The moat is Agent Loop + Event Journal + Files — not CRDT multiplayer. Text stays source of truth; surfaces can evolve.",
           v1k: "Not", v1v: "Chat dumps, opaque rewrites, or embedding an OOXML suite.",
           v2k: "But", v2v: "propose → review → accept/reject; humans decide what enters SoT.",
           v3k: "Trail", v3v: "Proposals, accepts, and reverts are auditable across Web / desktop / IM.",
           ph: "Three principles",
-          p1t: "Humans can always intervene", p1d: "Diff visible by default; one-click whole-file revert on Stage.",
+          p1t: "Humans can always intervene", p1d: "Diff visible by default; one-click whole-file revert in Files.",
           p2t: "Text SoT", p2d: "Doc/Slides = Markdown; Sheet = CSV / .danmo-sheet.json.",
           p3t: "Review layer, not OT", p3d: "No Yjs multiplayer docs — we deepen co-review, not CRDT.",
         },
         surf: {
-          t0: "Doc", d0: "Selection polish · TipTap",
+          t0: "Doc", d0: "Selection polish · Markdown",
           t1: "Slides", d1: "Page-scoped edit · MD",
           t2: "Sheet", d2: "Range fill · CSV SoT",
           banner: "AI changed this file — review before continuing",
@@ -931,10 +931,10 @@ range: D2:D4</code>
           docTitle: "Positioning",
           docOld: "Just another coding agent.",
           docNew: "A Work Agent for long-horizon work — coding is a lane, not the ceiling.",
-          docBody: "Document Stage ships reports and decks; humans join via ask_user and AI Diff.",
-          docLead: "Select a paragraph → polish / rewrite. After the turn, Stage shows a review banner against the pre-turn snapshot.",
+          docBody: "Files ships reports and decks; humans join via ask_user and AI Diff.",
+          docLead: "Select a paragraph → polish / rewrite. After the turn, Files shows a review banner against the pre-turn snapshot.",
           scopeDoc: "Scope: selection",
-          slidesLead: "Current-page scope; Markdown split by ---. AI edits one page; Present HTML is derived by Stage.",
+          slidesLead: "Current-page scope. AI edits one page; review lives in Files / AI review.",
           scopeSlide: "Scope: current page",
           sl1t: "Agenda", sl1d: "Problem · approach · cadence",
           sl2t: "Approach", sl2d: "Four-beat co-review · text SoT",
@@ -961,8 +961,8 @@ range: D2:D4</code>
           l7: "Finish the pilot retro this week.",
           n1: "office-edit is a normal session turn — not a separate /office/ai API.",
           n2: "Permissions gate risky tools; content acceptance is AI Diff review.",
-          n3: "IM without Stage auto-commits; open the file later to inspect file_changes.",
-          n4: "Code Stage shares AI Diff; coding edits stay on Composer, not Office polish.",
+          n3: "IM without the Files panel still commits; open the file later to inspect file_changes.",
+          n4: "Code edits share AI Diff; coding edits stay on Composer, not Office polish.",
         },
         hint: "HTML toggles language & sections · embed on the landing page or export for social",
       },

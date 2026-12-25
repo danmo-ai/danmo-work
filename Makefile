@@ -18,7 +18,7 @@ export DQ_APP_NAME := $(APP_NAME)
 	fmt clippy check \
 	build build-server build-server-release build-native \
 	clean clean-cargo \
-	build-env-tar build-env-tar-desktop fetch-ripgrep \
+	build-env-tar build-env-tar-desktop fetch-ripgrep fetch-codegraph icons \
 	pack-native-macos pack-native-linux pack-native-windows \
 	set-release-secrets
 
@@ -34,7 +34,7 @@ help:
 	@echo "Test:      test | test-server | test-native"
 	@echo "Build:     build | build-server | build-server-release | build-native | clean | clean-cargo"
 	@echo "Release:   pack-native-macos | pack-native-linux | pack-native-windows   (Rust native shell + Rust backend)"
-	@echo "Other:     build-env-tar | build-env-tar-desktop | fetch-ripgrep | set-release-secrets"
+	@echo "Other:     build-env-tar | build-env-tar-desktop | fetch-ripgrep | fetch-codegraph | icons | set-release-secrets"
 
 # Dev stack: Rust backend + native Rust UI.
 dev:
@@ -135,3 +135,12 @@ build-env-tar-desktop:
 fetch-ripgrep:
 	@chmod +x scripts/*.sh
 	@./scripts/fetch_ripgrep.sh
+
+# Fetch the CodeGraph CLI archive used by the market connector (~/.danmo-work/bin/).
+fetch-codegraph:
+	@chmod +x scripts/*.sh
+	@./scripts/fetch_codegraph.sh
+
+# Slice scripts/icon_master.png into native/packaging/icons (macOS also writes .icns).
+icons:
+	@python3 scripts/icons.py

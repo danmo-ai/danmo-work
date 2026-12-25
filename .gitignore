@@ -31,3 +31,6 @@ __pycache__/
 
 # Rust server build output
 /server-rust/target/
+
+# Runtime plugin install tree (source of truth: server-rust/resources/plugins/)
+/plugins/

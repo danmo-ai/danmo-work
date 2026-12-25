@@ -1,4 +1,4 @@
-# macOS desktop signing & notarization
+# Desktop signing, notarization, and updater payloads
 
 Releases ship the **native** shell. `make pack-native-macos` (CI job
 `macOS desktop (native)`) assembles `Danmo Work.app`, signs it with a
@@ -96,5 +96,8 @@ scripts — only the CLI is installed in CI, not the Tauri app. Rotation means
 updating the secret, `native/packaging/keys/updater.key.pub`, and
 `PUBLIC_KEY_B64` in `native/src/updater.rs` together.
 
-`scripts/ci_resign_windows_updater.sh` is no longer used: the native updater
-installs the signed NSIS setup directly.
+Windows Authenticode rewrites the setup `.exe` after the pack step. The native
+updater downloads `Danmo.Work_<v>_x64.nsis.zip`, so CI runs
+`scripts/ci_resign_windows_updater.sh` after SignPath: it rebuilds that zip
+from the signed installer and refreshes the minisign `.sig`. Without SignPath
+the pack-time zip and signature are already the published payload.

@@ -559,7 +559,7 @@
                 <span class="chip">Sheet</span><span class="chip">Preview</span>
               </div>
               <div class="mock-ui">
-                <header><span>Document Stage</span><span>·</span><span data-i18n="hi.c0m"></span></header>
+                <header><span>Files</span><span>·</span><span data-i18n="hi.c0m"></span></header>
                 <div class="body">
                   <div class="metric-row">
                     <div><em>Doc</em><strong>.md</strong></div>
@@ -593,7 +593,7 @@
                 <span class="chip">edit result</span><span class="chip">JSONL</span>
               </div>
               <div class="mock-ui">
-                <header>Turn Log</header>
+                <header>Event Journal</header>
                 <div class="body">
                   <div class="mock-row"><code>step.web_search</code><span class="ok">done</span></div>
                   <div class="mock-row"><code>step.write_file</code><span class="ok">done</span></div>
@@ -769,7 +769,7 @@
       zh: {
         eyebrow: "产品演示",
         title: "架构、亮点、产能，一条思维链讲完",
-          subtitle: "不是又一个 Coding CLI。用一流 Agent Loop 做长程工作：文档、幻灯片、表格上的人机共审，再加上 MCP 与 IM，都记在同一条 Turn Log 里。",
+          subtitle: "不是又一个 Coding CLI。用一流 Agent Loop 做长程工作：文档、幻灯片、表格上的人机共审，再加上 MCP 与 IM，都记在同一条 Event Journal 里。",
         stageTitle: "Danmo Work Tour",
         stageMeta: "架构 · 亮点 · 产能",
         nav: ["架构设计", "亮点功能", "产能示例"],
@@ -777,11 +777,11 @@
           s1t: "用户输入", s1d: "Web / 桌面 / CLI·TUI / 飞书·微信，语义一致。",
           s2t: "LLM 规划 Tool Call", s2d: "不手写 Graph、不切 Mode；决策交给模型。",
           s3t: "Agent Loop 执行", s3d: "文件、Shell、MCP、记忆、委派……全是 Tool。",
-          s4t: "Turn Log 落盘", s4d: "每一步可恢复、可回放，也能改结果再接着跑。",
-          s5t: "交付工作产物", s5d: "Document Stage：报告 / 幻灯片 / 表格 / 预览。",
+          s4t: "Event Journal 落盘", s4d: "每一步可恢复、可回放，也能改结果再接着跑。",
+          s5t: "交付工作产物", s5d: "Files：报告 / 幻灯片 / 表格 / 预览。",
           p1t: "一切皆工具", p1d: "delegate_agent、ask_user、memory_*、table_*、MCP，统一接口。",
           p2t: "纯 LLM 驱动", p2d: "控制流由模型生成，不是开发者预设路由。",
-          p3t: "日志即状态", p3d: "Turn Log 是可核对的执行轨迹，不是黑盒聊天。",
+          p3t: "日志即状态", p3d: "Event Journal 是可核对的执行轨迹，不是黑盒聊天。",
           p4t: "写代码是车道", p4d: "不是天花板——同一架构也能扛长程工作。",
           l1: "Web · Desktop · CLI · IM",
           l2: "Session · Turn · Step",
@@ -789,9 +789,9 @@
           l4: "work.db · store.db · logs",
         },
         hi: {
-          t0: "Document Stage", d0: "文档 / 幻灯片 / 表格 · AI Diff 共审",
+          t0: "Files", d0: "文档 / 幻灯片 / 表格 · AI Diff 共审",
           t1: "更省 Token", d1: "专家隔离 · KV Cache · 少裁剪",
-          t2: "Turn Log", d2: "恢复 · 回放 · 改结果",
+          t2: "Event Journal", d2: "恢复 · 回放 · 改结果",
           t3: "Memory + Table Store", d3: "看得见的记忆与业务流水",
           t4: "MCP + 内置专家", d4: "GitHub · CodeGraph · 连接器",
           t5: "IM 通道", d5: "微信 · 飞书 · 企微 · QQ",
@@ -810,21 +810,21 @@
           c5l: "出站接入，不必暴露公网回调；工具仍在本机跑，权限和密钥可控。",
         },
         cap: {
-          t0: "调研到报告", d0: "市场发展报告落到 Stage",
+          t0: "调研到报告", d0: "市场发展报告落到 Files",
           t1: "委派到幻灯片", d1: "子 Agent 调研 → 可播放 deck",
           t2: "飞书到表格", d2: "IM 归类客户问题",
           u0: "写一份 Coding Agent 与 Work Agent 市场发展报告，落到项目里可预览。",
-          i0: "检索、结构化、写作在同一条思维链；产物进 Document Stage。",
+          i0: "检索、结构化、写作在同一条思维链；产物进 Files。",
           p0: "请求 → 报告",
           r0t: "市场发展报告已就绪",
           r0d: "双赛道对比：规模、增速、采用率与产品边界。",
-          r0n: "Turn Log 可回放每一步；改完结果还能从断点继续。",
+          r0n: "Event Journal 可回放每一步；改完结果还能从断点继续。",
           u1: "委派子 Agent 调研 3 个竞品，整理成可播放幻灯片。",
           i1: "调研在隔离环境里跑；主链汇总后写成 Markdown 幻灯片。",
           p1: "委派 → 幻灯片",
           r1t: "竞品 Deck · 6 页可播放",
           r1d: "定位 / 功能矩阵 / 差异化建议已落盘。",
-          r1n: "子 Agent 与主链共用可回看的 Turn Log。",
+          r1n: "子 Agent 与主链共用可回看的 Event Journal。",
           sl1: "市场地图", sl2: "功能对比", sl3: "差异化建议",
           u2: "总结支持频道里本周客户问题，按优先级写入表格。",
           i2: "飞书消息进同一 Loop；结果写入 Table Store，并打开表格。",
@@ -841,7 +841,7 @@
       en: {
         eyebrow: "Product tour",
         title: "Architecture, highlights, capacity — one thinking trail",
-          subtitle: "Not just another coding CLI. Coding-agent-grade loop for long-horizon work: human↔AI Office co-edit, plus MCP & IM on one Turn Log.",
+          subtitle: "Not just another coding CLI. Coding-agent-grade loop for long-horizon work: human↔AI Office co-edit, plus MCP & IM on one Event Journal.",
         stageTitle: "Danmo Work Tour",
         stageMeta: "Architecture · Highlights · Capacity",
         nav: ["Architecture", "Highlights", "Capacity"],
@@ -849,11 +849,11 @@
           s1t: "User input", s1d: "Web / Desktop / CLI·TUI / Feishu·WeChat — same semantics.",
           s2t: "LLM plans Tool Calls", s2d: "No hand-written graph or mode; the model decides.",
           s3t: "Agent Loop executes", s3d: "Files, shell, MCP, memory, delegation — everything is a Tool.",
-          s4t: "Turn Log persists", s4d: "Resume, replay, edit a Tool Result and continue.",
-          s5t: "Ship work artifacts", s5d: "Document Stage: report / slides / sheet / preview.",
+          s4t: "Event Journal persists", s4d: "Resume, replay, edit a Tool Result and continue.",
+          s5t: "Ship work artifacts", s5d: "Files: report / slides / sheet / preview.",
           p1t: "Everything is a Tool", p1d: "delegate_agent, ask_user, memory_*, table_*, MCP — one interface.",
           p2t: "Pure LLM-driven", p2d: "Control flow is model-planned, not a developer router.",
-          p3t: "Log is state", p3d: "Turn Log is a trusted trail — not a black-box chat.",
+          p3t: "Log is state", p3d: "Event Journal is a trusted trail — not a black-box chat.",
           p4t: "Coding is a lane", p4d: "Not the ceiling — same architecture covers long-horizon work.",
           l1: "Web · Desktop · CLI · IM",
           l2: "Session · Turn · Step",
@@ -861,9 +861,9 @@
           l4: "work.db · store.db · logs",
         },
         hi: {
-          t0: "Document Stage", d0: "Docs / slides / sheets · AI Diff review",
+          t0: "Files", d0: "Docs / slides / sheets · AI Diff review",
           t1: "Fewer tokens", d1: "Isolated experts · KV cache · less cut",
-          t2: "Turn Log", d2: "Resume · replay · edit",
+          t2: "Event Journal", d2: "Resume · replay · edit",
           t3: "Memory + Table Store", d3: "Visible memory & business rows",
           t4: "MCP + expert packs", d4: "GitHub · CodeGraph · connectors",
           t5: "IM channels", d5: "WeChat · Feishu · WeCom · QQ",
@@ -882,11 +882,11 @@
           c5l: "Outbound connect, no public callback; tools still run on your machine.",
         },
         cap: {
-          t0: "Research → report", d0: "Market report into Stage",
+          t0: "Research → report", d0: "Market report into Files",
           t1: "Delegate → slides", d1: "Sub-agent research → deck",
           t2: "Feishu → sheet", d2: "Classify support issues",
           u0: "Write a Coding Agent vs Work Agent market report and preview it in the project.",
-          i0: "Retrieve, structure, write on one chain; artifact opens in Document Stage.",
+          i0: "Retrieve, structure, write on one chain; artifact opens in Files.",
           p0: "Request → report",
           r0t: "Market report ready",
           r0d: "Dual-track comparison: size, growth, adoption, product boundaries.",
@@ -896,10 +896,10 @@
           p1: "Delegate → slides",
           r1t: "Competitor deck · 6 playable pages",
           r1d: "Positioning / matrix / differentiation landed on disk.",
-          r1n: "Parent and child share an inspectable Turn Log.",
+          r1n: "Parent and child share an inspectable Event Journal.",
           sl1: "Market map", sl2: "Feature matrix", sl3: "Differentiation",
           u2: "Summarize this week’s support-channel issues into a prioritized sheet.",
-          i2: "Feishu enters the same loop; rows land in Table Store + Sheet Stage.",
+          i2: "Feishu enters the same loop; rows land in Table Store + Files sheet.",
           p2: "IM → sheet",
           badge: "Feishu · same loop · tools local",
           r2t: "48 messages → 4 themes",

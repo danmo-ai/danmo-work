@@ -3,7 +3,7 @@
 # tag "updater" (stable download URL). Do NOT use a git branch — Gitee Pull
 # mirror from GitHub deletes branches that do not exist upstream.
 #
-# Stable URL (tauri.conf.json):
+# Stable URL (native updater fallback):
 #   https://gitee.com/<owner>/<repo>/releases/download/updater/latest.json
 #
 # Platform download URLs stay on GitHub Releases unless MIRROR_BASE_URL is set.

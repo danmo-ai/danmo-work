@@ -11,7 +11,7 @@ Danmo 沙箱是 **Linux 桌面虚拟机**，工具在机内执行。本专家只
 
 ## 本仓库已有能力
 
-- **`browser_*`（chromedp）**：粘性标签页、无障碍树 snapshot + ref 点击/输入，适合结构化 Web。
+- **`browser_*`（CDP）**：粘性标签页、无障碍树 snapshot + ref 点击/输入，适合结构化 Web。
 - **`computer`**：X11 桌面真实窗口（headed Chromium 等），see→act→verify，适合视觉/canvas/无语义 DOM。
 
 缺口历来是：**用例设计规范、多场景执行、PASS/FAIL 报告**——不是再造浏览器驱动。

@@ -73,13 +73,14 @@ make dev           # Rust REST + Native
 
 常用环境变量：
 
-- `WORK_REST_LISTEN` / `WORK_ADDR`
-- `WORK_DATA_DIR`
+- `WORK_HOME`：数据根目录，默认 `~/.danmo-work`
+- `WORK_REST_LISTEN` / `WORK_ADDR`：`make` 与桌面端使用 `:7801`；未设置时进程默认 `127.0.0.1:7802`
+- `WORK_DATA_DIR`：默认 `$WORK_HOME/data`（裸 `cargo run` 未设 `WORK_HOME` 时为 `./data`）
 - `WORK_DB_PATH` / `WORK_PRODUCT_DB_PATH` / `WORK_STORE_DB_PATH`
 - `WORK_MODELS_DEV_BASE_URL`：测试或私有 models.dev v2 镜像
 - `WORK_BUNDLED_MODEL_CATALOG`：离线 bundled provider shard 目录
 
-默认不需要 agentd，也不存在 `WORK_AGENTD_ADDR` 生产分支。
+数据文件：`$WORK_HOME/work.db`（密钥）、`$WORK_DATA_DIR/product.db`、`$WORK_DATA_DIR/agent.db`、`$WORK_HOME/store.db`。内置插件从 `resources/plugins` 编进二进制，运行时落到 `$WORK_HOME/plugins`。
 
 ## 数据迁移
 

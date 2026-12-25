@@ -14,7 +14,7 @@ with optional noVNC observation — without driving the host GUI.
 | Anthropic computer-use-demo / E2B Desktop stack (Xvfb + WM + Chromium + xdotool + VNC) | **Copy recipe** |
 | Firecracker / E2B cloud / OpenSandbox control plane | **Reject** — conflicts with local tar-load, never-pull model |
 | MCP-only nested Xephyr (glovebox, workspace-linux) | **Reject** as Hard isolation backend |
-| Replace `browser_*` with Stagehand/Steel | **Defer** — keep chromedp; attach to sandbox CDP |
+| Replace `browser_*` with Stagehand/Steel | **Defer** — keep the CDP browser client; attach to sandbox CDP |
 
 ## Profiles
 
