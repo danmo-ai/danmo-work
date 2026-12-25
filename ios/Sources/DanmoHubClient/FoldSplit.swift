@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Places two panes on either side of a fold. Frames use the container's coordinates.

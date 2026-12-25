@@ -19,8 +19,29 @@ final class AppModel: ObservableObject {
     @Published var offline = false
     @Published var busy = false
     @Published var loading = false
+    @Published var notice = ""
+    @Published var agents: [HubAgent] = []
+    @Published var models: [HubEnabledModel] = []
+    @Published var selectedAgentID = ""
+    @Published var selectedModelID = ""
+    @Published var selectedEffort = ""
+    @Published var planMode = false
+    @Published var attachments: [HubImageAttachment] = []
+    @Published var pendingMessages: [HubPendingMessage] = []
+    @Published var activities: [HubSessionActivity] = []
+
+    var primaryAgents: [HubAgent] { agents.filter { $0.mode == "primary" || $0.mode.isEmpty } }
+    var selectedAgent: HubAgent? { primaryAgents.first { $0.id == selectedAgentID } }
+    var selectedModel: HubEnabledModel? { models.first { $0.id == selectedModelID } }
+    var composerModelID: String {
+        guard !selectedModelID.isEmpty else { return "" }
+        guard !selectedEffort.isEmpty, selectedEffort != "off" else { return selectedModelID }
+        return "\(selectedModelID)/\(selectedEffort)"
+    }
 
     private var token = ""
+    private var drafts: [String: String] = [:]
+    private var timelineCache: [String: TimelineSnapshot] = [:]
     private var items: [TimelineItem] = []
     private var streamTask: Task<Void, Never>?
     private var decided: Set<String> = []
@@ -76,6 +97,9 @@ final class AppModel: ObservableObject {
         selectedProject = nil
         selectedSession = nil
         timeline = TimelineSnapshot()
+        timelineCache = [:]
+        drafts = [:]
+        draft = ""
     }
 
     func loadProjects() async {
@@ -86,6 +110,7 @@ final class AppModel: ObservableObject {
             projects = try await client.projects().sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
             offline = false
             error = ""
+            await loadComposerOptions()
         } catch {
             handle(error)
         }
@@ -113,26 +138,30 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func createSession() async {
-        guard let client, let project = selectedProject else { return }
-        do {
-            let session = try await client.createSession(projectId: project.id, title: "新会话")
-            sessions.insert(session, at: 0)
-            selectedSessionID = session.id
-            await openSession(session)
-        } catch {
-            handle(error)
-        }
-    }
-
     func openSession(_ session: HubSession) async {
         streamTask?.cancel()
+        if let previous = selectedSession {
+            drafts[previous.id] = draft
+            timelineCache[previous.id] = timeline
+        }
         selectedSession = session
         selectedSessionID = session.id
+        if let agentID = session.agentId, !agentID.isEmpty { selectedAgentID = agentID }
+        if let modelID = session.modelId, !modelID.isEmpty {
+            let parts = modelID.split(separator: "/").map(String.init)
+            if let effort = parts.last, ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(effort), parts.count > 2 {
+                selectedEffort = effort
+                selectedModelID = parts.dropLast().joined(separator: "/")
+            } else {
+                selectedModelID = modelID
+            }
+        }
+        planMode = session.planMode ?? false
         items = []
         decided = []
         resolvedAsks = []
-        timeline = TimelineSnapshot()
+        draft = drafts[session.id] ?? ""
+        timeline = timelineCache[session.id] ?? TimelineSnapshot()
         guard let client else { return }
         do {
             items = try await client.fullTimeline(sessionId: session.id)
@@ -140,6 +169,7 @@ final class AppModel: ObservableObject {
             offline = false
             error = ""
             startStream(sessionId: session.id)
+            await loadPendingMessages()
         } catch {
             handle(error)
         }
@@ -153,12 +183,32 @@ final class AppModel: ObservableObject {
 
     func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let client, let session = selectedSession else { return }
+        guard (!text.isEmpty || !attachments.isEmpty), let client, let session = selectedSession else { return }
         draft = ""
+        drafts[session.id] = ""
         busy = true
         defer { busy = false }
         do {
-            _ = try await client.sendMessage(sessionId: session.id, text: text)
+            if timeline.working {
+                let pending = try await client.enqueuePending(
+                    sessionId: session.id,
+                    content: text,
+                    agentId: selectedAgentID,
+                    modelId: composerModelID,
+                    attachments: attachments
+                )
+                pendingMessages.append(pending)
+                notice = "已加入待发送队列"
+            } else {
+                _ = try await client.sendMessage(
+                    sessionId: session.id,
+                    text: text,
+                    agentId: selectedAgentID.isEmpty ? nil : selectedAgentID,
+                    modelId: composerModelID.isEmpty ? nil : composerModelID,
+                    attachments: attachments.isEmpty ? nil : attachments
+                )
+            }
+            attachments = []
         } catch {
             draft = text
             handle(error)
@@ -238,7 +288,14 @@ final class AppModel: ObservableObject {
     }
 
     private func publishTimeline() {
+        let wasWorking = timeline.working
         timeline = TimelineProjection.snapshot(items: items, decided: decided, resolvedAsks: resolvedAsks)
+        if let sessionID = selectedSession?.id { timelineCache[sessionID] = timeline }
+        if wasWorking, !timeline.working {
+            notice = timeline.pendingApprovals.isEmpty && timeline.pendingAsks.isEmpty
+                ? "任务已更新"
+                : "任务等待你的处理"
+        }
     }
 
     #if DEBUG
@@ -248,6 +305,17 @@ final class AppModel: ObservableObject {
         let session = HubSession(id: "preview-session", title: "适配 iPhone Duo", status: "running", projectId: project.id)
         projects = [project]
         sessions = [session]
+        agents = [
+            HubAgent(id: "general", name: "通用 Agent", description: "完整的电脑工作助手", mode: "primary"),
+            HubAgent(id: "expert", name: "代码专家", description: "代码审查与修复", mode: "subagent"),
+        ]
+        models = [HubEnabledModel(
+            id: "preview-model", name: "Danmo K3", providerId: "preview",
+            catalogProviderId: "preview", availableEfforts: ["medium", "high"], vision: true
+        )]
+        selectedAgentID = "general"
+        selectedModelID = "preview-model"
+        selectedEffort = "medium"
         selectedProject = project
         selectedProjectID = project.id
         selectedSession = session
@@ -256,7 +324,14 @@ final class AppModel: ObservableObject {
             rows: [
                 .message(id: "u1", role: .user, text: "把会话界面适配到 iPhone Duo 的内外屏。"),
                 .thinking(id: "t1", text: "外屏保持单栏，内屏并排显示项目、会话和内容。", running: false),
-                .message(id: "a1", role: .agent, text: "折叠时，对话和输入区会分到折痕两侧。"),
+                .message(id: "a1", role: .agent, text: "已完成响应式布局。\n\n- 外屏保持单栏\n- 内屏按宽度展示会话与详情\n- 半折时避开折痕\n\n```swift\nWorkspaceColumnLayout(offeredWidth: width)\n```"),
+                .tools(id: "tools-1", cards: [
+                    ToolCard(
+                        callId: "preview-tool", name: "build", description: "验证 iOS 模拟器构建",
+                        status: "completed", input: "{\"scheme\":\"Danmo\"}",
+                        output: "** BUILD SUCCEEDED **", error: "", cursor: 30
+                    ),
+                ]),
                 .approval(
                     id: "ap1",
                     approvalId: "preview-approval",

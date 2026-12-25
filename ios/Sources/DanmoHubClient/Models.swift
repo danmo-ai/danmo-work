@@ -14,11 +14,21 @@ public struct HubProject: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
     public var directory: String?
+    public var createdAt: String?
+    public var updatedAt: String?
 
-    public init(id: String, name: String, directory: String? = nil) {
+    public init(
+        id: String,
+        name: String,
+        directory: String? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.directory = directory
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 }
 
@@ -28,6 +38,10 @@ public struct HubSession: Codable, Equatable, Identifiable, Sendable {
     public var content: String?
     public var status: String?
     public var projectId: String?
+    public var agentId: String?
+    public var modelId: String?
+    public var planMode: Bool?
+    public var createdAt: String?
     public var updatedAt: String?
 
     public init(
@@ -36,6 +50,10 @@ public struct HubSession: Codable, Equatable, Identifiable, Sendable {
         content: String? = nil,
         status: String? = nil,
         projectId: String? = nil,
+        agentId: String? = nil,
+        modelId: String? = nil,
+        planMode: Bool? = nil,
+        createdAt: String? = nil,
         updatedAt: String? = nil
     ) {
         self.id = id
@@ -43,6 +61,10 @@ public struct HubSession: Codable, Equatable, Identifiable, Sendable {
         self.content = content
         self.status = status
         self.projectId = projectId
+        self.agentId = agentId
+        self.modelId = modelId
+        self.planMode = planMode
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 

@@ -7,40 +7,56 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000065 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000064 /* AppModel.swift */; };
-		A10000000000000000000067 /* DanmoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000066 /* DanmoApp.swift */; };
-		A10000000000000000000069 /* FoldAvoidingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000068 /* FoldAvoidingSession.swift */; };
-		A1000000000000000000006B /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006A /* KeychainStore.swift */; };
-		A1000000000000000000006D /* PairView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006C /* PairView.swift */; };
-		A1000000000000000000006F /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006E /* RootView.swift */; };
-		A10000000000000000000071 /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000070 /* SessionView.swift */; };
-		A10000000000000000000073 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000072 /* WorkspaceView.swift */; };
-		A10000000000000000000075 /* FoldSplit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000074 /* FoldSplit.swift */; };
-		A10000000000000000000077 /* HubClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000076 /* HubClient.swift */; };
-		A10000000000000000000079 /* HubURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* HubURL.swift */; };
-		A1000000000000000000007B /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* JSONValue.swift */; };
-		A1000000000000000000007D /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* Models.swift */; };
-		A1000000000000000000007F /* SSEParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007E /* SSEParser.swift */; };
-		A10000000000000000000081 /* TimelineProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000080 /* TimelineProjection.swift */; };
+		A10000000000000000000067 /* AppModelMobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000066 /* AppModelMobile.swift */; };
+		A10000000000000000000069 /* ComposerControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000068 /* ComposerControls.swift */; };
+		A1000000000000000000006B /* DanmoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006A /* DanmoApp.swift */; };
+		A1000000000000000000006D /* FoldAvoidingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006C /* FoldAvoidingSession.swift */; };
+		A1000000000000000000006F /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000006E /* KeychainStore.swift */; };
+		A10000000000000000000071 /* MarkdownContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000070 /* MarkdownContentView.swift */; };
+		A10000000000000000000073 /* MobileLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000072 /* MobileLibraryView.swift */; };
+		A10000000000000000000075 /* PairView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000074 /* PairView.swift */; };
+		A10000000000000000000077 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000076 /* RootView.swift */; };
+		A10000000000000000000079 /* SessionInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* SessionInspectorView.swift */; };
+		A1000000000000000000007B /* SessionPlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* SessionPlanView.swift */; };
+		A1000000000000000000007D /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* SessionView.swift */; };
+		A1000000000000000000007F /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007E /* WorkspaceView.swift */; };
+		A10000000000000000000081 /* FoldSplit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000080 /* FoldSplit.swift */; };
+		A10000000000000000000083 /* HubClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000082 /* HubClient.swift */; };
+		A10000000000000000000085 /* HubURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000084 /* HubURL.swift */; };
+		A10000000000000000000087 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000086 /* JSONValue.swift */; };
+		A10000000000000000000089 /* MobileModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000088 /* MobileModels.swift */; };
+		A1000000000000000000008B /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000008A /* Models.swift */; };
+		A1000000000000000000008D /* ResponsiveLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000008C /* ResponsiveLayout.swift */; };
+		A1000000000000000000008F /* SSEParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000008E /* SSEParser.swift */; };
+		A10000000000000000000091 /* TimelineProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000090 /* TimelineProjection.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000006 /* Danmo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Danmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000064 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppModel.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000066 /* DanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/DanmoApp.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000068 /* FoldAvoidingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/FoldAvoidingSession.swift; sourceTree = SOURCE_ROOT; };
-		A1000000000000000000006A /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/KeychainStore.swift; sourceTree = SOURCE_ROOT; };
-		A1000000000000000000006C /* PairView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/PairView.swift; sourceTree = SOURCE_ROOT; };
-		A1000000000000000000006E /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/RootView.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000070 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SessionView.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000072 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/WorkspaceView.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000074 /* FoldSplit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/FoldSplit.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000076 /* HubClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/HubClient.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000078 /* HubURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/HubURL.swift; sourceTree = SOURCE_ROOT; };
-		A1000000000000000000007A /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/JSONValue.swift; sourceTree = SOURCE_ROOT; };
-		A1000000000000000000007C /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/Models.swift; sourceTree = SOURCE_ROOT; };
-		A1000000000000000000007E /* SSEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/SSEParser.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000080 /* TimelineProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/TimelineProjection.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000066 /* AppModelMobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppModelMobile.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000068 /* ComposerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ComposerControls.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000006A /* DanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/DanmoApp.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000006C /* FoldAvoidingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/FoldAvoidingSession.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000006E /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/KeychainStore.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000070 /* MarkdownContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/MarkdownContentView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000072 /* MobileLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/MobileLibraryView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000074 /* PairView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/PairView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000076 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/RootView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000078 /* SessionInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SessionInspectorView.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000007A /* SessionPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SessionPlanView.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000007C /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SessionView.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000007E /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/WorkspaceView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000080 /* FoldSplit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/FoldSplit.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000082 /* HubClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/HubClient.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000084 /* HubURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/HubURL.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000086 /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/JSONValue.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000088 /* MobileModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/MobileModels.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000008A /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/Models.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000008C /* ResponsiveLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/ResponsiveLayout.swift; sourceTree = SOURCE_ROOT; };
+		A1000000000000000000008E /* SSEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/SSEParser.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000090 /* TimelineProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DanmoHubClient/TimelineProjection.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -75,13 +91,19 @@
 			children = (
 				A10000000000000000000011 /* Info.plist */,
 				A10000000000000000000064 /* AppModel.swift */,
-				A10000000000000000000066 /* DanmoApp.swift */,
-				A10000000000000000000068 /* FoldAvoidingSession.swift */,
-				A1000000000000000000006A /* KeychainStore.swift */,
-				A1000000000000000000006C /* PairView.swift */,
-				A1000000000000000000006E /* RootView.swift */,
-				A10000000000000000000070 /* SessionView.swift */,
-				A10000000000000000000072 /* WorkspaceView.swift */,
+				A10000000000000000000066 /* AppModelMobile.swift */,
+				A10000000000000000000068 /* ComposerControls.swift */,
+				A1000000000000000000006A /* DanmoApp.swift */,
+				A1000000000000000000006C /* FoldAvoidingSession.swift */,
+				A1000000000000000000006E /* KeychainStore.swift */,
+				A10000000000000000000070 /* MarkdownContentView.swift */,
+				A10000000000000000000072 /* MobileLibraryView.swift */,
+				A10000000000000000000074 /* PairView.swift */,
+				A10000000000000000000076 /* RootView.swift */,
+				A10000000000000000000078 /* SessionInspectorView.swift */,
+				A1000000000000000000007A /* SessionPlanView.swift */,
+				A1000000000000000000007C /* SessionView.swift */,
+				A1000000000000000000007E /* WorkspaceView.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -89,13 +111,15 @@
 		A10000000000000000000009 /* DanmoHubClient */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000074 /* FoldSplit.swift */,
-				A10000000000000000000076 /* HubClient.swift */,
-				A10000000000000000000078 /* HubURL.swift */,
-				A1000000000000000000007A /* JSONValue.swift */,
-				A1000000000000000000007C /* Models.swift */,
-				A1000000000000000000007E /* SSEParser.swift */,
-				A10000000000000000000080 /* TimelineProjection.swift */,
+				A10000000000000000000080 /* FoldSplit.swift */,
+				A10000000000000000000082 /* HubClient.swift */,
+				A10000000000000000000084 /* HubURL.swift */,
+				A10000000000000000000086 /* JSONValue.swift */,
+				A10000000000000000000088 /* MobileModels.swift */,
+				A1000000000000000000008A /* Models.swift */,
+				A1000000000000000000008C /* ResponsiveLayout.swift */,
+				A1000000000000000000008E /* SSEParser.swift */,
+				A10000000000000000000090 /* TimelineProjection.swift */,
 			);
 			name = DanmoHubClient;
 			sourceTree = "<group>";
@@ -158,20 +182,28 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000065 /* AppModel.swift in Sources */,
-				A10000000000000000000067 /* DanmoApp.swift in Sources */,
-				A10000000000000000000069 /* FoldAvoidingSession.swift in Sources */,
-				A1000000000000000000006B /* KeychainStore.swift in Sources */,
-				A1000000000000000000006D /* PairView.swift in Sources */,
-				A1000000000000000000006F /* RootView.swift in Sources */,
-				A10000000000000000000071 /* SessionView.swift in Sources */,
-				A10000000000000000000073 /* WorkspaceView.swift in Sources */,
-				A10000000000000000000075 /* FoldSplit.swift in Sources */,
-				A10000000000000000000077 /* HubClient.swift in Sources */,
-				A10000000000000000000079 /* HubURL.swift in Sources */,
-				A1000000000000000000007B /* JSONValue.swift in Sources */,
-				A1000000000000000000007D /* Models.swift in Sources */,
-				A1000000000000000000007F /* SSEParser.swift in Sources */,
-				A10000000000000000000081 /* TimelineProjection.swift in Sources */,
+				A10000000000000000000067 /* AppModelMobile.swift in Sources */,
+				A10000000000000000000069 /* ComposerControls.swift in Sources */,
+				A1000000000000000000006B /* DanmoApp.swift in Sources */,
+				A1000000000000000000006D /* FoldAvoidingSession.swift in Sources */,
+				A1000000000000000000006F /* KeychainStore.swift in Sources */,
+				A10000000000000000000071 /* MarkdownContentView.swift in Sources */,
+				A10000000000000000000073 /* MobileLibraryView.swift in Sources */,
+				A10000000000000000000075 /* PairView.swift in Sources */,
+				A10000000000000000000077 /* RootView.swift in Sources */,
+				A10000000000000000000079 /* SessionInspectorView.swift in Sources */,
+				A1000000000000000000007B /* SessionPlanView.swift in Sources */,
+				A1000000000000000000007D /* SessionView.swift in Sources */,
+				A1000000000000000000007F /* WorkspaceView.swift in Sources */,
+				A10000000000000000000081 /* FoldSplit.swift in Sources */,
+				A10000000000000000000083 /* HubClient.swift in Sources */,
+				A10000000000000000000085 /* HubURL.swift in Sources */,
+				A10000000000000000000087 /* JSONValue.swift in Sources */,
+				A10000000000000000000089 /* MobileModels.swift in Sources */,
+				A1000000000000000000008B /* Models.swift in Sources */,
+				A1000000000000000000008D /* ResponsiveLayout.swift in Sources */,
+				A1000000000000000000008F /* SSEParser.swift in Sources */,
+				A10000000000000000000091 /* TimelineProjection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -189,6 +221,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 			};
 			name = Debug;
 		};

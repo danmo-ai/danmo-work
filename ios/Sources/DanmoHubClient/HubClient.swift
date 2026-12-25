@@ -27,37 +27,282 @@ public struct HubClient: Sendable {
         try await send(path: "/api/v1/projects", method: "GET")
     }
 
-    public func sessions(projectId: String) async throws -> [HubSession] {
-        let encoded = projectId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? projectId
-        return try await send(path: "/api/v1/projects/\(encoded)/sessions", method: "GET")
+    public func agents() async throws -> [HubAgent] {
+        try await send(path: "/api/v1/agents", method: "GET")
     }
 
-    public func createSession(projectId: String, title: String) async throws -> HubSession {
-        try await send(
-            path: "/api/v1/sessions",
+    public func enabledModels(scope: String? = nil) async throws -> [HubEnabledModel] {
+        var path = "/api/v1/models"
+        if let scope, !scope.isEmpty {
+            path += "?scope=\(Self.queryValue(scope))"
+        }
+        return try await send(path: path, method: "GET")
+    }
+
+    public func createProject(name: String, directory: String = "") async throws -> HubProject {
+        let request = HubCreateProjectRequest(name: name, directory: directory)
+        return try await send(
+            path: "/api/v1/projects",
             method: "POST",
-            body: ["projectId": projectId, "title": title, "content": title]
+            body: jsonObject(request)
         )
+    }
+
+    public func updateProject(projectId: String, name: String = "", directory: String = "") async throws -> HubProject {
+        let request = HubUpdateProjectRequest(name: name, directory: directory)
+        return try await send(
+            path: "/api/v1/projects/\(Self.pathSegment(projectId))",
+            method: "PATCH",
+            body: jsonObject(request)
+        )
+    }
+
+    public func deleteProject(projectId: String) async throws {
+        let _: HubStatusResponse = try await send(
+            path: "/api/v1/projects/\(Self.pathSegment(projectId))",
+            method: "DELETE"
+        )
+    }
+
+    public func sessions(projectId: String) async throws -> [HubSession] {
+        try await send(
+            path: "/api/v1/projects/\(Self.pathSegment(projectId))/sessions",
+            method: "GET"
+        )
+    }
+
+    public func createSession(_ request: HubCreateSessionRequest) async throws -> HubSession {
+        try await send(path: "/api/v1/sessions", method: "POST", body: jsonObject(request))
+    }
+
+    public func createSession(
+        content: String,
+        projectId: String,
+        agentId: String,
+        modelId: String = "",
+        title: String = "",
+        planMode: Bool = false,
+        attachments: [HubImageAttachment] = []
+    ) async throws -> HubSession {
+        try await createSession(
+            HubCreateSessionRequest(
+                content: content,
+                projectId: projectId,
+                agentId: agentId,
+                modelId: modelId,
+                title: title,
+                planMode: planMode,
+                attachments: attachments
+            )
+        )
+    }
+
+    public func updateSession(sessionId: String, request: HubUpdateSessionRequest) async throws -> HubSession {
+        try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))",
+            method: "PATCH",
+            body: jsonObject(request)
+        )
+    }
+
+    public func updateSession(
+        sessionId: String,
+        title: String? = nil,
+        projectId: String? = nil,
+        status: String? = nil,
+        modelId: String? = nil,
+        agentId: String? = nil,
+        planMode: Bool? = nil
+    ) async throws -> HubSession {
+        try await updateSession(
+            sessionId: sessionId,
+            request: HubUpdateSessionRequest(
+                title: title,
+                projectId: projectId,
+                status: status,
+                modelId: modelId,
+                agentId: agentId,
+                planMode: planMode
+            )
+        )
+    }
+
+    public func archiveSession(sessionId: String) async throws -> HubSession {
+        try await updateSession(sessionId: sessionId, request: HubUpdateSessionRequest(status: "archived"))
+    }
+
+    public func deleteSession(sessionId: String) async throws {
+        let _: HubStatusResponse = try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))",
+            method: "DELETE"
+        )
+    }
+
+    public func sessionActivity() async throws -> [HubSessionActivity] {
+        try await send(path: "/api/v1/sessions/activity", method: "GET")
     }
 
     public func turns(sessionId: String) async throws -> [HubTurn] {
-        try await send(path: "/api/v1/sessions/\(sessionId)/turns", method: "GET")
+        try await send(path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/turns", method: "GET")
     }
 
-    public func sendMessage(sessionId: String, text: String) async throws -> String {
+    public func sendMessage(
+        sessionId: String,
+        text: String,
+        agentId: String? = nil,
+        modelId: String? = nil,
+        attachments: [HubImageAttachment]? = nil
+    ) async throws -> String {
         struct Reply: Decodable { var turnId: String? }
+        let request = HubSendMessageRequest(
+            userInput: text,
+            agentId: agentId,
+            modelId: modelId,
+            attachments: attachments
+        )
         let reply: Reply = try await send(
-            path: "/api/v1/sessions/\(sessionId)/turns",
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/turns",
             method: "POST",
-            body: ["userInput": text]
+            body: jsonObject(request)
         )
         return reply.turnId ?? ""
+    }
+
+    public func pendingMessages(sessionId: String) async throws -> [HubPendingMessage] {
+        try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/pending",
+            method: "GET"
+        )
+    }
+
+    public func enqueuePending(
+        sessionId: String,
+        content: String,
+        agentId: String = "",
+        modelId: String = "",
+        attachments: [HubImageAttachment] = []
+    ) async throws -> HubPendingMessage {
+        let request = HubEnqueuePendingRequest(
+            content: content,
+            attachments: attachments,
+            agentId: agentId,
+            modelId: modelId
+        )
+        return try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/pending",
+            method: "POST",
+            body: jsonObject(request)
+        )
+    }
+
+    public func deletePending(sessionId: String, pendingId: String) async throws {
+        let _: HubStatusResponse = try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/pending/\(Self.pathSegment(pendingId))",
+            method: "DELETE"
+        )
+    }
+
+    public func steerPending(sessionId: String, pendingId: String) async throws -> HubPendingMessage {
+        let response: HubPendingSteerResponse = try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/pending/\(Self.pathSegment(pendingId))/steer",
+            method: "POST"
+        )
+        return response.pending
+    }
+
+    public func sessionUsage(sessionId: String) async throws -> HubUsageBreakdown {
+        try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/usage",
+            method: "GET"
+        )
+    }
+
+    public func projectFiles(projectId: String, path: String = "") async throws -> [HubFileNode] {
+        var requestPath = "/api/v1/projects/\(Self.pathSegment(projectId))/files"
+        if !path.isEmpty {
+            requestPath += "?path=\(Self.queryValue(path))"
+        }
+        return try await send(path: requestPath, method: "GET")
+    }
+
+    public func projectFileContent(projectId: String, path: String) async throws -> HubFileContent {
+        try await send(
+            path: "/api/v1/projects/\(Self.pathSegment(projectId))/files/content?path=\(Self.queryValue(path))",
+            method: "GET"
+        )
+    }
+
+    public func writeProjectFile(projectId: String, path: String, content: String) async throws {
+        let _: HubStatusResponse = try await send(
+            path: "/api/v1/projects/\(Self.pathSegment(projectId))/files/content",
+            method: "PUT",
+            body: ["path": path, "content": content, "binary": false]
+        )
+    }
+
+    public func sessionFileChanges(
+        sessionId: String,
+        turnId: String? = nil,
+        afterSeq: Int64 = 0
+    ) async throws -> [HubFileChange] {
+        var query = ["afterSeq=\(afterSeq)"]
+        if let turnId, !turnId.isEmpty {
+            query.append("turnId=\(Self.queryValue(turnId))")
+        }
+        let response: HubFileChangesResponse = try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/file-changes?\(query.joined(separator: "&"))",
+            method: "GET"
+        )
+        return response.changes ?? []
+    }
+
+    public func memories(
+        projectId: String? = nil,
+        agentId: String? = nil,
+        allAgents: Bool = false
+    ) async throws -> [HubMemory] {
+        var query: [String] = []
+        if let projectId, !projectId.isEmpty {
+            query.append("projectId=\(Self.queryValue(projectId))")
+        }
+        if let agentId, !agentId.isEmpty {
+            query.append("agentId=\(Self.queryValue(agentId))")
+        }
+        if allAgents {
+            query.append("allAgents=true")
+        }
+        let suffix = query.isEmpty ? "" : "?\(query.joined(separator: "&"))"
+        return try await send(path: "/api/v1/memories\(suffix)", method: "GET")
+    }
+
+    public func deleteMemory(scope: String, scopeId: String = "", key: String) async throws {
+        let query = [
+            "scope=\(Self.queryValue(scope))",
+            "scopeId=\(Self.queryValue(scopeId))",
+            "key=\(Self.queryValue(key))",
+        ].joined(separator: "&")
+        let _: HubStatusResponse = try await send(
+            path: "/api/v1/memories?\(query)",
+            method: "DELETE"
+        )
+    }
+
+    public func deleteMemory(_ memory: HubMemory) async throws {
+        try await deleteMemory(scope: memory.scope, scopeId: memory.scopeId, key: memory.key)
+    }
+
+    public func skills(projectId: String? = nil) async throws -> [HubSkill] {
+        var path = "/api/v1/skills"
+        if let projectId, !projectId.isEmpty {
+            path += "?project_id=\(Self.queryValue(projectId))"
+        }
+        return try await send(path: path, method: "GET")
     }
 
     public func cancelTurn(sessionId: String, turnId: String) async throws {
         struct Reply: Decodable { var status: String? }
         let _: Reply = try await send(
-            path: "/api/v1/sessions/\(sessionId)/turns/\(turnId)",
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/turns/\(Self.pathSegment(turnId))",
             method: "DELETE"
         )
     }
@@ -65,7 +310,7 @@ public struct HubClient: Sendable {
     public func decide(approvalId: String, approved: Bool, scope: String) async throws {
         struct Reply: Decodable { var status: String? }
         let _: Reply = try await send(
-            path: "/api/v1/approvals/\(approvalId)/decide",
+            path: "/api/v1/approvals/\(Self.pathSegment(approvalId))/decide",
             method: "POST",
             body: ["approved": approved, "scope": scope]
         )
@@ -74,16 +319,16 @@ public struct HubClient: Sendable {
     public func resolveAsk(askId: String, answer: String) async throws {
         struct Reply: Decodable { var status: String? }
         let _: Reply = try await send(
-            path: "/api/v1/asks/\(askId)/resolve",
+            path: "/api/v1/asks/\(Self.pathSegment(askId))/resolve",
             method: "POST",
             body: ["answer": answer]
         )
     }
 
     public func timeline(sessionId: String, after: String?) async throws -> TimelinePage {
-        var path = "/api/v2/sessions/\(sessionId)/timeline?limit=200"
+        var path = "/api/v2/sessions/\(Self.pathSegment(sessionId))/timeline?limit=200"
         if let after, !after.isEmpty {
-            path += "&after=\(after)"
+            path += "&after=\(Self.queryValue(after))"
         } else {
             path += "&after=0"
         }
@@ -109,9 +354,9 @@ public struct HubClient: Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var path = "/api/v2/sessions/\(sessionId)/timeline/stream"
+                    var path = "/api/v2/sessions/\(Self.pathSegment(sessionId))/timeline/stream"
                     if let after, !after.isEmpty {
-                        path += "?after=\(after)"
+                        path += "?after=\(Self.queryValue(after))"
                     }
                     var request = try makeRequest(path: path, method: "GET", body: nil, authorized: true)
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -146,6 +391,24 @@ public struct HubClient: Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    private static func pathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
+    }
+
+    private static func queryValue(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
+    }
+
+    private static let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
+    private func jsonObject<T: Encodable>(_ value: T) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(value)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw HubClientError.transport("无法编码请求")
+        }
+        return object
     }
 
     private func send<T: Decodable>(
