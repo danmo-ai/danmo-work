@@ -110,7 +110,7 @@ impl AutomationsModule {
                                 }
                                 for item in &items {
                                     let active = selected_id.as_deref() == Some(item.id.as_str());
-                                    let subtitle = trigger_label(item.trigger.as_str());
+                                    let subtitle = automation_subtitle(item);
                                     let state = if item.enabled {
                                         (crate::i18n::tr("启用"), Tone::Success)
                                     } else {
@@ -122,7 +122,7 @@ impl AutomationsModule {
                                         active,
                                         item.name.as_str(),
                                         item.name.as_str(),
-                                        subtitle,
+                                        subtitle.as_str(),
                                         Some(state),
                                     )
                                     .clicked()
@@ -583,7 +583,7 @@ impl AutomationsModule {
         }
         if form.trigger == "schedule" && form.schedule.trim().is_empty() {
             ctx.toasts
-                .warning(ctx.ctx, crate::i18n::tr("请填写 Cron 表达式"));
+                .warning(ctx.ctx, crate::i18n::tr("请填写定时表达式"));
             return false;
         }
         if form.trigger == "event" && form.event_type.trim().is_empty() {
@@ -669,6 +669,9 @@ impl AutomationsModule {
             schedule: "0 9 * * *".to_owned(),
             agent_id: "team".to_owned(),
             prompt: "汇总昨日变更并给出发布清单".to_owned(),
+            last_run_at: "2026-12-25T01:00:00Z".to_owned(),
+            next_run_at: "2026-12-26T01:00:00Z".to_owned(),
+            last_status: "succeeded".to_owned(),
             ..Default::default()
         }]);
     }
@@ -679,6 +682,20 @@ fn dash_time(value: &str) -> String {
         "-".to_owned()
     } else {
         format_timestamp(value)
+    }
+}
+
+fn automation_subtitle(item: &Automation) -> String {
+    let trigger = trigger_label(item.trigger.as_str());
+    if !item.last_status.is_empty() {
+        format!("{trigger} · {}", item.last_status)
+    } else if !item.next_run_at.is_empty() {
+        format!(
+            "{trigger} · {}",
+            format_timestamp(item.next_run_at.as_str())
+        )
+    } else {
+        trigger.to_owned()
     }
 }
 

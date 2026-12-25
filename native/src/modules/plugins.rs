@@ -208,7 +208,7 @@ impl PluginsModule {
                                 ))
                                 .bordered(false)
                                 .show(ui);
-                                Badge::new(plugin_source_label(&plugin))
+                                Badge::new(plugin_source_label(plugin))
                                     .tone(if plugin.builtin {
                                         Tone::Neutral
                                     } else {

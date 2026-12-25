@@ -196,9 +196,31 @@ fn mcp_module_expands_tools() {
 }
 
 #[test]
+fn mcp_oauth_server_shows_authorization_actions() {
+    let (mut harness, _app) = open(Module::Mcp);
+    harness
+        .get_all_by_role_and_label(egui::Role::Button, "远程文档")
+        .next()
+        .expect("oauth connector")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("开始授权").next().is_some());
+    assert!(harness.query_all_by_label("提交授权码").next().is_some());
+    assert!(harness.query_all_by_label("保存令牌").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "授权码")
+        .next()
+        .is_some());
+}
+
+#[test]
 fn automations_module_shows_schedule() {
     let (harness, _app) = open(Module::Automations);
     assert!(harness.query_all_by_label("每日发布清单").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("succeeded")
+        .next()
+        .is_some());
     assert!(harness
         .query_all_by_role_and_label(egui::Role::TextInput, "定时表达式")
         .next()

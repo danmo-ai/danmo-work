@@ -843,6 +843,16 @@ fn timeline_events(item: TimelineItemDto) -> Vec<EventDto> {
     events
 }
 
+/// `POST /mcp/servers/:id/oauth/begin` result.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthBeginDto {
+    #[serde(default)]
+    pub authorize_url: String,
+    #[serde(default)]
+    pub state: String,
+}
+
 /// Queued user message from `GET /sessions/:id/pending`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1402,10 +1412,31 @@ impl Api {
 
     // ---------------------------------------------------------------- mcp
 
+    pub fn begin_mcp_oauth(&self, id: &str) -> Result<McpOAuthBeginDto, String> {
+        self.post_json_typed(
+            &format!("/mcp/servers/{id}/oauth/begin"),
+            serde_json::json!({}),
+        )
+    }
+
     pub fn complete_mcp_oauth(&self, id: &str, token: &str) -> Result<(), String> {
+        self.complete_mcp_oauth_code(id, "", "", token)
+    }
+
+    pub fn complete_mcp_oauth_code(
+        &self,
+        id: &str,
+        code: &str,
+        state: &str,
+        token: &str,
+    ) -> Result<(), String> {
         self.post_action_value(
             &format!("/mcp/servers/{id}/oauth/complete"),
-            serde_json::json!({ "accessToken": token }),
+            serde_json::json!({
+                "code": code,
+                "state": state,
+                "accessToken": token,
+            }),
         )
     }
 
@@ -2225,6 +2256,16 @@ mod tests {
         .expect("enabled model");
         assert_eq!(dto.max_output_tokens, 8192);
         assert_eq!(dto.context_window, 128000);
+    }
+
+    #[test]
+    fn mcp_oauth_begin_reads_authorize_url_and_state() {
+        let dto: McpOAuthBeginDto = serde_json::from_str(
+            r#"{"authorizeUrl":"https://example.com/oauth?state=abc","state":"abc"}"#,
+        )
+        .expect("oauth begin");
+        assert_eq!(dto.authorize_url, "https://example.com/oauth?state=abc");
+        assert_eq!(dto.state, "abc");
     }
 
     #[test]

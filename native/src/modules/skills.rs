@@ -198,11 +198,10 @@ impl SkillsModule {
                             );
                         } else {
                             ui.horizontal(|ui| {
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(crate::i18n::tr("技能"))
-                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Nav))
-                                        .strong()
+                                        .font(theme.medium_font(13.0))
                                         .color(theme.palette.label_primary),
                                 );
                                 Badge::new(items.len().to_string()).bordered(false).show(ui);
@@ -236,7 +235,7 @@ impl SkillsModule {
                                 .placeholder(crate::i18n::tr("搜索技能"))
                                 .icon(Icon::Search)
                                 .show(ui);
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             if items.is_empty() {
                                 list_empty(ui, theme, crate::i18n::tr("还没有技能"));
                             }

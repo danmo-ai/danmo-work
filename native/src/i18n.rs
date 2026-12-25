@@ -219,7 +219,7 @@ const EN: &[(&str, &str)] = &[
         "Manual trigger: run it from the list with Run now.",
     ),
     ("请填写名称", "Please enter a name"),
-    ("请填写 Cron 表达式", "Please enter a cron expression"),
+    ("请填写定时表达式", "Please enter a schedule expression"),
     ("请填写事件类型", "Please enter an event type"),
     ("至少保留一个知识库", "Keep at least one knowledge base"),
     ("请填写文档标题", "Please enter a document title"),
@@ -1686,6 +1686,19 @@ const EN: &[(&str, &str)] = &[
     ("压缩模型", "Compaction model"),
     ("留空时使用当前会话模型。", "Leave blank to use the current session model."),
     ("跟随当前模型", "Follow current model"),
+    ("单行最多字节", "Max bytes per row"),
+    ("每个范围最多表数", "Max tables per scope"),
+    ("查询默认行数", "Default query rows"),
+    ("查询最多行数", "Max query rows"),
+    ("单行最多字符", "Max characters per row"),
+    ("开始授权", "Start authorization"),
+    ("授权码", "Authorization code"),
+    ("粘贴授权码", "Paste authorization code"),
+    ("提交授权码", "Submit authorization code"),
+    ("已打开授权页，完成后粘贴授权码", "Authorization page opened. Paste the code when it finishes."),
+    ("授权地址为空", "Authorization URL is empty"),
+    ("授权已完成", "Authorization complete"),
+    ("请先填写令牌地址", "Enter the token URL first"),
 ];
 
 /// Replace named or positional placeholders in a translated template.

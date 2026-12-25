@@ -4962,7 +4962,7 @@ impl NativeApp {
                                         );
                                     }
                                 }
-                                ui.add_space(3.0);
+                                ui.add_space(4.0);
                             }
                             drop(groups);
                             if clear_search_request {
@@ -7594,7 +7594,7 @@ impl NativeApp {
             ui.add_space(8.0);
         }
         if !any {
-            ui.add_space(20.0);
+            ui.add_space(16.0);
             let mut clear_search = false;
             ui.vertical_centered(|ui| {
                 ui.label(
@@ -7968,7 +7968,7 @@ impl NativeApp {
                 }
             });
         });
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         if let Some(turn) = resume {
             self.resume_turn(turn);
         }
@@ -8676,7 +8676,7 @@ impl NativeApp {
                                     ),
                                     theme.palette.accent,
                                 );
-                                ui.add_space(20.0);
+                                ui.add_space(16.0);
                                 let expert = if delegate_display_name.is_empty() {
                                     t!("专家回合").to_owned()
                                 } else {
@@ -8898,7 +8898,7 @@ impl NativeApp {
                     attention,
                     actions,
                 );
-                ui.add_space(20.0);
+                ui.add_space(16.0);
             } else {
                 self.render_event(ui, theme, event, child_links, attention, actions);
             }
@@ -10826,6 +10826,61 @@ impl NativeApp {
                     200000.0,
                     100.0,
                 );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("单行最多字节"),
+                    "table.maxRowBytes",
+                    &mut runtime,
+                    1024.0,
+                    262144.0,
+                    1024.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("每个范围最多表数"),
+                    "table.maxTablesPerScope",
+                    &mut runtime,
+                    1.0,
+                    1000.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("查询默认行数"),
+                    "table.queryDefaultLimit",
+                    &mut runtime,
+                    1.0,
+                    200.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("查询最多行数"),
+                    "table.queryMaxLimit",
+                    &mut runtime,
+                    1.0,
+                    1000.0,
+                    1.0,
+                );
+                ui.add_space(12.0);
+                runtime_number_row(
+                    ui,
+                    theme,
+                    t!("单行最多字符"),
+                    "table.maxRowChars",
+                    &mut runtime,
+                    100.0,
+                    32000.0,
+                    100.0,
+                );
             },
         );
         runtime_status_block(ui, theme, t!("环境状态"), status.get("environment"));
@@ -11572,7 +11627,7 @@ impl NativeApp {
                                 );
                             });
                         });
-                        ui.add_space(20.0);
+                        ui.add_space(16.0);
                         TextInput::new(&mut name)
                             .label(t!("显示名称"))
                             .placeholder(t!("例如 DeepSeek"))
@@ -11697,7 +11752,7 @@ impl NativeApp {
                             .color(danmo_ui::theme(ui.ctx()).palette.danger),
                     );
                 }
-                ui.add_space(20.0);
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     if Button::new(t!("取消"))
                         .enabled(!self.provider_auth_busy)
@@ -15906,10 +15961,10 @@ impl NativeApp {
                             .filter(|present| **present)
                             .count();
                         if categories > 1 {
-                            ui.add_space(7.0);
+                            ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.spacing_mut().item_spacing.y = 4.0;
                                 if completed > 0 {
                                     plan_legend_item(
                                         ui,
@@ -16531,7 +16586,7 @@ fn plan_group_label(ui: &mut egui::Ui, theme: &Theme, label: &str, count: usize)
 
 fn plan_legend_item(ui: &mut egui::Ui, theme: &Theme, color: egui::Color32, text: String) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let (slot, _) = ui.allocate_exact_size(Vec2::new(8.0, 16.0), Sense::hover());
         ui.painter().circle_filled(slot.center(), 2.5, color);
         ui.label(
@@ -17032,7 +17087,7 @@ fn render_ask_user_tool(
                             );
                         }
                     });
-                ui.add_space(3.0);
+                ui.add_space(4.0);
             }
         }
     }
@@ -17080,7 +17135,7 @@ fn tool_section_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
             .font(theme.font_id(TextRole::Caption))
             .color(theme.palette.label_quaternary),
     );
-    ui.add_space(3.0);
+    ui.add_space(4.0);
 }
 
 fn render_tool_input(ui: &mut egui::Ui, theme: &Theme, input: &serde_json::Value) {
@@ -19166,7 +19221,12 @@ fn demo_runtime() -> serde_json::Value {
         "table": {
             "maxRowsPerUpsert": 50,
             "maxRowsPerTurn": 200,
-            "maxRowsPerTable": 50000
+            "maxRowsPerTable": 50000,
+            "maxRowBytes": 65536,
+            "maxTablesPerScope": 100,
+            "queryDefaultLimit": 50,
+            "queryMaxLimit": 200,
+            "maxRowChars": 8000
         },
         "retention": {"historyMaxAgeDays": 0}
     })

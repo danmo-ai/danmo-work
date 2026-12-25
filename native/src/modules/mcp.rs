@@ -26,6 +26,8 @@ pub struct McpModule {
     headers_text: String,
     header_secrets_text: String,
     access_token: String,
+    oauth_code: String,
+    oauth_state: String,
     confirm_delete: bool,
 }
 
@@ -324,6 +326,8 @@ impl McpModule {
             self.headers_text.clear();
             self.header_secrets_text.clear();
             self.access_token.clear();
+            self.oauth_code.clear();
+            self.oauth_state.clear();
         }
         if let Some(id) = select {
             self.selected = Some(id.clone());
@@ -362,6 +366,8 @@ impl McpModule {
         let can_delete = self.selected.as_deref() == Some(form.id.as_str()) && !form.id.is_empty();
         let mut refresh = false;
         let mut save_token = false;
+        let mut begin_oauth = false;
+        let mut save_code = false;
         let mut toggle_enabled = false;
         let mut cancel = false;
         let mut tool_toggles: Vec<(String, bool)> = Vec::new();
@@ -629,12 +635,41 @@ impl McpModule {
                             }
                             if !creating && form.auth == "oauth" {
                                 ui.add_space(12.0);
-                                ui.horizontal(|ui| {
+                                if Button::new(crate::i18n::tr("开始授权"))
+                                    .enabled(!form.oauth_authorize_url.trim().is_empty())
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    begin_oauth = true;
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    TextInput::new(&mut self.oauth_code)
+                                        .accessible_name(crate::i18n::tr("授权码"))
+                                        .placeholder(crate::i18n::tr("粘贴授权码"))
+                                        .mono(true)
+                                        .width(ui.available_width().clamp(120.0, 280.0))
+                                        .show(ui);
+                                    if Button::new(crate::i18n::tr("提交授权码"))
+                                        .size(ControlSize::Small)
+                                        .enabled(!self.oauth_code.trim().is_empty())
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        save_code = true;
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.spacing_mut().item_spacing.y = 8.0;
                                     TextInput::new(&mut self.access_token)
                                         .accessible_name(crate::i18n::tr("访问令牌"))
                                         .placeholder(crate::i18n::tr("粘贴 Access Token"))
                                         .mono(true)
-                                        .width((ui.available_width() - 80.0).max(120.0))
+                                        .width(ui.available_width().clamp(120.0, 280.0))
                                         .show(ui);
                                     if Button::new(crate::i18n::tr("保存令牌"))
                                         .size(ControlSize::Small)
@@ -748,6 +783,59 @@ impl McpModule {
             self.save_current(ctx);
         } else if save {
             self.save_current(ctx);
+        }
+        if begin_oauth && ctx.network && self.save_current(ctx) {
+            let saved_id = self
+                .form
+                .as_ref()
+                .map(|form| form.id.clone())
+                .unwrap_or(id.clone());
+            match ctx.api.begin_mcp_oauth(&saved_id) {
+                Ok(started) if !started.authorize_url.is_empty() => {
+                    self.oauth_state = started.state;
+                    if let Some(form) = self.form.as_mut() {
+                        form.oauth_status = "pending".to_owned();
+                    }
+                    ctx.ctx
+                        .open_url(egui::OpenUrl::new_tab(started.authorize_url));
+                    ctx.toasts
+                        .success(ctx.ctx, crate::i18n::tr("已打开授权页，完成后粘贴授权码"));
+                }
+                Ok(_) => ctx.toasts.danger(ctx.ctx, crate::i18n::tr("授权地址为空")),
+                Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+            }
+        }
+        if save_code && ctx.network {
+            let token_url = self
+                .form
+                .as_ref()
+                .map(|form| form.oauth_token_url.trim().to_owned())
+                .unwrap_or_default();
+            if token_url.is_empty() {
+                ctx.toasts
+                    .warning(ctx.ctx, crate::i18n::tr("请先填写令牌地址"));
+            } else if self.save_current(ctx) {
+                let saved_id = self
+                    .form
+                    .as_ref()
+                    .map(|form| form.id.clone())
+                    .unwrap_or(id.clone());
+                match ctx.api.complete_mcp_oauth_code(
+                    &saved_id,
+                    self.oauth_code.trim(),
+                    self.oauth_state.trim(),
+                    "",
+                ) {
+                    Ok(()) => {
+                        self.oauth_code.clear();
+                        self.oauth_state.clear();
+                        self.form = None;
+                        self.servers.reset();
+                        ctx.toasts.success(ctx.ctx, crate::i18n::tr("授权已完成"));
+                    }
+                    Err(error) => ctx.toasts.danger(ctx.ctx, error.as_str()),
+                }
+            }
         }
         if save_token && ctx.network {
             match ctx.api.complete_mcp_oauth(&id, self.access_token.trim()) {
@@ -904,31 +992,52 @@ impl McpModule {
         self.headers_text = headers;
         self.header_secrets_text.clear();
         self.access_token.clear();
+        self.oauth_code.clear();
+        self.oauth_state.clear();
     }
 
     fn seed_demo(&mut self) {
         if self.servers.value().is_some() {
             return;
         }
-        self.servers.set(vec![McpServer {
-            id: "blender".to_owned(),
-            name: "Blender".to_owned(),
-            description: "Blender 3D via mcp-for-blender addon socket.".to_owned(),
-            transport: "stdio".to_owned(),
-            command: "uvx".to_owned(),
-            args: "mcp-for-blender".to_owned(),
-            env: "BLENDER_HOST=127.0.0.1\nBLENDER_PORT=9876".to_owned(),
-            enabled: true,
-            ambient_mount: true,
-            status: "connected".to_owned(),
-            discovered_tools: Some(vec![McpTool {
-                name: "get_scene_info".to_owned(),
-                description: "Facts about the scene as text.".to_owned(),
-                enabled: Some(true),
-                input_schema: None,
-            }]),
-            ..Default::default()
-        }]);
+        self.servers.set(vec![
+            McpServer {
+                id: "blender".to_owned(),
+                name: "Blender".to_owned(),
+                description: "Blender 3D via mcp-for-blender addon socket.".to_owned(),
+                transport: "stdio".to_owned(),
+                command: "uvx".to_owned(),
+                args: "mcp-for-blender".to_owned(),
+                env: "BLENDER_HOST=127.0.0.1\nBLENDER_PORT=9876".to_owned(),
+                enabled: true,
+                ambient_mount: true,
+                status: "connected".to_owned(),
+                discovered_tools: Some(vec![McpTool {
+                    name: "get_scene_info".to_owned(),
+                    description: "Facts about the scene as text.".to_owned(),
+                    enabled: Some(true),
+                    input_schema: None,
+                }]),
+                ..Default::default()
+            },
+            McpServer {
+                id: "remote-docs".to_owned(),
+                name: "远程文档".to_owned(),
+                description: "HTTP MCP with OAuth.".to_owned(),
+                transport: "streamable-http".to_owned(),
+                url: "https://example.com/mcp".to_owned(),
+                auth: "oauth".to_owned(),
+                oauth_client_id: "demo-client".to_owned(),
+                oauth_authorize_url: "https://example.com/oauth/authorize".to_owned(),
+                oauth_token_url: "https://example.com/oauth/token".to_owned(),
+                oauth_scopes: "mcp.read".to_owned(),
+                oauth_status: "pending".to_owned(),
+                enabled: true,
+                ambient_mount: false,
+                status: "disconnected".to_owned(),
+                ..Default::default()
+            },
+        ]);
     }
 }
 
