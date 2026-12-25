@@ -69,8 +69,8 @@ const RIGHT_PANEL_WIDE_MIN_W: f32 = 480.0;
 /// centre column. The centre column keeps its comfortable target width and the
 /// right panel takes the remainder, growing with the window instead of the
 /// centre (matching opencode-rune's three-column split, adapted to our wider
-/// reading container). Narrow windows share the row proportionally so neither
-/// pane collapses.
+/// reading container). The caller hides the panel when the row cannot hold
+/// both floors, instead of shrinking either pane below its minimum.
 fn right_panel_widths(available: f32, tab: usize) -> (f32, f32, f32) {
     let panel_min = match tab {
         TAB_BROWSER | TAB_FILES | TAB_TRAJECTORY => RIGHT_PANEL_WIDE_MIN_W,
@@ -79,14 +79,16 @@ fn right_panel_widths(available: f32, tab: usize) -> (f32, f32, f32) {
     if !available.is_finite() || available <= 0.0 {
         return (panel_min, panel_min, panel_min);
     }
-    let min_total = CENTER_PANEL_MIN_W + panel_min;
-    if available < min_total {
-        let share = available * (panel_min / min_total);
-        return (share, share, share);
-    }
     let max = (available - CENTER_PANEL_MIN_W).max(panel_min);
     let default = (available - CENTER_PANEL_TARGET_W).clamp(panel_min, max);
     (default, panel_min, max)
+}
+
+fn panel_floor(tab: usize) -> f32 {
+    match tab {
+        TAB_BROWSER | TAB_FILES | TAB_TRAJECTORY => RIGHT_PANEL_WIDE_MIN_W,
+        _ => RIGHT_PANEL_MIN_W,
+    }
 }
 
 /// Stable popup id for Settings › 外观 › 主题.
@@ -586,6 +588,10 @@ pub struct NativeApp {
     sidebar_filter: String,
     session_view: usize,
     rail_collapsed: bool,
+    /// User reopened the rail while the window was too narrow to dock it.
+    rail_keep_open: bool,
+    /// User reopened the right panel while the row was too narrow for both floors.
+    panel_keep_open: bool,
     module: Module,
     modules: modules::Modules,
     settings_tab: usize,
@@ -865,6 +871,8 @@ impl NativeApp {
             sidebar_filter: String::new(),
             session_view: 0,
             rail_collapsed: false,
+            rail_keep_open: false,
+            panel_keep_open: false,
             module: Module::Sessions,
             modules: modules::Modules::default(),
             settings_tab: 0,
@@ -4248,10 +4256,33 @@ impl NativeApp {
         });
 
         if toggle_rail {
-            self.rail_collapsed = !self.rail_collapsed;
+            let window_w = self.ctx.content_rect().width();
+            let narrow = window_w
+                < 200.0
+                    + CENTER_PANEL_MIN_W
+                    + if self.inspector_open {
+                        panel_floor(self.right_tab)
+                    } else {
+                        0.0
+                    };
+            if narrow && (self.rail_collapsed || !self.rail_keep_open) {
+                self.rail_collapsed = false;
+                self.rail_keep_open = true;
+            } else {
+                self.rail_collapsed = !self.rail_collapsed;
+                self.rail_keep_open = false;
+            }
         }
         if toggle_panel {
-            self.inspector_open = !self.inspector_open;
+            let window_w = self.ctx.content_rect().width();
+            let rail = if self.rail_collapsed { 0.0 } else { 200.0 };
+            let narrow = window_w - rail < CENTER_PANEL_MIN_W + panel_floor(self.right_tab);
+            if narrow && self.inspector_open && !self.panel_keep_open {
+                self.panel_keep_open = true;
+            } else {
+                self.inspector_open = !self.inspector_open;
+                self.panel_keep_open = false;
+            }
             if !self.inspector_open {
                 self.right_maximized = false;
             }
@@ -4539,7 +4570,20 @@ impl NativeApp {
             .default_size(rail_width)
             .min_size(200.0)
             .max_size(360.0);
-        let mut rail_expanded = !self.rail_collapsed;
+        let window_w = ctx.content_rect().width();
+        let panel_min = panel_floor(self.right_tab);
+        let sessions = self.module == Module::Sessions;
+        let want_panel = sessions && self.inspector_open;
+        // Keep the saved rail and panel choices. When the window cannot hold
+        // the rail, the reading column and the right panel at their floors,
+        // collapse the rail first, then hide the right panel.
+        let rail_fits =
+            window_w >= 200.0 + CENTER_PANEL_MIN_W + if want_panel { panel_min } else { 0.0 };
+        let mut rail_expanded = !self.rail_collapsed && (rail_fits || self.rail_keep_open);
+        let rail_used = if rail_expanded { 200.0 } else { 0.0 };
+        let panel_fits = !sessions
+            || window_w - rail_used >= CENTER_PANEL_MIN_W + panel_min
+            || self.panel_keep_open;
         egui::Panel::show_switched(
             root,
             &mut rail_expanded,
@@ -5112,7 +5156,13 @@ impl NativeApp {
                 }
             },
         );
-        self.rail_collapsed = !rail_expanded;
+        if rail_fits {
+            self.rail_keep_open = false;
+            self.rail_collapsed = !rail_expanded;
+        } else if rail_expanded {
+            self.rail_collapsed = false;
+            self.rail_keep_open = true;
+        }
 
         if self.module == Module::Sessions {
             self.load_session_extras();
@@ -5162,7 +5212,7 @@ impl NativeApp {
                     .unwrap_or(default_width);
                 (width, normal_min, normal_max)
             };
-            let mut panel_open = self.inspector_open;
+            let mut panel_open = self.inspector_open && panel_fits;
             // Per-tab panel ids keep each tab's dragged width and default separate.
             // Maximizing uses its own id so the normal width survives the round trip.
             let right_panel = egui::Panel::right(root.make_persistent_id((
@@ -5321,7 +5371,13 @@ impl NativeApp {
                     pending_action = self.inspector_panel(ui, &theme);
                 }
             });
-            self.inspector_open = panel_open;
+            if panel_fits {
+                self.inspector_open = panel_open;
+                self.panel_keep_open = false;
+            } else if panel_open {
+                self.inspector_open = true;
+                self.panel_keep_open = true;
+            }
             // Remember user-dragged widths per tab so they survive restarts.
             // Only drags count: defaults and resize corrections must stay
             // recomputed from the window size on the next launch. The release
@@ -20048,12 +20104,12 @@ mod app_tests {
         assert_eq!(default, RIGHT_PANEL_WIDE_MIN_W);
         assert_eq!(min, RIGHT_PANEL_WIDE_MIN_W);
 
-        // Narrow windows share the row proportionally instead of overflowing.
+        // Narrow rows keep both floors. The shell hides the right panel when
+        // the row cannot hold the centre minimum and the panel minimum.
         let (default, min, max) = right_panel_widths(800.0, TAB_PLAN);
-        let expected = 800.0 * (RIGHT_PANEL_MIN_W / (CENTER_PANEL_MIN_W + RIGHT_PANEL_MIN_W));
-        assert!((default - expected).abs() < 0.01);
-        assert_eq!(default, min);
-        assert_eq!(min, max);
+        assert_eq!(default, RIGHT_PANEL_MIN_W);
+        assert_eq!(min, RIGHT_PANEL_MIN_W);
+        assert_eq!(max, RIGHT_PANEL_MIN_W);
     }
 
     #[test]
