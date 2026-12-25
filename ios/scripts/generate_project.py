@@ -187,6 +187,7 @@ def project_settings(debug: bool) -> str:
     name = "Debug" if debug else "Release"
     swift = "Debug" if debug else "Release"
     opt = "" if debug else "\n\t\t\t\tSWIFT_COMPILATION_MODE = wholemodule;"
+    conditions = "\n\t\t\t\tSWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;" if debug else ""
     return f"""\t\t{DEBUG_PROJECT if debug else RELEASE_PROJECT} /* {name} */ = {{
 			isa = XCBuildConfiguration;
 			buildSettings = {{
@@ -197,7 +198,7 @@ def project_settings(debug: bool) -> str:
 				ENABLE_TESTABILITY = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
-				SWIFT_VERSION = 5.0;{opt}
+				SWIFT_VERSION = 5.0;{opt}{conditions}
 			}};
 			name = {name};
 		}};"""

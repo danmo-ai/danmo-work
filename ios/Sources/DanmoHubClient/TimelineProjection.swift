@@ -39,19 +39,22 @@ public struct TimelineSnapshot: Equatable, Sendable {
     public var pendingAsks: [TimelineRow]
     public var working: Bool
     public var activeTurnId: String?
+    public var askOptions: [String: [String]]
 
     public init(
         rows: [TimelineRow] = [],
         pendingApprovals: [TimelineRow] = [],
         pendingAsks: [TimelineRow] = [],
         working: Bool = false,
-        activeTurnId: String? = nil
+        activeTurnId: String? = nil,
+        askOptions: [String: [String]] = [:]
     ) {
         self.rows = rows
         self.pendingApprovals = pendingApprovals
         self.pendingAsks = pendingAsks
         self.working = working
         self.activeTurnId = activeTurnId
+        self.askOptions = askOptions
     }
 }
 
@@ -104,6 +107,7 @@ public enum TimelineProjection {
         var working = false
         var activeTurnId: String?
         var askByCall: [String: String] = [:]
+        var askOptions: [String: [String]] = [:]
 
         for event in events.sorted(by: { $0.seq < $1.seq }) {
             let payload = event.payload.object ?? [:]
@@ -208,6 +212,11 @@ public enum TimelineProjection {
                 let id = payload["askId"]?.string ?? payload["id"]?.string ?? payload["callId"]?.string ?? ""
                 if !id.isEmpty, !resolved.contains(id) {
                     let question = payload.text(keys: ["question", "prompt", "text", "content"])
+                    let options = payload["options"]?.array?.compactMap { option -> String? in
+                        if let text = option.string { return text }
+                        return option.text(keys: ["label", "title", "text", "value"])
+                    } ?? []
+                    if !options.isEmpty { askOptions[id] = options }
                     rows.append(.ask(id: "ask-\(event.seq)", askId: id, question: question.isEmpty ? "请输入回答" : question))
                 }
             case "error":
@@ -226,7 +235,14 @@ public enum TimelineProjection {
             if case .ask = $0 { return true }
             return false
         }
-        return TimelineSnapshot(rows: rows, pendingApprovals: approvals, pendingAsks: asks, working: working, activeTurnId: activeTurnId)
+        return TimelineSnapshot(
+            rows: rows,
+            pendingApprovals: approvals,
+            pendingAsks: asks,
+            working: working,
+            activeTurnId: activeTurnId,
+            askOptions: askOptions
+        )
     }
 
     private static let noise: Set<String> = [
