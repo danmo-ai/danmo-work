@@ -4606,7 +4606,7 @@ impl NativeApp {
                             self.session_board(ui);
                         } else if self.sessions.is_empty() {
                             Notice::warning(t!("还没有会话"))
-                                .body(t!("启动后端后点击刷新，或先创建会话。"))
+                                .body(t!("先创建一个会话。"))
                                 .show(ui);
                             if Button::primary(t!("刷新")).show(ui).clicked() {
                                 self.refresh_sessions();
