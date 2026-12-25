@@ -2501,8 +2501,12 @@ fn theme_picker_layout_remains_stable() {
     harness.run_steps(3);
 
     let search_rect = harness.get_by_label("搜索主题").rect();
+    let first_theme = danmo_ui::all_themes()
+        .first()
+        .map(|info| info.name)
+        .expect("bundled themes");
     let first_row_rect = harness
-        .get_by_role_and_label(egui::Role::RadioButton, "石墨蓝")
+        .get_by_role_and_label(egui::Role::RadioButton, first_theme)
         .rect();
     assert!(
         first_row_rect.top() - search_rect.bottom() < 20.0,
@@ -2517,7 +2521,7 @@ fn theme_picker_layout_remains_stable() {
         );
         assert_eq!(
             harness
-                .get_by_role_and_label(egui::Role::RadioButton, "石墨蓝")
+                .get_by_role_and_label(egui::Role::RadioButton, first_theme)
                 .rect(),
             first_row_rect,
             "theme option moved at step {step}"

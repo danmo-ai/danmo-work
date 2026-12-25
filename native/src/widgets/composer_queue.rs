@@ -32,8 +32,8 @@ pub fn pending_queue(
     let palette = theme.palette;
     let mut action = None;
     egui::Frame::new()
-        .fill(palette.bg_base)
-        .stroke(egui::Stroke::new(1.0, palette.accent_tint_strong))
+        .fill(palette.bg_elevated)
+        .stroke(egui::Stroke::new(1.0, palette.border))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -45,10 +45,7 @@ pub fn pending_queue(
                         .strong()
                         .color(palette.label_primary),
                 );
-                Badge::new(items.len().to_string())
-                    .tone(Tone::Accent)
-                    .bordered(false)
-                    .show(ui);
+                Badge::new(items.len().to_string()).bordered(false).show(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if Button::new(crate::i18n::tr("清空队列"))
                         .variant(ButtonVariant::Ghost)
