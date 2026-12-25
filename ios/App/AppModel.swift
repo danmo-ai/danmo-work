@@ -1,0 +1,301 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var hubURLText = HubURL.defaultHub
+    @Published var paired = false
+    @Published var deviceId = ""
+    @Published var projects: [HubProject] = []
+    @Published var sessions: [HubSession] = []
+    @Published var selectedProjectID: String?
+    @Published var selectedSessionID: String?
+    @Published var selectedProject: HubProject?
+    @Published var selectedSession: HubSession?
+    @Published var timeline = TimelineSnapshot()
+    @Published var draft = ""
+    @Published var askDrafts: [String: String] = [:]
+    @Published var error = ""
+    @Published var offline = false
+    @Published var busy = false
+    @Published var loading = false
+
+    private var token = ""
+    private var items: [TimelineItem] = []
+    private var streamTask: Task<Void, Never>?
+    private var decided: Set<String> = []
+    private var resolvedAsks: Set<String> = []
+
+    init() {
+        if let saved = KeychainStore.load() {
+            token = saved.token
+            deviceId = saved.deviceId
+            hubURLText = saved.hub
+            paired = true
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-DanmoPreview") {
+            installPreview()
+        }
+        #endif
+    }
+
+    var client: HubClient? {
+        guard let url = try? HubURL.normalize(hubURLText) else { return nil }
+        return HubClient(baseURL: url, token: token)
+    }
+
+    func pair(code: String) async {
+        error = ""
+        loading = true
+        defer { loading = false }
+        do {
+            let base = try HubURL.normalize(hubURLText)
+            hubURLText = base.absoluteString
+            let result = try await HubClient(baseURL: base).exchange(code: code)
+            token = result.token
+            deviceId = result.deviceId
+            KeychainStore.save(token: token, deviceId: deviceId, hub: hubURLText)
+            paired = true
+            await loadProjects()
+        } catch {
+            self.error = message(error)
+        }
+    }
+
+    func unpair() {
+        streamTask?.cancel()
+        KeychainStore.clear()
+        token = ""
+        deviceId = ""
+        paired = false
+        projects = []
+        sessions = []
+        selectedProjectID = nil
+        selectedSessionID = nil
+        selectedProject = nil
+        selectedSession = nil
+        timeline = TimelineSnapshot()
+    }
+
+    func loadProjects() async {
+        guard let client else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            projects = try await client.projects().sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+            offline = false
+            error = ""
+        } catch {
+            handle(error)
+        }
+    }
+
+    func openProject(_ project: HubProject) async {
+        selectedProject = project
+        selectedProjectID = project.id
+        if selectedSession?.projectId != project.id {
+            selectedSessionID = nil
+            selectedSession = nil
+            timeline = TimelineSnapshot()
+        }
+        await loadSessions()
+    }
+
+    func loadSessions() async {
+        guard let client, let project = selectedProject else { return }
+        do {
+            sessions = try await client.sessions(projectId: project.id)
+            offline = false
+            error = ""
+        } catch {
+            handle(error)
+        }
+    }
+
+    func createSession() async {
+        guard let client, let project = selectedProject else { return }
+        do {
+            let session = try await client.createSession(projectId: project.id, title: "新会话")
+            sessions.insert(session, at: 0)
+            selectedSessionID = session.id
+            await openSession(session)
+        } catch {
+            handle(error)
+        }
+    }
+
+    func openSession(_ session: HubSession) async {
+        streamTask?.cancel()
+        selectedSession = session
+        selectedSessionID = session.id
+        items = []
+        decided = []
+        resolvedAsks = []
+        timeline = TimelineSnapshot()
+        guard let client else { return }
+        do {
+            items = try await client.fullTimeline(sessionId: session.id)
+            publishTimeline()
+            offline = false
+            error = ""
+            startStream(sessionId: session.id)
+        } catch {
+            handle(error)
+        }
+    }
+
+    func leaveSession() {
+        streamTask?.cancel()
+        streamTask = nil
+        selectedSession = nil
+    }
+
+    func send() async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let client, let session = selectedSession else { return }
+        draft = ""
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await client.sendMessage(sessionId: session.id, text: text)
+        } catch {
+            draft = text
+            handle(error)
+        }
+    }
+
+    func stop() async {
+        guard let client, let session = selectedSession else { return }
+        do {
+            let turns = try await client.turns(sessionId: session.id)
+            let running = turns.first { ($0.status ?? "") == "running" || ($0.status ?? "") == "queued" }
+            let turnId = timeline.activeTurnId ?? running?.id
+            guard let turnId, !turnId.isEmpty else { return }
+            try await client.cancelTurn(sessionId: session.id, turnId: turnId)
+        } catch {
+            handle(error)
+        }
+    }
+
+    func decide(approvalId: String, approved: Bool, scope: String) async {
+        guard let client else { return }
+        do {
+            try await client.decide(approvalId: approvalId, approved: approved, scope: scope)
+            decided.insert(approvalId)
+            publishTimeline()
+        } catch {
+            handle(error)
+        }
+    }
+
+    func resolve(askId: String) async {
+        let answer = (askDrafts[askId] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty, let client else { return }
+        do {
+            try await client.resolveAsk(askId: askId, answer: answer)
+            resolvedAsks.insert(askId)
+            askDrafts[askId] = nil
+            publishTimeline()
+        } catch {
+            handle(error)
+        }
+    }
+
+    private func startStream(sessionId: String) {
+        streamTask?.cancel()
+        streamTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let client = self.client else { return }
+                let after = self.items.last?.cursor
+                do {
+                    for try await item in client.stream(sessionId: sessionId, after: after) {
+                        if Task.isCancelled { return }
+                        self.merge(item)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    self.handle(error)
+                }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if Task.isCancelled { return }
+                if let refreshed = try? await client.fullTimeline(sessionId: sessionId) {
+                    self.items = refreshed
+                    self.publishTimeline()
+                }
+            }
+        }
+    }
+
+    private func merge(_ item: TimelineItem) {
+        if let index = items.firstIndex(where: { $0.cursor == item.cursor || $0.id == item.id }) {
+            items[index] = item
+        } else {
+            items.append(item)
+        }
+        items.sort { (Int($0.cursor) ?? 0) < (Int($1.cursor) ?? 0) }
+        publishTimeline()
+    }
+
+    private func publishTimeline() {
+        timeline = TimelineProjection.snapshot(items: items, decided: decided, resolvedAsks: resolvedAsks)
+    }
+
+    #if DEBUG
+    private func installPreview() {
+        paired = true
+        let project = HubProject(id: "preview-project", name: "Danmo Work", directory: "/Users/danmo/work")
+        let session = HubSession(id: "preview-session", title: "适配 iPhone Duo", status: "running", projectId: project.id)
+        projects = [project]
+        sessions = [session]
+        selectedProject = project
+        selectedProjectID = project.id
+        selectedSession = session
+        selectedSessionID = session.id
+        timeline = TimelineSnapshot(
+            rows: [
+                .message(id: "u1", role: .user, text: "把会话界面适配到 iPhone Duo 的内外屏。"),
+                .thinking(id: "t1", text: "外屏保持单栏，内屏并排显示项目、会话和内容。", running: false),
+                .message(id: "a1", role: .agent, text: "折叠时，对话和输入区会分到折痕两侧。"),
+                .approval(
+                    id: "ap1",
+                    approvalId: "preview-approval",
+                    payload: .object(["reason": .string("dangerous_command"), "description": .string("运行检查命令")]),
+                    decided: false
+                ),
+            ],
+            pendingApprovals: [
+                .approval(
+                    id: "ap1",
+                    approvalId: "preview-approval",
+                    payload: .object(["reason": .string("dangerous_command"), "description": .string("运行检查命令")]),
+                    decided: false
+                ),
+            ],
+            working: true,
+            activeTurnId: "preview-turn"
+        )
+    }
+    #endif
+
+    private func handle(_ error: Error) {
+        if let hub = error as? HubClientError {
+            switch hub {
+            case .unauthorized:
+                unpair()
+                self.error = hub.localizedDescription
+            case .deviceOffline:
+                offline = true
+                self.error = hub.localizedDescription
+            default:
+                self.error = hub.localizedDescription
+            }
+            return
+        }
+        self.error = error.localizedDescription
+    }
+
+    private func message(_ error: Error) -> String {
+        (error as? HubClientError)?.localizedDescription ?? error.localizedDescription
+    }
+}

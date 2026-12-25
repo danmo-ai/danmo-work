@@ -135,6 +135,7 @@ Target your running app via `/api/v1/proxy/…` or static pages via `/api/v1/pro
 
 - **IM on the same loop** — Feishu, QQ, WeChat, and WeCom connect outbound to your own accounts; progress cards, questions, and approvals appear in-channel. Tools still run on your machine.
 - **Remote Hub** — pair this PC with [danmo-hub](https://github.com/danmo-ai/danmo-hub) so remote clients can drive it, even behind NAT.
+- **iOS** — the native iPhone client lives in [`ios/`](ios/README.md). It pairs through the Hub and drives this computer; the agent stays on the machine.
 - **Automations** — cron and webhook triggers run sessions while you're away.
 
 ---

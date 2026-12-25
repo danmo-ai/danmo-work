@@ -32,5 +32,9 @@ __pycache__/
 # Rust server build output
 /server-rust/target/
 
+# iOS client build output
+/ios/.build/
+/ios/.swiftpm/
+
 # Runtime plugin install tree (source of truth: server-rust/resources/plugins/)
 /plugins/

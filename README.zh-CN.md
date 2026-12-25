@@ -135,6 +135,7 @@ Danmo Work 既是车间，也是**按代码变更驱动**的 UI 测试跑手：
 
 - **IM 同一条 Loop** — 飞书、QQ、微信、企微都是出站直连你自己的账号，不用折腾公网回调；进度卡片、提问、审批全在聊天里呈现，工具照旧跑在本机。
 - **Remote Hub** — 配合 [danmo-hub](https://github.com/danmo-ai/danmo-hub) 配对，让远端客户端穿透 NAT 驱动这台电脑。
+- **iOS** — 原生 iPhone 客户端在 [`ios/`](ios/README.md)，通过 Hub 连接这台电脑，任务仍在本机执行。
 - **自动化** — cron 定时、webhook 触发，人不在也能让会话自己跑起来。
 
 ---
