@@ -6,9 +6,9 @@
 
 | 能力 | Web 原版 | 后端现状 | Native 现状 |
 | --- | --- | --- | --- |
-| Agent 浏览器**实时过程**预览 | `BrowserLiveSurface`：ws 二进制 JPEG 帧 → `<img>`；文本帧 `{type:status,state,url,title,error}`；状态镜像到 Stage header（单 chrome 行）；只读标识；断线重试 ≤3 | `GET /sessions/:id/browser/live`（ws，每会话 ≤4 观察者；**观察者绝不启动浏览器**）；关闭时补发 `LastPageFrame` 再 close | 无 |
-| 活动自动打开 | `SessionWorkspace` watch 到最后一条 `browser_navigate/act/snapshot/screenshot` 的 `tool.running` → `openBrowserLive(session, true)`；`browser_close` 清除 dismissed 标记 | 事件流已有这些工具事件 | 无（浏览器 tab 是用户自驱 wry WebView） |
-| **历史轨迹**（步骤+截图） | 无独立回放；截图仅作为模型输入 | `browser_screenshot` 的 PNG base64 在 `ToolResult.Parts`，**stream/history 的 `tool.completed` 只带 `Output` 文本**，截图不落盘 | 无 |
+| Agent 浏览器**实时过程**预览 | `BrowserLiveSurface`：ws 二进制 JPEG 帧 → `<img>`；文本帧 `{type:status,state,url,title,error}`；状态镜像到 Stage header（单 chrome 行）；只读标识；断线重试 ≤3 | `GET /sessions/:id/browser/live`（ws，每会话 ≤4 观察者；**观察者绝不启动浏览器**）；关闭时补发 `LastPageFrame` 再 close | P1 已落地：Composer 状态条 + 独立预览窗口，见 §7 |
+| 活动自动打开 | `SessionWorkspace` watch 到最后一条 `browser_navigate/act/snapshot/screenshot` 的 `tool.running` → `openBrowserLive(session, true)`；`browser_close` 清除 dismissed 标记 | 事件流已有这些工具事件 | 状态条可点开预览；默认不抢面板 |
+| **历史轨迹**（步骤+截图） | 无独立回放；截图仅作为模型输入 | `browser_screenshot` 的 PNG base64 在 `ToolResult.Parts`，**stream/history 的 `tool.completed` 只带 `Output` 文本**，截图不落盘 | P2 待立项 |
 | 帧持久化 | — | `BrowserFrame` 明确 ephemeral，仅进程内 `LastPageFrame` | — |
 
 结论：实时预览可**零后端改动**落地；历史轨迹缩略图需要后端最小产物化改动；真·视频回放（scrub）需要帧环缓冲，列为可选 P3。

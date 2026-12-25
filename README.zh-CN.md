@@ -13,7 +13,7 @@
 - **Event Journal 就是状态。** 每次 Run 都落在 SQLite（`agent.db`）的只追加日志里：模型历史与 UI 时间线是同一批事实的两个投影。崩溃恢复、检查点、压缩、续跑都是原生能力。
 - **一套引擎，多个界面。** 原生桌面工作台 · 浏览器 / 桌面实时预览 · 飞书 / QQ / 微信 / 企微——工具永远跑在你自己的机器上。
 
-[![产品截图轮播 — 原生工作台、Plan、Trajectory、File Stage、Office Surface、Diff、专家、技能、MCP、模型目录、IM、审批](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=zh)
+[![产品截图轮播 — 原生工作台、Plan、Trajectory、Files、Office Surface、Diff、专家、技能、MCP、模型目录、IM、审批](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=zh)
 
 [交互轮播（带说明）](docs/screenshots/carousel.html?lang=zh) · [架构演示](docs/demo/product-tour.html?lang=zh) · [Office 协作演示](docs/demo/office-coedit-tour.html?lang=zh&tour=1)
 
@@ -171,14 +171,15 @@ brew install --cask danmo-work
 ```text
 ~/.danmo-work/
   config.yaml
-  work.db         # 控制面设置 + 加密密钥
-  store.db        # Agent 业务表（无 schema 行数据）
-  knowledge/      # Markdown 知识库源文件
-  plugins/        # 内置 + 已安装插件 / 专家
-  skills/         # 可选自定义技能
-  data/           # WORK_DATA_DIR（项目、模型目录缓存与 Provider 设置）
-    agent.db      # Run、只追加 Event Journal、检查点、恢复
-    product.db    # 会话 / 回合、记忆、知识库元数据、自动化、通道
+  work.db              # 密钥与 Provider 设置
+  store.db             # Agent 业务表（无 schema 行数据）
+  plugins/             # 内置 + 已安装插件 / 专家
+  skills/              # 可选的环境自定义技能
+  data/                # WORK_DATA_DIR
+    agent.db           # Run、只追加 Event Journal、检查点、恢复
+    product.db         # 会话 / 回合、记忆、知识库元数据、自动化、通道
+    knowledge/         # Markdown 知识库源文件
+    skills/            # 技能库（市场安装与新建技能）
     projects/…
 ```
 
@@ -221,6 +222,9 @@ mkdir -p ~/.danmo-work && cp config.example.yaml ~/.danmo-work/config.yaml
 | [docs/agent-desktop-sandbox.md](docs/agent-desktop-sandbox.md) | Desktop 沙箱配置（Chromium CDP + computer + noVNC） |
 | [docs/native-browser-preview.md](docs/native-browser-preview.md) | Native 浏览器 / 桌面预览设计 |
 | [docs/native-ui-actions.md](docs/native-ui-actions.md) | Native UI 动作 / 按钮规范 |
+| [docs/ui-layer-boundaries.md](docs/ui-layer-boundaries.md) | `danmo-ui` 与 Work 原生壳的分层 |
+| [docs/desktop-signing.md](docs/desktop-signing.md) | 桌面签名、公证与更新包 |
+| [docs/media-protocol-design.md](docs/media-protocol-design.md) | danmo-agent 媒体客户端设计（Work 对接已撤销） |
 | [docs/remote/README.md](docs/remote/README.md) | Remote Hub 配对与隧道协议 |
 | [docs/screenshots/README.md](docs/screenshots/README.md) | 产品截图轮播（README 头图）与重生成 |
 | [docs/demo/README.md](docs/demo/README.md) | 架构演示 HTML / GIF / MP4 |

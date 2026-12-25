@@ -13,7 +13,7 @@ Real UI captures of the **native Rust desktop app** (`native/` + `danmo-ui`) for
 
 1. **Workspace + Plan** — `ui-workspace.png` · native workspace, live turn, Plan panel, composer status chips  
 2. **Trajectory** — `ui-trajectory.png` · tools / approvals / specialist delegation timeline  
-3. **File Stage · Markdown** — `ui-markdown.png` · project file tree + Markdown preview  
+3. **Files · Markdown** — `ui-markdown.png` · project file tree + Markdown preview  
 4. **Office · Word** — `ui-office-word.png` · BetterOffice Word surface in the Files tab  
 5. **Office · Sheet** — `ui-office-sheet.png` · BetterOffice Sheet surface  
 6. **Office · Slides** — `ui-office-slides.png` · BetterOffice Slides surface  

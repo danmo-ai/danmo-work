@@ -13,7 +13,7 @@
 - **The Event Journal is state.** Every run is an append-only journal in SQLite (`agent.db`): model history and UI timeline are projections of the same facts. Crash recovery, checkpoints, compaction, and resume are built in.
 - **One engine, many surfaces.** Native desktop workspace · browser/computer live preview · Feishu / QQ / WeChat / WeCom — tools always run on your machine.
 
-[![Screenshot tour — native workspace, Plan, Trajectory, File Stage, Office surfaces, Diff, experts, skills, MCP, providers, IM, approvals](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=en)
+[![Screenshot tour — native workspace, Plan, Trajectory, Files, Office surfaces, Diff, experts, skills, MCP, providers, IM, approvals](docs/screenshots/carousel.gif)](docs/screenshots/carousel.html?lang=en)
 
 [Interactive carousel (captions)](docs/screenshots/carousel.html?lang=en) · [Architecture tour](docs/demo/product-tour.html?lang=en) · [Office co-edit tour](docs/demo/office-coedit-tour.html?lang=en&tour=1)
 
@@ -172,14 +172,15 @@ Open the app, add a provider and LLM API key in **Settings → Providers** (or `
 ```text
 ~/.danmo-work/
   config.yaml
-  work.db         # control-plane settings + encrypted secrets
-  store.db        # agent table store (schema-free rows)
-  knowledge/      # Markdown knowledge base source
-  plugins/        # builtin + installed plugins / experts
-  skills/         # optional custom skills
-  data/           # WORK_DATA_DIR (projects, model catalog cache & provider settings)
-    agent.db      # Runs, append-only Event Journal, checkpoints, recovery
-    product.db    # sessions / turns, memories, knowledge metadata, automations, channels
+  work.db              # secrets and provider settings
+  store.db             # agent table store (schema-free rows)
+  plugins/             # builtin + installed plugins / experts
+  skills/              # optional ambient custom skills
+  data/                # WORK_DATA_DIR
+    agent.db           # Runs, append-only Event Journal, checkpoints, recovery
+    product.db         # sessions / turns, memories, knowledge metadata, automations, channels
+    knowledge/         # Markdown knowledge base source
+    skills/            # skill library (market installs and created skills)
     projects/…
 ```
 
@@ -222,6 +223,9 @@ Build, pack, test, env vars, and CI: [`AGENTS.md`](AGENTS.md). Architecture: [`d
 | [docs/agent-desktop-sandbox.md](docs/agent-desktop-sandbox.md) | Desktop sandbox profile (Chromium CDP + computer + noVNC) |
 | [docs/native-browser-preview.md](docs/native-browser-preview.md) | Native browser / computer preview design |
 | [docs/native-ui-actions.md](docs/native-ui-actions.md) | Native UI action / button conventions |
+| [docs/ui-layer-boundaries.md](docs/ui-layer-boundaries.md) | What lives in `danmo-ui` vs the Work native shell |
+| [docs/desktop-signing.md](docs/desktop-signing.md) | Desktop signing, notarization, and updater payloads |
+| [docs/media-protocol-design.md](docs/media-protocol-design.md) | danmo-agent media client design (Work integration cancelled) |
 | [docs/remote/README.md](docs/remote/README.md) | Remote Hub pairing and tunnel protocol |
 | [docs/screenshots/README.md](docs/screenshots/README.md) | Screenshot carousel (README hero) and regeneration |
 | [docs/demo/README.md](docs/demo/README.md) | Architecture tour HTML / GIF / MP4 |

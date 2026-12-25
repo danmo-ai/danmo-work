@@ -1,5 +1,7 @@
 # 媒体协议设计方案（danmo-agent model-client）
 
+> 归属：danmo-agent 通用媒体客户端。danmo-work 当前没有视频/媒体功能，P3 对接已撤销；本文留在本仓库作为当时的设计记录。
+>
 > 状态：草案 v2 · 2026-12-20
 > 参考：`danmo-film/core/adapter/gen` + `core/port`（仅借鉴通用媒体核心，**不移植影片生产业务层**）
 > 定位：**通用视频/图像/音频客户端封装**。不做高层业务抽象（无多镜头编译/对白/ShotGroup/group_manifest）。

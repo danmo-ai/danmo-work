@@ -56,7 +56,7 @@ Danmo Work 是一个**通用型 AI Work Agent**，兼具基本的 AI Coding 能�
 
 ### 2.3 Tool Call 日志化（Persistent Execution Trace）
 
-- 每一步 Tool Call 的输入、输出、耗时完全持久化（Turn Log JSONL）
+- 每一步 Tool Call 的输入、输出、耗时写入 `agent.db` 的只追加 Event Journal（JSONL 仅用于导出）
 - 支持异常恢复：任意步骤失败可从断点重试（`ResumeTurn`）
 - 支持可回放：完整执行轨迹可可视化浏览
 - 支持人工纠正：权限审批与 `ask_user` 可在任意步骤介入
@@ -134,7 +134,7 @@ Danmo Work 是一个**通用型 AI Work Agent**，兼具基本的 AI Coding 能�
 | **Agent** | 人设 + 技能 + 工具绑定 + 知识库；可 `primary` 或 `subagent`；`canDelegate` 决定能否委派 |
 | **委派 Agent** | 委派动作是 `delegate_agent` tool；子 Agent 在隔离 Turn 下运行，最终报告作为 tool result 反馈父 Turn |
 | **ask_user** | 向用户提问也是 tool；Agent 调用后暂停等待用户响应，用户输入作为 tool result 继续 |
-| **Memory** | Agent 主动写入的跨会话事实；`memory_update` / `memory_read`；作用域 user / project / agent；SQLite `memories` 表（`work.db`） |
+| **Memory** | Agent 主动写入的跨会话事实；`memory_update` / `memory_read`；作用域 user / project / agent；SQLite（`product.db`） |
 | **Table Store** | Agent 业务流水（schema-free）；`table_upsert` / `table_get` / `table_query` / `table_delete` / `table_list`；独立 `store.db` |
 
 **层次关系**：
@@ -169,8 +169,8 @@ ask_user:
 | 类型 | 作用域 | 持久化 | 对 UI |
 |------|--------|--------|-------|
 | LLM Message | Session 内 LLM context | 内存（跨 Turn）；压缩后 Checkpoint 落盘 | **绝不直接暴露** |
-| Stream Event | 事件流 | SQLite（可选）+ 内存 | SSE / Timeline |
-| Turn Log | Turn 持久化 | 文件追加（JSONL） | API 查询 / 恢复 |
+| Stream Event | 事件流 | SQLite（`agent.db`）+ 内存 | SSE / Timeline |
+| Event Journal | Turn 持久化 | `agent.db` 只追加日志；JSONL 仅导出 | API 查询 / 恢复 |
 
 ---
 
@@ -195,7 +195,7 @@ danmo-work/
 | Services | `server-rust/src/` | 会话、项目、Agent、技能、审批、MCP、配置、**Channel** |
 | Runtime | `danmo-agent` crates | Agent Loop、Tool 执行、权限、压缩、输出硬上限 |
 | Adapters | `server-rust/src/`、`danmo-agent/crates/model-client` | LLM、IM 通道（飞书 / QQ / 微信 / 企微）、配置加载 |
-| Store | SQLite（work / history / store / agent DB） | 元数据、Turn Log、Checkpoint、channel_bindings |
+| Store | SQLite（`work.db` / `product.db` / `agent.db` / `store.db`） | 密钥与设置、会话与记忆、Event Journal、业务表 |
 
 ---
 
@@ -209,7 +209,7 @@ HTTP / Native UI
     → EmbeddedAgent → TurnRunner (Step 循环)
               → LLM + permission gate + tool registry
               → builtin / MCP / delegate_agent / ask_user
-    → SQLite + Turn Log + Compaction Checkpoint
+    → SQLite + Event Journal + Compaction Checkpoint
     → StreamEvent → SSE / UI
 ```
 
@@ -218,25 +218,25 @@ HTTP / Native UI
 ```
 StartSession / StartTurn
   → 异步 runTurn:
-      1. 创建 Turn（SQLite + JSONL start）
+      1. 创建 Turn（写入 Event Journal）
       2. 组装 messages（system prompt + KB hits + 历史 + user goal）
       3. TurnRunner.Run
       4. 追加消息到 session 上下文
       5. afterTurn（可能触发 session 级压缩）
 
-ResumeTurn  — 从 Turn Log 回放 tool_call / tool_result 后继续
+ResumeTurn  — 从 Event Journal 回放 tool_call / tool_result 后继续
 RecoverRunning — 未完成 tool 收口、僵尸 Turn 标失败、过期审批清理、卡住 Session 修复
 ```
 
 ### 6.3 TurnRunner
 
 ```
-Step 循环 1..MaxSteps (Agent.Steps 或默认 20):
+Step 循环 1..MaxSteps (Agent.Steps 或默认 200):
   1. 可选 Turn 内压缩（tool result 去重/截断/配对）
   2. LLM Chat（含 function calling）
   3. 无 tool call → 最终文本报告，结束
   4. 有 tool_calls[] → 按 LLM 并行 tool-call 规范执行（见 6.3.0）
-  5. 立即 hard-cap Tool Result（见 6.3.1）→ 注入 messages / Stream / Turn Log
+  5. 立即 hard-cap Tool Result（见 6.3.1）→ 注入 messages / Stream / Event Journal
   末步强制 toolChoice=none + 最大步数提醒
 ```
 
@@ -251,7 +251,7 @@ Doom-loop 检测、权限门禁、审批阻塞、`ask_user` 阻塞均在此层�
 2. 串行 start + Execute：ask_user（pending→running 后执行并答完）
 3. 串行 start：其余 tools 全部 pending→running
 4. 并行 Execute：其余 tools 的 handler.Execute
-5. 串行提交：completed|error + messages / Turn Log（按 call 顺序）
+5. 串行提交：completed|error + messages / Event Journal（按 call 顺序）
 ```
 
 | 规则 | 行为 |
@@ -260,7 +260,7 @@ Doom-loop 检测、权限门禁、审批阻塞、`ask_user` 阻塞均在此层�
 | 审批 | 前置：同批所有需审批的 call 先 `WaitApproval`，再进入 Execute |
 | `ask_user` | 前置：start 后串行 Execute，再给其余 tool 发 start / 并行 |
 | tool start | 前置串行：`pending` → `running` 在 Execute 之前发完 |
-| tool 结果 | 后置串行：全部 Execute 结束后按 call 顺序 `completed`/`error` + Turn Log |
+| tool 结果 | 后置串行：全部 Execute 结束后按 call 顺序 `completed`/`error` + Event Journal |
 | Doom | 按 call 顺序累计；命中后该 call 及后续不再 Execute |
 | 取消 | ctx 取消后为未完成 call 补 `cancelled` |
 | `delegate_agent` | 独立 child `TurnRunner`，不改写父 Registry |
@@ -272,7 +272,7 @@ Doom-loop 检测、权限门禁、审批阻塞、`ask_user` 阻塞均在此层�
 | 项 | 行为 |
 |----|------|
 | 配置 | `runtime.tools.max_output_chars`（默认 **50000**） |
-| 时机 | `Execute` 之后、进入 LLM context / UI stream / Turn Log **之前** |
+| 时机 | `Execute` 之后、进入 LLM context / UI stream / Event Journal **之前** |
 | UI | Settings → Runtime → Local Tools 滑条（5k–200k） |
 | 与压缩关系 | 硬上限是**首道闸**；compaction 的渐进截断仍作用于后续 steps |
 
@@ -286,8 +286,8 @@ OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义�
 |---------|------|
 | `SessionManager` | Session CRUD，触发 Engine 启动/续聊 |
 | `TurnManager` | Turn 元数据（SQLite） |
-| `TurnLogManager` | 文件系统 Turn Log |
-| `ProjectManager` | Project + 数据目录解析；Stage 文件 `PUT .../files/content` |
+| Event Journal | `agent.db` 只追加日志；JSONL 仅导出 |
+| `ProjectManager` | Project + 数据目录解析；文件保存 `PUT .../files/content` |
 | `AgentManager` | Agent CRUD + 内置模板 |
 | `SkillManager` | Skill 与 Skill 文件 |
 | `ApprovalManager` | 审批记录 |
@@ -467,7 +467,7 @@ memory_read(scope?, key?, query?)
 
 ### 7.4.1 Table Store（`table_*`）
 
-与 Memory 分家：Table Store 存**可查询业务流水**（如每日邮件摘要），Memory 存偏好/约定。物理库为独立 `~/.danmo-work/store.db`（`WORK_STORE_DB_PATH`），避免灌库拖慢 `work.db` 控制面。
+与 Memory 分家：Table Store 存**可查询业务流水**（如每日邮件摘要），Memory 存偏好/约定。物理库为独立 `~/.danmo-work/store.db`（`WORK_STORE_DB_PATH`），与 `product.db` / `agent.db` 分开存放。
 
 ```
 table_upsert(scope, table, key, data, mode?=replace|merge)
@@ -505,10 +505,14 @@ Tool:
 
 | 存储 | 路径 / 位置 | 内容 |
 |------|------------|------|
-| SQLite | `~/.danmo-work/work.db` | agents, sessions, projects, turns, approvals, skills, knowledge, **memories**, mcp, llm_configs, stream_events |
-| Turn Log | `{dataDir}/{project}/sessions/{sessionID}/{turnID}.jsonl` | start / tool_call / tool_result / end |
-| Checkpoint | 同 Session 目录 `checkpoint_*.json` | 跨 Turn 压缩摘要 |
+| `work.db` | `~/.danmo-work/work.db` | 密钥与 Provider 设置 |
+| `product.db` | `$WORK_DATA_DIR/product.db` | sessions, turns, approvals, **memories**, knowledge metadata, automations, channels |
+| `agent.db` | `$WORK_DATA_DIR/agent.db` | Runs、只追加 Event Journal、Checkpoint、恢复 |
+| `store.db` | `~/.danmo-work/store.db` | `table_*` 业务行 |
+| Knowledge | `$WORK_DATA_DIR/knowledge/` | Markdown 源文件；章级 FTS 在 `product.db` |
 | 配置 | `~/.danmo-work/config.yaml` | 运行时配置（含 `runtime.memory.read_top_k`） |
+
+旧版 `work.db` / `history.db` 只在 `WORK_RUN_STARTUP_MIGRATION=1` 时一次性迁入。JSONL 是导出格式，不是运行时真相源。
 
 ### 9.2 设计原则
 
@@ -516,7 +520,7 @@ Tool:
 |--------|------|
 | Session 长生命周期 | 用户随时可发起下一 Turn；Session 跨天/周 |
 | Turn 是执行单元 | 异常、取消、超时针对 Turn |
-| 日志即状态 | Turn Log 可回放恢复；LLM Message 不直接持久化为真相源 |
+| 日志即状态 | Event Journal 可回放恢复；LLM Message 不直接持久化为真相源 |
 | 启动恢复 | `RecoverRunning`：僵尸 Turn、过期审批、卡住 Session |
 
 ### 9.3 恢复
@@ -524,13 +528,13 @@ Tool:
 ```
 ResumeTurn:
   closeIncompleteToolPairs（崩溃残留 tool 按正常失败收口）
-  → 从 JSONL 加载 tool_call / tool_result → 重建消息 → 继续 TurnRunner
+  → 从 Event Journal 加载 tool_call / tool_result → 重建消息 → 继续 TurnRunner
 
 RecoverRunning:
   过期 Approval → permission.decided(false)
   嵌套 tool_runs Turn → 收口未完成 tool → failed + turn.failed
   父 Turn → closeIncompleteToolPairs
-      （JSONL 补 tool_result + stream tool.error；
+      （Journal 补 tool_result + stream tool.error；
        delegate_agent 同步 child failed + delegate.completed）
   → LoadForRecovery → ResumeTurn
   卡住 Session（无 running Turn）→ 状态修复
@@ -579,7 +583,7 @@ Compaction 仅修改内存中的 LLM messages；tool 执行时的完整输出仍
 | **Memory** | Agent tool（显式） | 跨 Session，SQLite | `memory_read` / UI |
 | **Compaction Checkpoint** | 引擎自动摘要 | Session 内 | 注入 system prompt |
 | **Turn log recall** | 工具执行时落盘 | Turn 内 durable | `recall_tool_result`（读 log，不自动注入上下文） |
-| **Knowledge** | 人工文档（`~/.danmo-work/knowledge/` MD SoT） | 绑定 Agent KB | 章级 `search_kb` + 自动 top-K 注入（FTS5 BM25；可选向量混合） |
+| **Knowledge** | 人工文档（`$WORK_DATA_DIR/knowledge/` MD SoT） | 绑定 Agent KB | 章级 `search_kb` + 自动 top-K 注入（FTS5 BM25；可选向量混合） |
 
 会话内被压缩丢掉的消息召回（BM25-at-compaction）为后续议题，与 durable Memory 独立。Turn 内 compaction 仅改内存 messages；完整 tool 输出仍在 turn log，可用 `recall_tool_result(call_id)` 取回（受 `max_output_chars` 执行时硬上限约束）。
 
@@ -607,7 +611,7 @@ Zone C — Scratch:  当前 Turn user/tool + 调用末尾 ephemeral user（turn-
 | 压缩 | `context.compacted` |
 | Session / Turn | 开始、完成、失败 |
 
-历史事件可经 API 查询；Turn Log 提供完整可审计轨迹。IM 通道通过 `ProgressUpdater` / `StreamSender` 将同类进度映射为平台卡片或流式气泡（见 §12）。
+历史事件可经 API 查询；Event Journal 提供完整可审计轨迹。IM 通道通过 `ProgressUpdater` / `StreamSender` 将同类进度映射为平台卡片或流式气泡（见 §12）。
 
 ---
 
@@ -655,82 +659,50 @@ Zone C — Scratch:  当前 Turn user/tool + 调用末尾 ephemeral user（turn-
 
 ---
 
-## 13. File Stage（统一画布）
+## 13. Files 面板与文档表面
 
-中间画布为唯一内容视图 **File Stage**：按**文件路由**切换 toolbar + surface（文档 / 幻灯片 / 表格 / 源码 / 网页 / 媒体 / 差异）。AI 改稿（doc/slides/sheet）走**普通 session turn**，不另开 `/office/ai`。右侧不再有独立 Browser tab。
+右侧 **Files** 面板是项目文件视图：文件树 + 按扩展名打开的文档表面。对话 Stream 留在中间；打开文件不切换到另一套工作台。AI 改稿走普通 session turn，不另开 `/office/ai`。
 
-Agent 自动化浏览器（Settings / `web_fetch` 渲染 + 内置 `browser` 专家的 sticky `browser_*`；CDP attach 或本地 launch）与此 UI 无关，保持独立。
+Agent 自动化浏览器（`web_fetch` + `browser` 专家的 sticky `browser_*`，CDP）与用户自己的 Browser 面板分开。Browser 面板同时承载用户 WebView 和 Agent 浏览器实时预览。
 
-### 13.1 文件路由与格式
+### 13.1 表面
 
-Files 树点击 → `routeProjectFile`（`frontend/src/utils/file-route.ts`）：
+| 文件 | 表面 | 编辑 |
+|------|------|------|
+| `.md` | Markdown 预览 / 源码 | 可保存 |
+| 源码 / 文本 / CSV | `CodeView` | 可保存 |
+| `.pdf` | 原生 PDF（搜索、选区、缩略图、大纲） | 只读 |
+| `.docx` / `.xlsx` / `.pptx` | BetterOffice 布局与编辑会话 | 经宿主 `save_bytes()` 写回 |
+| 图片 | 缩放 / 平移 | 只读 |
+| 网页 | Browser 面板（用户 WebView + 元素批注） | 本机批注，不经 Agent 工具 |
 
-| Kind | engine | 真相源（SoT） | Surface | 默认模式 |
-|------|--------|---------------|---------|----------|
-| `doc` | `md` | GFM `.md` | TipTap | view（可切 edit） |
-| `doc` | `univer-doc` | `.udoc.json`（`IDocumentData` 信封） | Univer Docs | edit |
-| `doc` | `ms-office` | `.docx` | 只读预览；转 `.udoc.json` 后可编 | **view** |
-| `slides` | `univer-slides` | `.uslides.json`（`ISlideData` 信封） | Univer Slides（`@univerjs/slides` + `slides-ui`，非自研占位） | edit |
-| `slides` | `ms-office` | `.pptx` | 只读预览；转 `.uslides.json` 后可编 | **view** |
-| `sheet` | `csv` | `.csv` | 自研网格 | edit |
-| `sheet` | `univer-sheet` | `.usheet.json`（`IWorkbookData` 信封） | Univer Sheets | edit |
-| `sheet` | `ms-office` | `.xlsx` | 只读预览；转 `.usheet.json` 后可编 | **view** |
-| `code` | `codemirror` | 常见源码 / 配置文本 | CodeMirror 6 | view |
-| `web` | `iframe` | `.html` / 外链 | WebSurface（iframe + 标注） | view |
-| `media` | `image` | 图片等 | WebSurface（img） | view |
-| `diff` | `diff` | `git diff` / AI snapshot | DiffSurface | view |
-
-**名词：** `FileKind`（表面族）· `FileEngine`（持久化/编辑后端）· `FileMode`（view/edit/present）· `FileRoute`（`routeProjectFile` 返回值）。源码与网页是一等路由，与 Office IR 同级。
-
-**已移除：** Marp / `*-slides.md` 幻灯片 SoT；`.danmo-sheet.json`（打开时一次性迁到 `.usheet.json`）；旧 kind `preview`（拆为 `web` + `media`）。
-
-布局：`stage` 时 Stream | Stage | 右侧；`immersive`（Present / 沉浸）时仅 Stage。默认打开文件不隐藏 Stream。
-
-Changes 面板点击变更文件 → 打开 `diff` Stage（`GET /projects/:id/git-diff?path=&staged=`）。
-
-### 13.2 AI 编辑回合
-
-```
-Stage 工具栏（润色 / 修改 / …）
-  → 若 dirty：先 auto-save（失败则确认）——避免 Agent 读到旧盘、reload 冲掉未保存编辑
-  → buildOfficeEditPrompt → [office-edit] 块（action / path / kind / engine / scope / selection / review）
-  → POST /sessions/:id/turns（可选 snapshotPaths）
-  → **pre-turn snapshot**（office-edit path + Stage 路径）
-  → Document Agent + document-writing / playable-slides / sheet-writing skills
-  → Turn 完成后 Stage reload；恢复 scroll 与 slides pageIndex
-  → 若文件相对快照有变更 → **AI 审阅条**（View Diff / Keep / Revert）
-```
-
-| Scope | 含义 |
-|-------|------|
-| `selection` | 当前选区 |
-| `document` | 全文 |
-| `slide` | 当前幻灯片页 |
-| `sheet` | 整表或表格选区（`range: A1:B3`） |
-
-`engine: ms-office` 禁止写回 OOXML；须先「转为 Univer IR」。
+OOXML 的解析、排版、公式和光栅化由 BetterOffice 负责。表面只做交互；宿主按 `SavePolicy` 决定是否写回。只读或仅复制的文档不会被自动覆盖。
 
 保存 API：`PUT /api/v1/projects/:id/files/content`。
 
-**人机审阅（AI Diff）**：回合前快照存于 `sessions/<sid>/snapshots/<turnId>/`；`GET .../ai-review/diff` 对比快照与当前盘；Revert 写回快照；Diff Stage 支持按 hunk 接受。
+Changes 面板展示 git 状态与 unified / split diff（`GET /projects/:id/git-diff`）。
 
-源码改码：不挂 Office AI 工具栏；用户通过 Composer 选区批注（`## Selected Code` + File/Lines）或对话驱动 Agent `edit`/`apply_patch`；打开 Stage 的 Composer 回合同样会 snapshot 该 path。
+### 13.2 AI 编辑与审阅
 
-### 13.3 非目标（本阶段）
+内置 **Office** 专家通过 `office_read` / `office_edit` / `office_create` / `office_render` 改 `.docx` / `.xlsx` / `.pptx` / `.pdf` / `.csv`。编辑是批量且原子的。回合前快照进入 **Changes / Inspector → AI review**：对照 diff，按 hunk 接受，或还原到快照。
 
-不以 OOXML 为可编辑 SoT（仅只读 + 转 IR）；Univer Pro 依赖；`.univer` SQLite 多 Unit 容器；Yjs 协同；LSP / IDE 壳；完整 Git 客户端（commit/push/conflict UI）；继续维护 Marp / `.danmo-sheet.json`。
+源码改动由 Implementer / Team 通过 `edit` / `apply_patch` 完成；用户可以在 Composer 里附上选区批注。
+
+### 13.3 非目标
+
+Yjs 协同；LSP / IDE 壳；完整 Git 客户端（commit / push / conflict UI）；在本仓库手写 OOXML 解析。
 
 ---
 
 ## 14. 产品形态与价值
 
-工作台：侧栏 · Stream · 右侧 Tab（计划 / 文件 / **记忆** / 变更 / 终端）· 中心 **File Stage**（按 kind 换 toolbar）。记忆 Tab 展示当前可见作用域下的持久记忆条目。IM 通道是同一 Agent Loop 的远端输入面。
+工作台：左侧项目 / 会话栏 · 中间 Stream 与 Composer · 右侧 Tab（计划 / 文件 / **记忆** / 表格 / 变更 / 终端 / 轨迹 / 检查器 / 浏览器）。记忆 Tab 展示当前可见作用域下的持久记忆条目。IM 通道是同一 Agent Loop 的远端输入面。
 
 | 层级 | 价值 |
 |------|------|
 | 基础 | Agent 自动执行任务 |
 | 进阶 | 可视化审计，可解释 |
-| 核心 | 人机实时协作，共同决策（桌面 Stage + IM 审批 / ask） |
+| 核心 | 人机实时协作，共同决策（桌面 Files / AI review + IM 审批 / ask） |
 | 壁垒 | 工作流即知识，可沉淀、复用、分享；Agent 记忆跨会话延续 |
 
 **架构优势**：
@@ -740,7 +712,7 @@ Stage 工具栏（润色 / 修改 / …）
 3. **弹性**：异常可恢复，错误可纠正，状态不丢失
 4. **动态**：模型自主规划，自适应任务复杂度
 5. **沉淀**：成功轨迹可复用为模板与自动化
-6. **多入口**：Web / 桌面 / CLI / TUI / IM 共用同一引擎
+6. **多入口**：原生桌面与 IM 共用同一引擎
 
 ---
 
@@ -748,7 +720,7 @@ Stage 工具栏（润色 / 修改 / …）
 
 | 设计点 | 参考来源 | 借鉴 |
 |--------|---------|------|
-| Task / Turn 追加写 | pi (JSONL) + DeepCode (append-only) | Turn Log JSONL |
+| Task / Turn 追加写 | pi (JSONL) + DeepCode (append-only) | Event Journal（`agent.db`） |
 | 委派 = 一条 tool_call | oh-my-openagent | `delegate_agent` + 子 Turn Report |
 | 三区 KV cache | CodeWhale | Zone A frozen + Zone B append |
 | 切点算法 | pi (findCutPoint) | 逆向累计，禁止切 tool_result |
@@ -757,7 +729,7 @@ Stage 工具栏（润色 / 修改 / …）
 | 分层架构 | Ports & Adapters | service → port ← runtime / store |
 | 显式 Memory Tool | Cursor / Claude Memory | `memory_update` / `memory_read` + 三级作用域 |
 | IM 出站长连接 | 飞书 / 企微 / QQ Bot | ChannelEndpoint + Capabilities 降级 |
-| 文档 SoT = Markdown | 常见 MD-first 编辑器 | File Stage；AI 走 session turn |
+| 文档 SoT = Markdown | 常见 MD-first 编辑器 | Files 面板；AI 走 session turn |
 
 ---
 
@@ -776,8 +748,8 @@ Stage 工具栏（润色 / 修改 / …）
 | **人机关系** | 人下指令，机器执行 | 人进入思维流，共同迭代 |
 | **调试** | 外部干预，改代码重跑 | 原生能力，改数据 / 审批继续 |
 | **信任** | 预设规则限制 | 完全透明，随时纠正 |
-| **入口** | 多为单一 Chat / IDE | Web · 桌面 · CLI · TUI · IM 通道 · File Stage |
+| **入口** | 多为单一 Chat / IDE | 原生桌面 · IM 通道 · Files 面板 |
 
 ---
 
-*架构版本：v2.3（Session / Turn / Tool + Memory + ChannelEndpoint + File Stage / file-route + tool-output hard cap）*
+*架构版本：v2.4（Session / Turn / Tool + Memory + ChannelEndpoint + Files / BetterOffice + Event Journal + tool-output hard cap）*

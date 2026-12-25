@@ -37,9 +37,14 @@ make build-server         # cargo build server-rust (debug) -> out/server/danmo-
 make build-server-release # cargo build server-rust (release) -> out/server/danmo-work-server
 make build-native         # cargo build native (debug)
 make build-env-tar        # optional OCI env tar → out/env/*.tar (Release asset; not in app packs)
+make build-env-tar-desktop # desktop OCI env tar (Xvfb + Chromium + noVNC)
+make fetch-ripgrep        # official rg → out/rg/<target>/ + ~/.danmo-work/bin/
+make fetch-codegraph      # CodeGraph CLI archive → ~/.danmo-work/bin/
+make icons                # slice scripts/icon_master.png → native/packaging/icons
 make pack-native-macos    # native shell + backend → dmg (macOS; signed/notarized in CI)
 make pack-native-linux    # native shell + backend → AppImage + .deb
 make pack-native-windows  # native shell + backend → NSIS setup.exe + portable zip
+make set-release-secrets  # write GitHub release secrets (macOS cert from keychain)
 make clean                # rm -rf out/
 make clean-cargo          # cargo clean server-rust + native
 ```
@@ -61,17 +66,20 @@ out/run/             # dev PIDs, logs, wrappers (DQ_DEV markers)
 ## Environment
 
 One root, everything derived: `WORK_HOME` relocates the whole data home;
-config, all databases, and `data/` follow. The per-path variables below are
-fine-grained overrides and normally unnecessary. `history.db` has no env var —
-it always sits next to the control DB (or set `data.history_database` in YAML).
+config, databases, plugins, and `data/` follow. The per-path variables below
+are fine-grained overrides and normally unnecessary. Supported entry points
+are `make dev` / `make dev-server` and the packaged desktop app; they set
+`WORK_HOME` and the data paths. A bare `cargo run` of `server-rust` defaults
+`WORK_DATA_DIR` to `./data`.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `WORK_HOME` | `~/.danmo-work` | Root data home; all paths below derive from it |
 | `WORK_CONFIG` | `$WORK_HOME/config.yaml` | YAML config path |
-| `WORK_DB_PATH` | `$WORK_HOME/work.db` | SQLite control-plane database |
-| `WORK_STORE_DB_PATH` | `$WORK_HOME/store.db` | SQLite agent table-store (data plane) |
-| `WORK_DATA_DIR` | `$WORK_HOME/data` | Projects (turn history lives in `history.db`; JSONL is export-only) |
+| `WORK_DB_PATH` | `$WORK_HOME/work.db` | Secrets and provider settings |
+| `WORK_PRODUCT_DB_PATH` | `$WORK_DATA_DIR/product.db` | Sessions, memories, knowledge metadata, automations, channels |
+| `WORK_STORE_DB_PATH` | `$WORK_HOME/store.db` | SQLite agent table-store |
+| `WORK_DATA_DIR` | `$WORK_HOME/data` | Projects, `agent.db`, `product.db`, library skills, knowledge Markdown |
 | `DQ_BACKEND_PORT` | `7801` | Injected by dev scripts |
 | `DQ_APP_NAME` | `danmo-work` | App name for build scripts |
 
@@ -82,42 +90,46 @@ Server and desktop use the same home by default:
 ```
 ~/.danmo-work/
   config.yaml
-  work.db        # control plane (sessions, turns metadata, compaction checkpoints, memories, …)
-  history.db     # history plane (turn_log_entries + stream_events + file_changes; retention-pruned, incremental auto-vacuum)
-  store.db       # agent table-store data plane
-  knowledge/     # knowledge-base Markdown source of truth
-  data/          # projects (legacy turn JSONL / checkpoint JSON / file_changes.jsonl kept as inert backups after DB import)
-  skills/        # optional user custom skills (scanned each turn)
-  bin/           # desktop sidecar binary
-  bin/coreutils/ # Windows: Microsoft Coreutils (default-installed by NSIS) + applet hardlinks
-  backend.log    # desktop sidecar log
+  work.db              # secrets and provider settings
+  store.db             # agent table-store
+  plugins/             # builtin + installed plugins (materialized from server-rust/resources/plugins)
+  skills/              # optional ambient custom skills (scanned each turn)
+  data/                # WORK_DATA_DIR
+    agent.db           # Runs, append-only Event Journal, checkpoints, recovery
+    product.db         # sessions / turns, memories, knowledge metadata, automations, channels
+    knowledge/         # knowledge-base Markdown source of truth
+    skills/            # skill library (market + created skills)
+    projects/
+  bin/                 # desktop sidecar binary, rg, optional CodeGraph archive
+  bin/coreutils/       # Windows: Microsoft Coreutils (default-installed by NSIS) + applet hardlinks
+  backend.log          # desktop sidecar log
 ```
+
+Legacy `work.db` / `history.db` workspaces migrate once when
+`WORK_RUN_STARTUP_MIGRATION=1`. Old LLM keys and provider aliases are not
+imported. JSONL remains export-only.
 
 Custom skills (Agentskills layout) are also read from `~/.agents/skills/`,
 `<project>/.danmo-work/skills/`, and `<project>/.agents/skills/` on each new turn
 (memory only, not SQLite).
 
-History retention: orphaned history (deleted sessions) is pruned at startup
-and daily; optional age-based pruning of stale sessions via
-`runtime.retention.history_max_age_days` (0 = off, default).
-
-Agent durable memories live in SQLite (`memories` table) via
-`memory_update` / `memory_read` (scopes: user / project / agent). UI: right
-workspace **Memory** tab. Config: `runtime.memory.read_top_k`.
+Agent durable memories live in `product.db` via `memory_update` /
+`memory_read` (scopes: user / project / agent). UI: right workspace
+**Memory** tab. Config: `runtime.memory.read_top_k`.
 
 Skill marketplace: configure `market.sources` (git catalog, curated
 `kind: techleads` → Tech Leads Club npm CDN catalog, and optional
-`kind: clawhub` → ClawHub registry). Market installs land in the SQLite
-skill library (Skills → Market tab).
+`kind: clawhub` → ClawHub registry). Market installs land in
+`$WORK_DATA_DIR/skills` (Skills → Market tab).
 
 Agent table store (`table_*` tools) persists schema-free business rows in
-`store.db` (isolated from `work.db`).
+`store.db`.
 
-Knowledge bases store Markdown under `knowledge/<kbId>/` with chapter FTS
-in `work.db`.
+Knowledge bases store Markdown under `$WORK_DATA_DIR/knowledge/<kbId>/` with
+chapter FTS in `product.db`.
 
-On first launch, existing data may be migrated from
-`~/Library/Application Support/com.danmo.work/` or `./data/work.db`.
+Builtin plugin packs live in `server-rust/resources/plugins/` and are
+compiled into the server. Do not commit a checkout-local `plugins/` tree.
 
 ## Desktop
 
@@ -197,7 +209,7 @@ native/ (Rust + egui + danmo-ui)
 server-rust/ (axum REST API + embedded danmo-agent)
     ├── model_*.rs (models.dev v2 catalog, provider settings, auth)
     ├── product/turn/runtime services
-    ├── SQLite control/history/store DBs
+    ├── SQLite work / product / agent / store DBs
     └── sandbox / browser / computer / channels / market
 ```
 
@@ -208,7 +220,8 @@ server-rust/ (axum REST API + embedded danmo-agent)
 | `native/` | Rust + egui product UI shell (`danmo-ui` widgets), sidecar bootstrap, updater |
 | `server-rust/` | Rust REST API backend, embedded `danmo-agent`, SQLite stores, builtin resources |
 | `native/packaging/` | Icons, macOS input helper C source, updater key, entitlements, NSIS installer |
-| `scripts/` | Dev, build, pack, release, signing and updater helper scripts |
+| `scripts/` | Dev, build, pack, release, signing, icon, and updater helper scripts |
+| `server-rust/resources/plugins/` | Builtin plugin packs (runtime install is `$WORK_HOME/plugins`) |
 | `environments/` | Optional OCI environment images (alpine CLI + Ubuntu desktop) |
 | `docs/` | Design and user documentation |
 
