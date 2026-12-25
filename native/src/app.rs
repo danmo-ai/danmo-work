@@ -590,6 +590,7 @@ pub struct NativeApp {
     modules: modules::Modules,
     settings_tab: usize,
     settings_loading: bool,
+    settings_loaded: bool,
     settings_error: Option<String>,
     search_saving: bool,
     runtime_saving: bool,
@@ -868,6 +869,7 @@ impl NativeApp {
             modules: modules::Modules::default(),
             settings_tab: 0,
             settings_loading: false,
+            settings_loaded: false,
             settings_error: None,
             search_saving: false,
             runtime_saving: false,
@@ -2853,6 +2855,7 @@ impl NativeApp {
                 }
                 Loaded::Settings { configs } => {
                     self.settings_loading = false;
+                    self.settings_loaded = true;
                     self.model_busy.clear();
                     self.model_providers = configs;
                     self.settings_error = None;
@@ -2863,6 +2866,7 @@ impl NativeApp {
                 }
                 Loaded::SettingsFailed { error } => {
                     self.settings_loading = false;
+                    self.settings_loaded = true;
                     self.settings_error = Some(error);
                 }
                 Loaded::ProviderModels {
@@ -3685,6 +3689,7 @@ impl NativeApp {
                 .collect::<Vec<_>>();
             self.provider_catalog = catalog;
             self.settings_loading = false;
+            self.settings_loaded = true;
             return;
         }
         self.settings_loading = true;
@@ -4606,7 +4611,7 @@ impl NativeApp {
                             self.session_board(ui);
                         } else if self.sessions.is_empty() {
                             Notice::warning(t!("还没有会话"))
-                                .body(t!("启动后端后点击刷新，或先创建会话。"))
+                                .body(t!("先创建一个会话。"))
                                 .show(ui);
                             if Button::primary(t!("刷新")).show(ui).clicked() {
                                 self.refresh_sessions();
@@ -9312,7 +9317,7 @@ impl NativeApp {
             self.right_maximized = false;
         }
         self.module = module;
-        if module == Module::Settings && self.model_providers.is_empty() {
+        if module == Module::Settings && !self.settings_loaded {
             self.load_settings();
         }
     }
@@ -9360,10 +9365,11 @@ impl NativeApp {
     }
 
     fn settings_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        if self.model_providers.is_empty() && !self.settings_loading && !self.network {
+        if !self.settings_loaded && !self.settings_loading && !self.network {
             self.model_providers = demo_model_providers();
+            self.settings_loaded = true;
         }
-        if self.model_providers.is_empty() && !self.settings_loading {
+        if !self.settings_loaded && !self.settings_loading {
             self.load_settings();
         }
         let mut tab = self.settings_tab;
@@ -9458,6 +9464,7 @@ impl NativeApp {
         self.settings_tab = tab;
         if refresh {
             self.model_providers.clear();
+            self.settings_loaded = false;
             self.search_cfg.reset();
             self.search_form = crate::api::SearchConfigDto::default();
             self.search_existing_key.clear();
@@ -19362,6 +19369,24 @@ mod app_tests {
             ("deepseek/deepseek-flash".to_owned(), None)
         );
         assert_eq!(split_model_effort("a/b/c"), ("a/b/c".to_owned(), None));
+    }
+
+    #[test]
+    fn empty_provider_list_finishes_settings_load() {
+        let ctx = egui::Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.settings_loading = true;
+        app.settings_loaded = false;
+        app.model_providers.clear();
+        app.tx
+            .send(Loaded::Settings {
+                configs: Vec::new(),
+            })
+            .unwrap();
+        app.drain();
+        assert!(!app.settings_loading);
+        assert!(app.settings_loaded);
+        assert!(app.model_providers.is_empty());
     }
 
     #[test]

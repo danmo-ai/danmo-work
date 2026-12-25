@@ -573,8 +573,8 @@ const EN: &[(&str, &str)] = &[
         "Start the backend and refresh, or create experts in the app.",
     ),
     (
-        "启动后端后点击刷新，或先创建会话。",
-        "Start the backend and refresh, or create a session first.",
+        "先创建一个会话。",
+        "Create a session first.",
     ),
     (
         "在设置中添加 provider 后，这里会自动出现。",
