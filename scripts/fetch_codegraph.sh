@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch sunerpy/codegraph-rust CLI archive into ~/.danmo-work/bin (or a custom DEST).
-# Keeps the compressed release asset (~9–10 MB) — the Go runtime extracts on first use.
+# Keeps the compressed release asset (~9–10 MB); the Rust runtime extracts it on first use.
 # MIT — https://github.com/sunerpy/codegraph-rust
 set -euo pipefail
 
