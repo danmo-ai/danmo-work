@@ -131,7 +131,7 @@ pub struct Prefs {
 }
 
 fn default_theme_id() -> String {
-    danmo_ui::DEFAULT_THEME.to_owned()
+    "system-blue".to_owned()
 }
 
 fn default_true() -> bool {

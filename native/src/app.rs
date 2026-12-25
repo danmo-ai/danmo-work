@@ -990,7 +990,7 @@ impl NativeApp {
             loading_session: false,
             error: None,
             composer_height: 220.0,
-            theme_id: DEFAULT_THEME,
+            theme_id: "system-blue",
             theme_dark: true,
             theme_scheme: crate::prefs::ColorScheme::System,
             theme_picker_open: false,
@@ -1690,7 +1690,7 @@ impl NativeApp {
     }
 
     fn set_theme(&mut self, id: &'static str, dark: bool) {
-        let id = theme_info(id).map(|info| info.id).unwrap_or(DEFAULT_THEME);
+        let id = theme_info(id).map(|info| info.id).unwrap_or("system-blue");
         self.theme_id = id;
         self.theme_dark = dark;
         self.theme_preview = None;
@@ -4393,7 +4393,7 @@ impl NativeApp {
             self.inspector_open = prefs.panel_open;
             self.theme_id = theme_info(&prefs.theme_id)
                 .map(|info| info.id)
-                .unwrap_or(DEFAULT_THEME);
+                .unwrap_or("system-blue");
             self.theme_scheme =
                 crate::prefs::ColorScheme::parse(prefs.theme_scheme.as_deref().unwrap_or("system"));
             self.theme_dark = Self::scheme_is_dark(self.theme_scheme, &ctx);
