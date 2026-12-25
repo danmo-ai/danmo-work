@@ -920,8 +920,8 @@ fn import_agent(
         let run_id = &run_ids[&turn.id];
         let session = sessions.get(&turn.session_id).copied();
         let (provider_id, model_id) = session
-            .and_then(|value| value.model_id.split_once('/'))
-            .map(|(provider, model)| (provider.to_owned(), model.to_owned()))
+            .and_then(|value| crate::composer_model::parse_composer_model_id(&value.model_id))
+            .map(|parsed| (parsed.provider_config_id, parsed.model_id))
             .unwrap_or_default();
         let migrated_running = turn.status == "running";
         let status = if migrated_running {
