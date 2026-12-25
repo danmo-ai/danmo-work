@@ -8,6 +8,7 @@ pub mod browser;
 pub mod builtin_resources;
 pub mod channels;
 pub mod channels_runtime;
+pub mod composer_model;
 pub mod composition;
 pub mod computer;
 pub mod config_schema;
@@ -944,14 +945,18 @@ async fn validate_session_model(state: &AppState, model_id: &str) -> Result<(), 
     if settings.providers.is_empty() {
         return Ok(());
     }
-    let (provider, model) = model_id.split_once('/').ok_or_else(|| {
+    let parsed = composer_model::parse_composer_model_id(model_id).ok_or_else(|| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
             "modelId must use provider/model form".into(),
         )
     })?;
     manager
-        .resolve(model_settings::DEFAULT_MODEL_SCOPE, provider, model)
+        .resolve(
+            model_settings::DEFAULT_MODEL_SCOPE,
+            &parsed.provider_config_id,
+            &parsed.model_id,
+        )
         .await
         .map(|_| ())
         .map_err(ApiError::from)
@@ -2864,6 +2869,201 @@ mod tests {
         }
         panic!("HTTP pending message did not drain into a third turn");
     }
+
+    fn deepseek_flash_metadata() -> model_client::metadata::ProviderModelMetadata {
+        serde_json::from_value(serde_json::json!({
+            "provider": {"id":"deepseek","name":"DeepSeek"},
+            "model": {
+                "id":"deepseek-flash",
+                "name":"DeepSeek Flash",
+                "release_date":"2026-12-14",
+                "modalities":{"input":["text"],"output":["text"]},
+                "capabilities":{"tool_call":true,"reasoning":true},
+                "api":[{"protocol":"chat-completions","base_url":"https://api.deepseek.com"}],
+                "recommended_api":"chat-completions"
+            }
+        }))
+        .unwrap()
+    }
+
+    async fn configured_deepseek_state(
+        provider: std::sync::Arc<agent_runtime::trace::TraceChatProvider>,
+    ) -> (
+        AppState,
+        danmo_agent::EmbeddedAgent,
+        std::sync::Arc<product::ProductStore>,
+    ) {
+        let catalog = std::sync::Arc::new(
+            model_catalog::ModelCatalog::with_base_url(
+                std::env::temp_dir().join(format!("danmo-work-deepseek-{}", uuid::Uuid::new_v4())),
+                None,
+                "http://localhost:1",
+            )
+            .unwrap(),
+        );
+        let settings = std::sync::Arc::new(model_settings::ModelSettingsManager::new(
+            std::sync::Arc::new(model_settings::MemoryModelSettingsStore::default()),
+            catalog.clone(),
+        ));
+        let mut document = model_settings::ModelSettings {
+            version: 2,
+            ..Default::default()
+        };
+        document.providers.insert(
+            "deepseek".into(),
+            model_settings::ProviderSettings {
+                catalog_provider_id: "deepseek".into(),
+                models: std::collections::BTreeMap::from([(
+                    "deepseek-flash".into(),
+                    model_settings::ModelSetting {
+                        enabled: true,
+                        metadata: Some(deepseek_flash_metadata()),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        settings
+            .save(model_settings::DEFAULT_MODEL_SCOPE, &document)
+            .await
+            .unwrap();
+        let embedded = danmo_agent::EmbeddedAgent::new(
+            std::sync::Arc::new(agent_store::SqliteRunStore::in_memory().unwrap()),
+            std::sync::Arc::new(FixedProviderFactory { provider }),
+            std::sync::Arc::new(agent_tool_registry::ToolCatalog::default()),
+        );
+        let product_store = std::sync::Arc::new(product::ProductStore::in_memory().unwrap());
+        let products = product::ProductManager::new(product_store.clone(), embedded.clone());
+        let state = AppState::local(catalog, settings)
+            .with_embedded_agent(embedded.clone())
+            .with_product_manager(products);
+        (state, embedded, product_store)
+    }
+
+    #[tokio::test]
+    async fn composer_deepseek_effort_suffix_is_accepted_for_session_and_turn() {
+        let provider = std::sync::Arc::new(
+            agent_runtime::trace::TraceChatProvider::with_responses(vec![
+                agent_runtime::trace::TraceChatProvider::text("high done"),
+                agent_runtime::trace::TraceChatProvider::text("follow-up done"),
+                agent_runtime::trace::TraceChatProvider::text("off done"),
+            ]),
+        );
+        let (state, embedded, product_store) = configured_deepseek_state(provider).await;
+        let rest_address = spawn_rest_server(state).await;
+        let client = reqwest::Client::new();
+        let base = format!("http://{rest_address}/api/v1/sessions");
+
+        let created = client
+            .post(&base)
+            .json(&serde_json::json!({
+                "content":"hello high",
+                "agentId":"agent-1",
+                "modelId":"deepseek/deepseek-flash/high",
+                "skipAutoTitle":true
+            }))
+            .send()
+            .await
+            .unwrap();
+        let created_status = created.status();
+        let created_body = created.text().await.unwrap();
+        assert_eq!(created_status, StatusCode::CREATED, "{created_body}");
+        let session: product::ProductSession = serde_json::from_str(&created_body).unwrap();
+        assert_eq!(session.model_id, "deepseek/deepseek-flash/high");
+        let mut high_run = None;
+        for _ in 0..200 {
+            if let Some(turn) = product_store.list_turns(&session.id).unwrap().first() {
+                if !turn.agent_run_id.is_empty() {
+                    high_run = Some(embedded.get(&turn.agent_run_id).unwrap());
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let high_run = high_run.expect("high session turn");
+        assert_eq!(high_run.request.model.model_id, "deepseek-flash");
+        assert_eq!(
+            high_run
+                .request
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.enabled),
+            Some(true)
+        );
+        assert_eq!(
+            high_run
+                .request
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.effort),
+            Some(model_types::Effort::High)
+        );
+
+        for _ in 0..200 {
+            if product_store
+                .list_turns(&session.id)
+                .unwrap()
+                .first()
+                .is_some_and(|turn| turn.status == "completed")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let sent = client
+            .post(format!("{base}/{}/turns", session.id))
+            .json(&serde_json::json!({
+                "userInput":"again",
+                "modelId":"deepseek/deepseek-flash/high"
+            }))
+            .send()
+            .await
+            .unwrap();
+        let sent_status = sent.status();
+        let sent_body = sent.text().await.unwrap();
+        assert!(sent_status.is_success(), "{sent_body}");
+
+        let off = client
+            .post(&base)
+            .json(&serde_json::json!({
+                "content":"hello off",
+                "agentId":"agent-1",
+                "modelId":"deepseek/deepseek-flash",
+                "skipAutoTitle":true
+            }))
+            .send()
+            .await
+            .unwrap();
+        let off_status = off.status();
+        let off_body = off.text().await.unwrap();
+        assert_eq!(off_status, StatusCode::CREATED, "{off_body}");
+        let off_session: product::ProductSession = serde_json::from_str(&off_body).unwrap();
+        let mut off_run = None;
+        for _ in 0..200 {
+            if let Some(turn) = product_store.list_turns(&off_session.id).unwrap().first() {
+                if !turn.agent_run_id.is_empty() {
+                    off_run = Some(embedded.get(&turn.agent_run_id).unwrap());
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let off_run = off_run.expect("off session turn");
+        assert_eq!(off_run.request.model.model_id, "deepseek-flash");
+        assert_eq!(
+            off_run
+                .request
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.enabled),
+            Some(false)
+        );
+    }
+
     #[tokio::test]
     async fn table_rest_contract() {
         let embedded = danmo_agent::EmbeddedAgent::new(

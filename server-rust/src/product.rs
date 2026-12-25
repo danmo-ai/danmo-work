@@ -1450,12 +1450,18 @@ impl ProductManager {
             let Ok(session) = this.store.session(&session_id) else {
                 return;
             };
-            let Some((provider, model)) = session.model_id.split_once('/') else {
+            let Some(parsed) = crate::composer_model::parse_composer_model_id(&session.model_id)
+            else {
                 return;
             };
             match this
                 .agent
-                .generate_title(provider, model, &session.content, "default")
+                .generate_title(
+                    &parsed.provider_config_id,
+                    &parsed.model_id,
+                    &session.content,
+                    "default",
+                )
                 .await
             {
                 Ok(title) if !title.is_empty() => {
@@ -1614,9 +1620,12 @@ impl ProductManager {
         } else {
             request.model_id
         };
-        let (provider_id, model) = model_id
-            .split_once('/')
+        let parsed = crate::composer_model::parse_composer_model_id(&model_id)
             .ok_or_else(|| ProductError::Invalid("modelId must use provider/model form".into()))?;
+        let provider_id = parsed.provider_config_id;
+        let model = parsed.model_id;
+        let generation =
+            crate::composer_model::generation_for_composer_effort(parsed.effort.as_deref());
         let work_dir = self
             .projects
             .as_ref()
@@ -1764,10 +1773,11 @@ impl ProductManager {
                 agent_id: turn.agent_id.clone(),
                 agent_mode,
                 model: agent_core::ModelSelection {
-                    provider_config_id: provider_id.into(),
-                    model_id: model.into(),
+                    provider_config_id: provider_id,
+                    model_id: model,
                     scope: String::new(),
                 },
+                generation,
                 project_id: turn.project_id.clone(),
                 context: context.unwrap_or_default(),
                 tool_grants,
@@ -2615,5 +2625,224 @@ mod tests {
             &model_types::ModelProfile::default(),
             Some(&checkpoint)
         ));
+    }
+
+    #[derive(Clone)]
+    struct SeenRun {
+        command_id: String,
+        model_id: String,
+        generation: model_types::GenerationOptions,
+    }
+
+    struct RecordingFactory {
+        provider: Arc<TraceChatProvider>,
+        seen: Arc<Mutex<Vec<SeenRun>>>,
+    }
+    #[async_trait::async_trait]
+    impl RunProviderFactory for RecordingFactory {
+        async fn provider_for(
+            &self,
+            run: &SubmitRun,
+            _snapshot: Option<&Value>,
+        ) -> Result<ProviderPreparation, AgentError> {
+            self.seen.lock().unwrap().push(SeenRun {
+                command_id: run.command_id.clone(),
+                model_id: run.model.model_id.clone(),
+                generation: run.generation.clone(),
+            });
+            Ok(ProviderPreparation {
+                provider: self.provider.clone(),
+                profile: Default::default(),
+                generation: Default::default(),
+                snapshot: None,
+            })
+        }
+    }
+
+    fn recording_manager(
+        responses: Vec<model_types::ChatResponse>,
+    ) -> (ProductManager, Arc<Mutex<Vec<SeenRun>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let agent = EmbeddedAgent::new(
+            Arc::new(SqliteRunStore::in_memory().unwrap()),
+            Arc::new(RecordingFactory {
+                provider: Arc::new(TraceChatProvider::with_responses(responses)),
+                seen: seen.clone(),
+            }),
+            Arc::new(ToolCatalog::default()),
+        );
+        let store = Arc::new(ProductStore::in_memory().unwrap());
+        (ProductManager::new(store, agent), seen)
+    }
+
+    async fn wait_for_turns(manager: &ProductManager, session_id: &str, count: usize) {
+        for _ in 0..200 {
+            let turns = manager.store.list_turns(session_id).unwrap();
+            if turns.len() == count
+                && turns.iter().all(|turn| {
+                    !turn.agent_run_id.is_empty()
+                        && manager
+                            .agent
+                            .result(&turn.agent_run_id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                })
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("session {session_id} did not finish {count} turns");
+    }
+
+    #[tokio::test]
+    async fn composer_effort_suffix_resolves_base_model_and_sets_generation() {
+        let (manager, seen) = recording_manager(vec![
+            TraceChatProvider::text("high answer"),
+            TraceChatProvider::text("off answer"),
+        ]);
+        let high = manager
+            .create_session(CreateSessionRequest {
+                content: "use high".into(),
+                agent_id: "agent-1".into(),
+                model_id: "deepseek/deepseek-flash/high".into(),
+                skip_auto_title: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for_turns(&manager, &high.id, 1).await;
+        let high_run = {
+            let seen = seen.lock().unwrap();
+            seen.iter()
+                .find(|run| !run.command_id.is_empty())
+                .cloned()
+                .expect("high turn")
+        };
+        assert_eq!(high_run.model_id, "deepseek-flash");
+        assert_eq!(
+            high_run
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.enabled),
+            Some(true)
+        );
+        assert_eq!(
+            high_run
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.effort),
+            Some(model_types::Effort::High)
+        );
+
+        let off = manager
+            .create_session(CreateSessionRequest {
+                content: "use off".into(),
+                agent_id: "agent-1".into(),
+                model_id: "deepseek/deepseek-flash".into(),
+                skip_auto_title: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for_turns(&manager, &off.id, 1).await;
+        let off_run = {
+            let seen = seen.lock().unwrap();
+            seen.iter()
+                .rev()
+                .find(|run| !run.command_id.is_empty())
+                .cloned()
+                .expect("off turn")
+        };
+        assert_eq!(off_run.model_id, "deepseek-flash");
+        assert_eq!(
+            off_run
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.enabled),
+            Some(false)
+        );
+        assert_eq!(
+            off_run
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.effort),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn title_generation_and_pending_drain_use_base_model_id() {
+        let (manager, seen) = recording_manager(vec![
+            TraceChatProvider::text("DeepSeek title"),
+            TraceChatProvider::text("first answer"),
+            TraceChatProvider::text("queued answer"),
+        ]);
+        let session = manager
+            .create_session(CreateSessionRequest {
+                content: "title this deepseek session".into(),
+                agent_id: "agent-1".into(),
+                model_id: "deepseek/deepseek-flash/high".into(),
+                skip_auto_title: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for_turns(&manager, &session.id, 1).await;
+        for _ in 0..200 {
+            if seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|run| run.command_id.is_empty())
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let title_run = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|run| run.command_id.is_empty())
+            .cloned()
+            .expect("title generation");
+        assert_eq!(title_run.model_id, "deepseek-flash");
+
+        manager
+            .enqueue_pending(
+                &session.id,
+                crate::pending::EnqueuePendingRequest {
+                    content: "queued with effort".into(),
+                    model_id: "deepseek/deepseek-flash/max".into(),
+                    agent_id: "agent-1".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        wait_for_turns(&manager, &session.id, 2).await;
+        let queued = {
+            let seen = seen.lock().unwrap();
+            seen.iter()
+                .rev()
+                .find(|run| !run.command_id.is_empty())
+                .cloned()
+                .expect("queued turn")
+        };
+        assert_eq!(queued.model_id, "deepseek-flash");
+        assert_eq!(
+            queued
+                .generation
+                .reasoning
+                .as_ref()
+                .and_then(|value| value.effort),
+            Some(model_types::Effort::Max)
+        );
     }
 }
