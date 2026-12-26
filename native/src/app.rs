@@ -17,7 +17,7 @@ use danmo_ui::egui::{
 };
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
-use danmo_ui::widgets::Spinner;
+use danmo_ui::widgets::{Spinner, StatusDot};
 use danmo_ui::DEFAULT_THEME;
 use danmo_ui::{Command, CommandRegistry};
 
@@ -9280,7 +9280,13 @@ impl NativeApp {
                     other => (other, Tone::Neutral),
                 };
                 ui.horizontal(|ui| {
-                    Badge::new(label).tone(tone).bordered(false).show(ui);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    StatusDot::new(tone).size(6.0).halo(false).show(ui);
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    );
                     if let Some(confidence) = confidence {
                         ui.label(
                             RichText::new(format!("{} {:.2}", t!("置信度"), confidence))
