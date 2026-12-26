@@ -1,0 +1,129 @@
+# Temporary probe: does the published macOS backend start on older runners?
+# Not part of the release pipeline. Delete after the startup failure is diagnosed.
+name: Diagnose macOS backend start
+
+on:
+  push:
+    branches:
+      - cursor/diagnose-macos-backend-b0f2
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: backend start (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - name: Probe published DMGs
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "===== host ====="
+          sw_vers
+          uname -m
+          spctl --status || true
+
+          probe_version() {
+            local version="$1"
+            local dmg="/tmp/Danmo.Work_${version}_arm64.dmg"
+            local home="/tmp/danmo-home-${version}"
+            echo
+            echo "===== ${version} download ====="
+            curl -fL -o "$dmg" "https://github.com/danmo-ai/danmo-work/releases/download/v${version}/Danmo.Work_${version}_arm64.dmg"
+            xattr -w com.apple.quarantine "0083;00000000;Safari;" "$dmg" || true
+            local mount="/tmp/danmo-mnt-${version}"
+            mkdir -p "$mount"
+            hdiutil attach "$dmg" -nobrowse -mountpoint "$mount"
+            local app="$mount/Danmo Work.app"
+            echo "===== ${version} signature ====="
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv --verbose=2 "$app/Contents/MacOS/danmo-work-backend" 2>&1 | head -20
+            file "$app/Contents/MacOS/danmo-work-backend"
+            xattr -l "$app/Contents/MacOS/danmo-work-backend" || true
+
+            rm -rf "$home"
+            mkdir -p "$home/bin" "$home/data"
+            local bundled="$app/Contents/MacOS/danmo-work-backend"
+            local runtime="$home/bin/danmo-work-backend"
+            # Same install shape as the app: copy to a temp name, then rename.
+            cp "$bundled" "$home/bin/.danmo-work-backend.installing"
+            chmod 755 "$home/bin/.danmo-work-backend.installing"
+            xattr -d com.apple.quarantine "$home/bin/.danmo-work-backend.installing" 2>/dev/null || true
+            mv -f "$home/bin/.danmo-work-backend.installing" "$runtime"
+            echo "===== ${version} runtime xattr/codesign ====="
+            xattr -l "$runtime" || true
+            codesign --verify --verbose=2 "$runtime" || true
+
+            echo "===== ${version} launch copied backend ====="
+            (
+              cd "$home"
+              export WORK_HOME="$home"
+              export WORK_ADDR=127.0.0.1:7801
+              export WORK_REST_LISTEN=127.0.0.1:7801
+              export WORK_DB_PATH="$home/work.db"
+              export WORK_STORE_DB_PATH="$home/store.db"
+              export WORK_CONFIG="$home/config.yaml"
+              export WORK_DATA_DIR="$home/data"
+              "$runtime" > "$home/backend.stdout" 2> "$home/backend.stderr" &
+              echo $! > "$home/backend.pid"
+            )
+            local ok=0
+            for i in $(seq 1 20); do
+              if curl -fsS -m 1 http://127.0.0.1:7801/api/v1/version; then
+                echo
+                echo "${version} version API OK after ${i}s"
+                ok=1
+                break
+              fi
+              if ! kill -0 "$(cat "$home/backend.pid")" 2>/dev/null; then
+                echo "${version} backend exited before ready"
+                break
+              fi
+              sleep 1
+            done
+            echo "----- ${version} stderr -----"
+            cat "$home/backend.stderr" || true
+            echo "----- ${version} stdout -----"
+            cat "$home/backend.stdout" || true
+            if [[ "$ok" != 1 ]]; then
+              echo "${version} FAILED to serve /api/v1/version"
+              if kill -0 "$(cat "$home/backend.pid")" 2>/dev/null; then
+                echo "process still alive but API not ready"
+              else
+                wait "$(cat "$home/backend.pid")" || echo "wait status=$?"
+              fi
+              # Also try the in-bundle binary on another port, in case the copy is the problem.
+              echo "===== ${version} launch in-bundle backend on 7811 ====="
+              (
+                cd "$home"
+                export WORK_HOME="$home"
+                export WORK_ADDR=127.0.0.1:7811
+                export WORK_REST_LISTEN=127.0.0.1:7811
+                "$bundled" > "$home/bundle.stdout" 2> "$home/bundle.stderr" &
+                echo $! > "$home/bundle.pid"
+              )
+              sleep 3
+              curl -sS -m 2 http://127.0.0.1:7811/api/v1/version || true
+              echo
+              cat "$home/bundle.stderr" || true
+              kill "$(cat "$home/bundle.pid")" 2>/dev/null || true
+            fi
+            kill "$(cat "$home/backend.pid")" 2>/dev/null || true
+            sleep 1
+            kill -9 "$(cat "$home/backend.pid")" 2>/dev/null || true
+            hdiutil detach "$mount" -force || true
+            if [[ "$ok" != 1 ]]; then
+              return 1
+            fi
+          }
+
+          status=0
+          probe_version 0.9.94 || status=1
+          probe_version 0.9.91 || status=1
+          exit "$status"
