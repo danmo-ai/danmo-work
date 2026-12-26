@@ -4056,7 +4056,7 @@ impl NativeApp {
         }
     }
 
-    /// OpenCode-style window titlebar: window controls and panel toggles around
+    /// Window titlebar: platform window controls and quiet panel toggles around
     /// the session tab strip. Dragging empty space moves the borderless window.
     fn titlebar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let palette = theme.palette;
@@ -4092,7 +4092,10 @@ impl NativeApp {
             // macOS keeps its native traffic lights over this row. Linux draws
             // the same controls; Windows keeps its caption buttons on the right.
             if macos {
-                ui.add_space(92.0);
+                let fullscreen = ui
+                    .ctx()
+                    .input(|input| input.viewport().fullscreen.unwrap_or(false));
+                ui.add_space(macos_titlebar_leading_inset(fullscreen));
             } else if cfg!(not(target_os = "windows")) {
                 ui.add_space(12.0);
                 if let Some(action) = crate::widgets::traffic_lights(ui) {
@@ -4111,7 +4114,6 @@ impl NativeApp {
                 },
             )
             .size(ControlSize::Medium)
-            .selected(!self.rail_collapsed)
             .shortcut(Keybinding::key(egui::Key::B).command())
             .show(ui)
             .clicked()
@@ -4147,30 +4149,11 @@ impl NativeApp {
                             let (tone, _) = session
                                 .map(|session| self.session_state_for(session))
                                 .unwrap_or((Tone::Neutral, ""));
-                            let dot = match tone {
-                                Tone::Warning => palette.warning,
-                                Tone::Accent => palette.accent,
-                                Tone::Danger => palette.danger,
-                                _ if active => palette.label_secondary,
-                                _ => palette.label_quaternary,
-                            };
-                            let mark = match session {
-                                Some(session) => {
-                                    let (initial, color_index) =
-                                        self.session_project_icon(session, palette.avatars.len());
-                                    let status = match tone {
-                                        Tone::Warning => Some(palette.warning),
-                                        Tone::Accent => Some(palette.accent),
-                                        Tone::Danger => Some(palette.danger),
-                                        _ => None,
-                                    };
-                                    TabMark::ProjectAvatar {
-                                        initial,
-                                        color_index,
-                                        status,
-                                    }
-                                }
-                                None => TabMark::Dot(dot),
+                            let mark = match tone {
+                                Tone::Warning => TabMark::Dot(palette.warning),
+                                Tone::Accent => TabMark::Dot(palette.accent),
+                                Tone::Danger => TabMark::Dot(palette.danger),
+                                _ => TabMark::None,
                             };
                             let chip = tab_chip(
                                 ui,
@@ -4282,7 +4265,6 @@ impl NativeApp {
                     },
                 )
                 .size(ControlSize::Medium)
-                .selected(self.inspector_open)
                 .shortcut(Keybinding::key(egui::Key::B).command().shift())
                 .show(ui)
                 .clicked()
@@ -7537,23 +7519,6 @@ impl NativeApp {
                 .map(|changes| changes.changes.len())
                 .unwrap_or(0),
             _ => 0,
-        }
-    }
-
-    fn session_project_icon(&self, session: &SessionDto, palette_len: usize) -> (String, usize) {
-        let project_name = session
-            .project_id
-            .as_deref()
-            .and_then(|id| self.projects.iter().find(|project| project.id == id))
-            .map(project_display_name)
-            .filter(|name| !name.trim().is_empty());
-        match project_name {
-            Some(name) => {
-                let glyph = crate::modules::project_icon_glyph(name.as_str());
-                let color = crate::modules::project_icon_color_index(&glyph, palette_len);
-                (glyph, color)
-            }
-            None => ("?".to_owned(), palette_len.saturating_sub(1)),
         }
     }
 
@@ -16335,7 +16300,7 @@ impl NativeApp {
 impl eframe::App for NativeApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        frame.set_traffic_lights_position(root.ctx(), egui::Rangef::new(0.0, 40.0), 16.0);
+        frame.set_traffic_lights_position(root.ctx(), egui::Rangef::new(0.0, 52.0), 16.0);
         self.embedded_views = Some(frame.embedded_views().clone());
         self.show_ui(root);
     }
@@ -18472,13 +18437,20 @@ fn dirs_download() -> std::path::PathBuf {
 }
 
 enum TabMark {
+    None,
     Dot(egui::Color32),
     Icon(Icon),
-    ProjectAvatar {
-        initial: String,
-        color_index: usize,
-        status: Option<egui::Color32>,
-    },
+}
+
+/// macOS reserves the native traffic-light cluster while the window is framed.
+/// Fullscreen hides those buttons in a separate overlay, so the leading toggle
+/// moves to a normal inset until the pointer reveals the menu bar.
+fn macos_titlebar_leading_inset(fullscreen: bool) -> f32 {
+    if fullscreen {
+        12.0
+    } else {
+        92.0
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18624,9 +18596,9 @@ fn window_resize_handles(ctx: &egui::Context) {
 }
 
 #[allow(clippy::too_many_arguments)]
-/// One tab, shared by the session strip and the right-panel strip. Visuals
-/// follow OpenCode's titlebar tabs: a 28pt, 6pt-radius pill with the close
-/// button inside, faint inactive labels, and the close revealed on hover/active.
+/// One tab, shared by the session strip and the right-panel strip. Session tabs
+/// use a quiet selected fill; panel tabs stay flat. The close control is
+/// reserved in the width and painted on hover or focus.
 fn tab_chip(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -18658,13 +18630,17 @@ fn tab_chip(
     let pad = 6.0;
     let gap = 6.0;
     let mark_w = match mark {
+        TabMark::None => 0.0,
         TabMark::Dot(_) => 6.0,
         TabMark::Icon(_) => 16.0,
-        TabMark::ProjectAvatar { .. } => 18.0,
     };
+    let mark_gap = if mark_w > 0.0 { gap } else { 0.0 };
     let close_w = if closable { 20.0 } else { 0.0 };
-    let width =
-        pad * 2.0 + mark_w + gap + galley.size().x + if closable { gap + close_w } else { 0.0 };
+    let width = pad * 2.0
+        + mark_w
+        + mark_gap
+        + galley.size().x
+        + if closable { gap + close_w } else { 0.0 };
     let height = 28.0;
     let (rect, response) =
         ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::click());
@@ -18677,27 +18653,16 @@ fn tab_chip(
     }
     ui.data_mut(|data| data.insert_temp(active_id, active));
     let hovered = response.hovered() || response.has_focus();
-    let fill = if active {
-        theme.palette.bg_page
-    } else {
-        match (style, hovered) {
-            (TabStyle::Session, false) => egui::Color32::TRANSPARENT,
-            (TabStyle::Session, true) => theme.palette.surface_inset,
-            (TabStyle::Panel, true) => theme.palette.surface_inset_hover,
-            (TabStyle::Panel, false) => egui::Color32::TRANSPARENT,
+    let fill = match (style, active, hovered) {
+        (TabStyle::Session, true, _) => theme.palette.bg_page,
+        (TabStyle::Session, false, true) | (TabStyle::Panel, _, true) => {
+            theme.palette.surface_inset
         }
+        _ => egui::Color32::TRANSPARENT,
     };
     let painter = ui.painter();
     if fill != egui::Color32::TRANSPARENT {
         painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
-    }
-    if active {
-        painter.rect_stroke(
-            rect,
-            egui::CornerRadius::same(6),
-            Stroke::new(1.0, theme.palette.border_subtle),
-            egui::StrokeKind::Inside,
-        );
     }
     if response.has_focus() {
         painter.rect_stroke(
@@ -18714,16 +18679,9 @@ fn tab_chip(
         egui::Vec2::new(mark_w, mark_w),
     );
     match mark {
+        TabMark::None => {}
         TabMark::Dot(color) => {
-            painter.circle_filled(
-                mark_rect.center(),
-                3.0,
-                if active {
-                    color
-                } else {
-                    theme.palette.label_quaternary
-                },
-            );
+            painter.circle_filled(mark_rect.center(), 3.0, color);
         }
         TabMark::Icon(icon) => {
             icon.paint(
@@ -18736,60 +18694,10 @@ fn tab_chip(
                 },
             );
         }
-        TabMark::ProjectAvatar {
-            initial,
-            color_index,
-            status,
-        } => {
-            let avatar_rect =
-                egui::Rect::from_center_size(mark_rect.center(), egui::Vec2::splat(18.0));
-            let radius = egui::CornerRadius::same(4);
-            let palette = &theme.palette;
-            let (background, border) = palette
-                .avatars
-                .get(color_index % palette.avatars.len().max(1))
-                .copied()
-                .unwrap_or((palette.bg_elevated, palette.border));
-            painter.rect_filled(avatar_rect, radius, background);
-            let lit = egui::Rect::from_min_max(
-                avatar_rect.min,
-                egui::pos2(
-                    avatar_rect.right(),
-                    avatar_rect.top() + avatar_rect.height() * 0.5,
-                ),
-            );
-            painter.rect_filled(lit, radius, palette.elevation_lit);
-            let initial_galley =
-                painter.layout_no_wrap(initial.clone(), theme.medium_font(10.0), palette.avatar_fg);
-            painter.galley(
-                egui::Pos2::new(
-                    avatar_rect.center().x - initial_galley.size().x / 2.0,
-                    avatar_rect.center().y - initial_galley.size().y / 2.0,
-                ),
-                initial_galley,
-                palette.avatar_fg,
-            );
-            painter.rect_stroke(
-                avatar_rect,
-                radius,
-                Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
-            if let Some(status_color) = status {
-                let center = egui::pos2(avatar_rect.right() - 0.5, avatar_rect.bottom() - 0.5);
-                let ring = if active && fill != egui::Color32::TRANSPARENT {
-                    fill
-                } else {
-                    palette.bg_page
-                };
-                painter.circle_filled(center, 3.8, ring);
-                painter.circle_filled(center, 2.5, status_color);
-            }
-        }
     }
     painter.galley(
         egui::Pos2::new(
-            rect.left() + pad + mark_w + gap,
+            rect.left() + pad + mark_w + mark_gap,
             center_y - galley.size().y / 2.0,
         ),
         galley,
@@ -18797,7 +18705,7 @@ fn tab_chip(
     );
 
     let mut closed = false;
-    if closable && (active || hovered) {
+    if closable {
         let close_rect = egui::Rect::from_center_size(
             egui::Pos2::new(rect.right() - pad - close_w / 2.0, center_y),
             egui::Vec2::splat(close_w),
@@ -18811,30 +18719,36 @@ fn tab_chip(
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close_label));
         let close = Tooltip::new(close_label).show(&close);
-        if close.hovered() {
-            painter.rect_filled(
-                close_rect.shrink(2.0),
-                egui::CornerRadius::same(4),
-                theme.palette.surface_inset_hover,
-            );
-        }
-        if close.has_focus() {
-            painter.rect_stroke(
-                close_rect.shrink(1.0),
-                egui::CornerRadius::same(4),
-                Stroke::new(2.0, theme.palette.focus_ring),
-                egui::StrokeKind::Inside,
-            );
-        }
-        Icon::Close.paint(
-            painter,
-            close_rect.shrink(5.0),
+        let revealed = ui.rect_contains_pointer(rect)
+            || response.has_focus()
+            || close.hovered()
+            || close.has_focus();
+        if revealed {
             if close.hovered() {
-                theme.palette.label_primary
-            } else {
-                theme.palette.label_tertiary
-            },
-        );
+                painter.rect_filled(
+                    close_rect.shrink(2.0),
+                    egui::CornerRadius::same(4),
+                    theme.palette.surface_inset_hover,
+                );
+            }
+            if close.has_focus() {
+                painter.rect_stroke(
+                    close_rect.shrink(1.0),
+                    egui::CornerRadius::same(4),
+                    Stroke::new(2.0, theme.palette.focus_ring),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            Icon::Close.paint(
+                painter,
+                close_rect.shrink(5.0),
+                if close.hovered() {
+                    theme.palette.label_primary
+                } else {
+                    theme.palette.label_tertiary
+                },
+            );
+        }
         let close_keyboard = close.has_focus()
             && ui.input(|input| {
                 input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
@@ -20139,6 +20053,12 @@ mod app_tests {
         app.ensure_timeline_cache();
         assert_eq!(app.timeline_cache.seq, seq);
         assert_eq!(app.timeline_cache.event_len, event_count + 1);
+    }
+
+    #[test]
+    fn macos_titlebar_inset_clears_traffic_lights_until_fullscreen() {
+        assert_eq!(macos_titlebar_leading_inset(false), 92.0);
+        assert_eq!(macos_titlebar_leading_inset(true), 12.0);
     }
 
     #[test]

@@ -11,7 +11,7 @@
   - `dialog_footer`：弹窗右对齐 footer（取消在左、primary 在右，支持 disabled/loading/danger）。
 - 模块页：`page_shell` 使用 `page_action`/`page_back`；`bottom_bar` 只接收 28px 动作并接收 `Option<Keybinding>`；`list_header` 使用 `row_action(Icon::Plus, ..)`。
 - 面板工具条：图标动作统一 `row_action`/`row_danger`；主要文字动作（提交、新建行、保存文档）保持 24px；终端「重连」为 Refresh 图标 + tooltip，「清屏」为文字 Secondary。
-- 自绘控件：`tab_chip` 关闭按钮可聚焦 + Enter/Space + tooltip；`caption_button` 有焦点环、Enter/Space 与 tooltip；`theme_picker` 使用与 Select 一致的 28px 边框触发器，支持 Enter/Space 打开、方向键/Home/End 移动、Enter 确认、Escape 关闭并归还焦点；`plan_disclosure`/`plan_expand_toggle` 使用 2px 焦点环。
+- 自绘控件：`tab_chip` 关闭按钮在悬停或聚焦时显示，可聚焦 + Enter/Space + tooltip；`caption_button` 有焦点环、Enter/Space 与 tooltip；`theme_picker` 使用与 Select 一致的 28px 边框触发器，支持 Enter/Space 打开、方向键/Home/End 移动、Enter 确认、Escape 关闭并归还焦点；`plan_disclosure`/`plan_expand_toggle` 使用 2px 焦点环。
 
 ## 2. 动作矩阵
 
