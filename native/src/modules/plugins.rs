@@ -5,8 +5,8 @@ use danmo_ui::prelude::*;
 
 use super::dto::Plugin;
 use super::{
-    bottom_bar, detail_empty, detail_header, info_row, list_header, list_row, page_shell, section,
-    split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, info_row, list_header, list_row, page_shell_split,
+    section, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -78,7 +78,7 @@ impl PluginsModule {
         let mut market = self.market_tab;
         let back = std::cell::Cell::new(false);
         let theme = ctx.theme;
-        page_shell(
+        page_shell_split(
             ui,
             theme,
             Module::Plugins.icon(),

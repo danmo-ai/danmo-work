@@ -444,8 +444,6 @@ pub fn truncate(text: &str, max: usize) -> String {
 const PAGE_PAD: f32 = 16.0;
 /// Width of the list pane of a master-detail page.
 const LIST_WIDTH: f32 = 276.0;
-/// Gap between the list pane and the detail pane.
-const SPLIT_GAP: f32 = 16.0;
 /// Page-header icon tile. The title is centred on this tile.
 const PAGE_ICON: f32 = 32.0;
 /// Gap between the page icon tile and the title.
@@ -475,7 +473,67 @@ fn sized_slot<R>(
     .inner
 }
 
-/// Page shell for every module: padding, header (icon tile, title,
+fn page_header(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: Icon,
+    title: &str,
+    description: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        let (tile, _) = ui.allocate_exact_size(egui::Vec2::splat(PAGE_ICON), egui::Sense::hover());
+        icon.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(16.0)),
+            theme.palette.label_secondary,
+        );
+        ui.add_space(PAGE_ICON_GAP);
+        // Keep the title from running under 返回 / 刷新.
+        let title_width = (ui.available_width() - 220.0).max(120.0);
+        sized_slot(
+            ui,
+            title_width,
+            PAGE_ICON,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(theme.font_id(TextRole::Title))
+                            .color(theme.palette.label_primary),
+                    )
+                    .truncate(),
+                );
+            },
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+    if !description.is_empty() {
+        ui.add_space(2.0);
+        // Match the title's left edge: icon, the row gap after it,
+        // then the explicit gap before the title.
+        let indent = PAGE_ICON + ui.spacing().item_spacing.x + PAGE_ICON_GAP;
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            let desc_width = (ui.available_width() - 220.0).max(120.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(desc_width);
+                ui.set_width(desc_width);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(description)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+    }
+}
+
+/// Page shell for every module: padding, header (icon, title,
 /// description, actions), then the page content.
 pub fn page_shell(
     ui: &mut egui::Ui,
@@ -495,69 +553,45 @@ pub fn page_shell(
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (tile, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(PAGE_ICON), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    tile,
-                    egui::CornerRadius::same(8),
-                    theme.palette.accent_tint,
-                );
-                icon.paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(16.0)),
-                    theme.palette.accent,
-                );
-                ui.add_space(PAGE_ICON_GAP);
-                // Keep the title from running under 返回 / 刷新.
-                let title_width = (ui.available_width() - 220.0).max(120.0);
-                sized_slot(
-                    ui,
-                    title_width,
-                    PAGE_ICON,
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title)
-                                    .font(theme.font_id(TextRole::Title))
-                                    .color(theme.palette.label_primary),
-                            )
-                            .truncate(),
-                        );
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-            });
-            if !description.is_empty() {
-                ui.add_space(2.0);
-                // Match the title's left edge: icon, the row gap after it,
-                // then the explicit gap before the title.
-                let indent = PAGE_ICON + ui.spacing().item_spacing.x + PAGE_ICON_GAP;
-                ui.horizontal(|ui| {
-                    ui.add_space(indent);
-                    let desc_width = (ui.available_width() - 220.0).max(120.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(desc_width);
-                        ui.set_width(desc_width);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(description)
-                                    .font(theme.font_id(TextRole::Caption))
-                                    .color(theme.palette.label_secondary),
-                            )
-                            .wrap(),
-                        );
-                    });
-                });
-            }
+            page_header(ui, theme, icon, title, description, actions);
             ui.add_space(12.0);
             content(ui);
         });
 }
 
-/// Master-detail scaffold: a list card on the left, the detail pane on the
-/// right. Both take the full height of the page.
+/// Master-detail shell: padded header, then a full-bleed split body.
+pub fn page_shell_split(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: Icon,
+    title: &str,
+    description: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    ui.set_min_height(ui.available_height());
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: PAGE_PAD as i8,
+            right: PAGE_PAD as i8,
+            top: 12,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            page_header(ui, theme, icon, title, description, actions);
+        });
+    let hairline = ui.max_rect();
+    ui.painter().hline(
+        hairline.x_range(),
+        ui.cursor().top(),
+        egui::Stroke::new(1.0, theme.palette.border_hairline),
+    );
+    content(ui);
+}
+
+/// Master-detail scaffold: a full-bleed chrome list on the left, the detail
+/// pane on the right. Both take the full height of the page.
 pub fn split_page(
     ui: &mut egui::Ui,
     _id: &'static str,
@@ -570,24 +604,35 @@ pub fn split_page(
     // the form is not squeezed into the leftover strip.
     if ui.available_width() < danmo_ui::core::spec::layout::COMPACT {
         let list_height = (height * 0.38).clamp(140.0, 240.0);
-        ui.allocate_ui_with_layout(
-            egui::Vec2::new(ui.available_width(), list_height),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                egui::Frame::new()
-                    .fill(theme.palette.bg_base)
-                    .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
-                    .corner_radius(egui::CornerRadius::same(theme.radius.card))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(list_height - 16.0);
-                        left(ui);
-                    });
-            },
+        let band = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::Vec2::new(ui.available_width().max(0.0), list_height),
         );
-        ui.add_space(SPLIT_GAP);
-        right(ui);
+        ui.painter()
+            .rect_filled(band, egui::CornerRadius::ZERO, theme.palette.bg_elevated);
+        egui::Frame::new()
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().max(0.0));
+                ui.set_min_height(list_height - 16.0);
+                left(ui);
+            });
+        ui.painter().hline(
+            band.x_range(),
+            band.bottom(),
+            egui::Stroke::new(1.0, theme.palette.border_hairline),
+        );
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: PAGE_PAD as i8,
+                right: PAGE_PAD as i8,
+                top: 12,
+                bottom: 12,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().max(0.0));
+                right(ui);
+            });
         return;
     }
     ui.horizontal_top(|ui| {
@@ -595,23 +640,46 @@ pub fn split_page(
             egui::Vec2::new(LIST_WIDTH, height),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                let column =
+                    egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::new(LIST_WIDTH, height));
+                ui.painter().rect_filled(
+                    column,
+                    egui::CornerRadius::ZERO,
+                    theme.palette.bg_elevated,
+                );
+                ui.painter().vline(
+                    column.right(),
+                    column.y_range(),
+                    egui::Stroke::new(1.0, theme.palette.border_hairline),
+                );
                 egui::Frame::new()
-                    .fill(theme.palette.bg_base)
-                    .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
-                    .corner_radius(egui::CornerRadius::same(theme.radius.card))
-                    .inner_margin(egui::Margin::same(8))
+                    .inner_margin(egui::Margin::symmetric(8, 10))
                     .show(ui, |ui| {
-                        ui.set_width(LIST_WIDTH - 16.0);
-                        ui.set_min_height(height - 16.0);
+                        ui.set_width((LIST_WIDTH - 16.0).max(0.0));
+                        ui.set_min_height((height - 20.0).max(0.0));
                         left(ui);
                     });
             },
         );
-        ui.add_space(SPLIT_GAP);
-        ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
-            right(ui);
-        });
+        let detail_width = ui.available_width().max(0.0);
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(detail_width, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: PAGE_PAD as i8,
+                        right: PAGE_PAD as i8,
+                        top: 12,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width().max(0.0));
+                        ui.set_min_height((height - 24.0).max(0.0));
+                        right(ui);
+                    });
+            },
+        );
     });
 }
 

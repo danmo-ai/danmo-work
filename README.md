@@ -25,7 +25,7 @@
 
 | | |
 |--|--|
-| **Native Rust workspace** | Three-pane desktop shell (egui + `danmo-ui`): session/project rail, streaming agent turn, right panel tabs — **Plan / Files / Memory / Tables / Changes / Terminal / Trajectory / Inspector / Browser**. 47 built-in themes (light / dark), command palette, image attachments, pending-message queue (steer / reorder / delete), inline approvals and `ask_user` docks, AI review with snapshots and hunk accept / revert |
+| **Native Rust workspace** | Three-pane desktop shell (egui + `danmo-ui`): session/project rail, streaming agent turn, right panel tabs — **Plan / Files / Memory / Tables / Changes / Terminal / Trajectory / Inspector / Browser**. system-blue light / dark theme, command palette, image attachments, pending-message queue (steer / reorder / delete), inline approvals and `ask_user` docks, AI review with snapshots and hunk accept / revert |
 | **Multi-agent teams** | **Team** lead delegates built-in specialists — **Office, Implementer, Explorer, Researcher, Reviewer, Browser, Computer, UI Test, Data, GitHub, Danmo Make, Danmo Novel, Blender** — each in an isolated sub-turn; the main context stays lean and KV-cache friendly |
 | **Plan → Execute** | Plan mode publishes via `create_plan` / `update_plan` into the right-hand Plan panel; hit **Execute** to send the plan into Composer. Day-to-day checklists still use `todowrite` |
 | **File panel + native document surfaces** | Project file tree with read / edit / save for Markdown, source code and plain text; native **PDF** (search, selection, thumbnails, outlines, rotation), **Word / Sheet / Slides** via BetterOffice (layout, formula recalculation, editing, save), images, and an embedded WebView browser panel with element annotation + **Agent browser live preview** |
@@ -98,7 +98,7 @@ Flip **Plan** in the Composer to keep the turn read-only (plus `create_plan` / `
 - **Left rail** — projects and sessions (list / board views), status dots, search, collapse, context actions; **New session** is a draft composer with agent / model pickers.
 - **Center** — streamed user / assistant / thinking / tool cards, inline diffs and file-change groups, nested specialist turns, pending-message queue (interject / reorder / delete), composer status chips (Agent running · Browser activity · Computer activity · current plan step), model & effort picker, skill / expert pickers, slash commands, attachments.
 - **Right panel** — draggable icon tabs: **Plan**, **Files**, **Memory**, **Tables**, **Changes** (git status + unified / split diff), **Terminal** (PTY with find), **Trajectory** (filterable per-turn event log), **Inspector** (usage, file changes, AI review, pending queue, approvals), **Browser**.
-- **Surface polish** — 47 built-in themes (light / dark, JSON token system), reduce-motion support, keyboard navigation and accessible names, platform keybindings, confirm dialogs for destructive actions, i18n (zh / en).
+- **Surface polish** — system-blue light / dark theme, reduce-motion support, keyboard navigation and accessible names, platform keybindings, confirm dialogs for destructive actions, i18n (zh / en).
 
 ### File panel & document surfaces
 

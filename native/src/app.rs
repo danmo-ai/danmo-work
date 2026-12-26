@@ -18,7 +18,7 @@ use danmo_ui::egui::{
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 use danmo_ui::widgets::Spinner;
-use danmo_ui::{theme_info, DEFAULT_THEME};
+use danmo_ui::DEFAULT_THEME;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
@@ -169,8 +169,6 @@ fn rail_action_row(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) ->
     response
 }
 
-/// Stable popup id for Settings › 外观 › 主题.
-const THEME_PICKER_ID: &str = "native-settings-theme-picker";
 /// Stable popup id for the session usage popover.
 const USAGE_POPUP_ID: &str = "native-session-usage-popover";
 
@@ -797,15 +795,6 @@ pub struct NativeApp {
     theme_dark: bool,
     /// `system` / `light` / `dark`, persisted in `native-ui.json`.
     theme_scheme: crate::prefs::ColorScheme,
-    /// The theme picker popover is open (mirrors the egui popup memory).
-    theme_picker_open: bool,
-    theme_query: String,
-    /// Row under the pointer and when hovering started, for the 180 ms
-    /// live-preview warmup.
-    theme_hover: Option<(&'static str, f64)>,
-    theme_cursor: usize,
-    /// Theme painted while hovering the picker, without committing it.
-    theme_preview: Option<&'static str>,
     /// Shared style last installed into `ctx`; avoids re-applying every frame.
     theme_applied: Option<(&'static str, bool)>,
     zoom_percent: u32,
@@ -1077,11 +1066,6 @@ impl NativeApp {
             theme_id: "system-blue",
             theme_dark: true,
             theme_scheme: crate::prefs::ColorScheme::System,
-            theme_picker_open: false,
-            theme_query: String::new(),
-            theme_hover: None,
-            theme_cursor: 0,
-            theme_preview: None,
             theme_applied: None,
             zoom_percent: 100,
             reduce_motion: crate::prefs::ReduceMotion::System,
@@ -1331,41 +1315,8 @@ impl NativeApp {
             .register(Command::new("updater.check", t!("检查更新")).category(t!("连接")))
             .register(Command::new("native.inspector", t!("切换检查器")).category(t!("视图")))
             .register(Command::new("theme.toggle", t!("切换深色 / 浅色主题")).category(t!("外观")))
-            .register(
-                Command::new(
-                    "theme.default-dark",
-                    crate::i18n::fill(
-                        t!("主题：{name} · 深色"),
-                        &[(
-                            "name",
-                            theme_info(DEFAULT_THEME)
-                                .map(|info| info.name)
-                                .unwrap_or(DEFAULT_THEME)
-                                .to_owned(),
-                        )],
-                    ),
-                )
-                .category(t!("外观")),
-            )
-            .register(
-                Command::new(
-                    "theme.default-light",
-                    crate::i18n::fill(
-                        t!("主题：{name} · 浅色"),
-                        &[(
-                            "name",
-                            theme_info(DEFAULT_THEME)
-                                .map(|info| info.name)
-                                .unwrap_or(DEFAULT_THEME)
-                                .to_owned(),
-                        )],
-                    ),
-                )
-                .category(t!("外观")),
-            )
-            .register(Command::new("theme.fog-teal", t!("主题：雾灰青")).category(t!("外观")))
-            .register(Command::new("theme.night-blue", t!("主题：夜蓝")).category(t!("外观")))
-            .register(Command::new("theme.mist-violet", t!("主题：雾紫蓝")).category(t!("外观")))
+            .register(Command::new("theme.default-dark", t!("深色")).category(t!("外观")))
+            .register(Command::new("theme.default-light", t!("浅色")).category(t!("外观")))
             .register(Command::new("module.sessions", t!("模块：会话")).category(t!("模块")))
             .register(Command::new("module.workers", t!("模块：专家团")).category(t!("模块")))
             .register(Command::new("module.knowledge", t!("模块：知识库")).category(t!("模块")))
@@ -1791,19 +1742,16 @@ impl NativeApp {
     }
 
     fn effective_theme_id(&self) -> &'static str {
-        self.theme_preview.unwrap_or(self.theme_id)
+        self.theme_id
     }
 
     pub(crate) fn effective_theme(&self) -> Theme {
         Theme::named(self.effective_theme_id(), self.mode())
     }
 
-    fn set_theme(&mut self, id: &'static str, dark: bool) {
-        let id = theme_info(id).map(|info| info.id).unwrap_or("system-blue");
-        self.theme_id = id;
+    fn set_theme(&mut self, _id: &'static str, dark: bool) {
+        self.theme_id = "system-blue";
         self.theme_dark = dark;
-        self.theme_preview = None;
-        self.theme_hover = None;
         let ctx = self.ctx.clone();
         self.sync_applied_theme(&ctx);
     }
@@ -1843,8 +1791,7 @@ impl NativeApp {
         self.apply_reduce_motion(&ctx);
     }
 
-    /// Install the effective theme into egui once per appearance change. The
-    /// picker's hover preview goes through the same path.
+    /// Install the effective theme into egui once per appearance change.
     fn sync_applied_theme(&mut self, ctx: &Context) {
         let id = self.effective_theme_id();
         let dark = self.theme_dark;
@@ -1863,34 +1810,6 @@ impl NativeApp {
             ),
         );
         self.theme_applied = Some((id, dark));
-    }
-
-    /// Hover preview follows the reference: warm up briefly, then paint the
-    /// hovered theme live until the pointer leaves the picker.
-    fn tick_theme_preview(&mut self, ctx: &Context) {
-        let appearance_visible =
-            self.module == crate::modules::Module::Settings && self.settings_tab == 10;
-        if !self.theme_picker_open || !appearance_visible {
-            if self.theme_picker_open {
-                // Leaving the page must not leave the popup or a hover
-                // preview alive behind another module.
-                egui::Popup::close_id(ctx, egui::Id::unique(THEME_PICKER_ID));
-                self.theme_picker_open = false;
-            }
-            self.theme_hover = None;
-            self.theme_preview = None;
-            return;
-        }
-        let Some((id, started)) = self.theme_hover else {
-            self.theme_preview = None;
-            return;
-        };
-        let elapsed = ctx.input(|input| input.time) - started;
-        if elapsed >= 0.18 {
-            self.theme_preview = Some(id);
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(0.18 - elapsed));
-        }
     }
 
     /// Check the release manifest (Tauri-compatible latest.json) in the background.
@@ -3516,9 +3435,6 @@ impl NativeApp {
                 self.theme_scheme = crate::prefs::ColorScheme::Light;
                 self.set_theme(DEFAULT_THEME, false);
             }
-            "theme.fog-teal" => self.set_theme("fog-teal", true),
-            "theme.night-blue" => self.set_theme("night-blue", true),
-            "theme.mist-violet" => self.set_theme("mist-violet", true),
             "module.sessions" => self.open_module(Module::Sessions),
             "module.workers" => self.open_module(Module::Workers),
             "module.knowledge" => self.open_module(Module::Knowledge),
@@ -4552,14 +4468,10 @@ impl NativeApp {
                 self.right_tabs[0]
             };
             self.inspector_open = prefs.panel_open;
-            self.theme_id = theme_info(&prefs.theme_id)
-                .map(|info| info.id)
-                .unwrap_or("system-blue");
+            self.theme_id = "system-blue";
             self.theme_scheme =
                 crate::prefs::ColorScheme::parse(prefs.theme_scheme.as_deref().unwrap_or("system"));
             self.theme_dark = Self::scheme_is_dark(self.theme_scheme, &ctx);
-            self.theme_preview = None;
-            self.theme_hover = None;
             self.theme_applied = None;
             self.sync_applied_theme(&ctx);
             self.zoom_percent = prefs.zoom_percent.clamp(50, 200);
@@ -4687,7 +4599,6 @@ impl NativeApp {
                 self.theme_dark = dark;
             }
         }
-        self.tick_theme_preview(&ctx);
         self.sync_applied_theme(&ctx);
         let theme = self.effective_theme();
         let palette = theme.palette;
@@ -9469,7 +9380,7 @@ impl NativeApp {
     fn module_view(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width().min(1000.0));
+                ui.set_width(ui.available_width());
                 let mut ctx = ModuleCtx {
                     api: &self.api,
                     ctx: &self.ctx,
@@ -9517,7 +9428,7 @@ impl NativeApp {
         let current = tab;
         let mut back = false;
         let mut refresh = false;
-        crate::modules::page_shell(
+        crate::modules::page_shell_split(
             ui,
             theme,
             Icon::Sliders,
@@ -11956,7 +11867,7 @@ impl NativeApp {
         }
     }
     fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、主题、缩放与动效。"));
+        crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、缩放与动效。"));
         crate::modules::section(ui, theme, t!("界面"), "", |ui| {
             crate::modules::setting_row(ui, theme, t!("语言"), "", |ui| {
                 let mut locale = crate::i18n::locale();
@@ -11988,10 +11899,6 @@ impl NativeApp {
                 {
                     self.set_scheme(scheme);
                 }
-            });
-            ui.add_space(12.0);
-            crate::modules::setting_row(ui, theme, t!("主题"), "", |ui| {
-                self.theme_picker(ui);
             });
             ui.add_space(12.0);
             crate::modules::setting_row(
@@ -12034,278 +11941,6 @@ impl NativeApp {
             );
         });
     }
-    /// Settings `主题` control: a five-band swatch + name trigger that opens a
-    /// searchable picker. Hovering a row previews that theme after a short
-    /// warmup; clicking commits it.
-    fn theme_picker(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let theme = danmo_ui::theme(&ctx);
-        let p = &theme.palette;
-        let popup_id = egui::Id::unique(THEME_PICKER_ID);
-        let mut open = egui::Popup::is_id_open(&ctx, popup_id);
-        self.theme_picker_open = open;
-
-        let current = Theme::named(self.theme_id, self.mode());
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(180.0, 28.0), egui::Sense::click());
-        if response.clicked() {
-            response.request_focus();
-        }
-        let hovered = response.hovered();
-        let corners = egui::CornerRadius::same(6);
-        // Match the boxed Select trigger: bg_base + ring + lit top, with the
-        // open/hover overlays and focus ring from the same control family.
-        ui.painter().rect_filled(rect, corners, p.bg_base);
-        if hovered && !open {
-            ui.painter().rect_filled(rect, corners, p.surface_inset);
-        }
-        if open {
-            ui.painter()
-                .rect_filled(rect, corners, p.surface_inset_hover);
-        }
-        ui.painter().rect_stroke(
-            rect,
-            corners,
-            egui::Stroke::new(1.0, p.elevation_ring),
-            egui::StrokeKind::Inside,
-        );
-        if response.has_focus() && !open {
-            ui.painter().rect_stroke(
-                rect,
-                corners,
-                egui::Stroke::new(1.0, p.focus_ring),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let swatch_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 38.0, rect.center().y),
-            egui::vec2(60.0, 12.0),
-        );
-        paint_theme_swatch(ui, swatch_rect, current.swatch(), p.border);
-        ui.painter().text(
-            egui::pos2(swatch_rect.right() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            current.name,
-            theme.medium_font(13.0),
-            p.label_primary,
-        );
-        Icon::ChevronDown.paint_rotated(
-            ui.painter(),
-            egui::Rect::from_center_size(
-                egui::pos2(rect.right() - 16.0, rect.center().y),
-                egui::Vec2::splat(16.0),
-            ),
-            p.label_secondary,
-            if open { std::f32::consts::PI } else { 0.0 },
-        );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("主题")));
-        let keyboard_toggle = response.has_focus()
-            && ui.input_mut(|input| {
-                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                    || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-            });
-        if response.clicked() || keyboard_toggle {
-            if open {
-                egui::Popup::close_id(&ctx, popup_id);
-            } else {
-                self.theme_query.clear();
-                self.theme_cursor = 0;
-                egui::Popup::open_id(&ctx, popup_id);
-            }
-            open = !open;
-        }
-        self.theme_picker_open = open;
-        if !open {
-            self.theme_hover = None;
-            self.theme_preview = None;
-            return;
-        }
-
-        let frame = egui::Frame::new()
-            .fill(p.bg_base)
-            .stroke(egui::Stroke::new(1.0, p.elevation_ring))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(8))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 16],
-                blur: 32,
-                spread: 0,
-                color: p.shadow_far,
-            });
-        let mut refocus_trigger = false;
-        let mut close_requested = false;
-        // Scroll only when the active row changes. Calling `scroll_to_rect` on
-        // every frame keeps restarting egui's scroll animation and makes the
-        // popup's auto-sized height feed back into its position.
-        let mut scroll_to_cursor = false;
-        egui::Popup::new(popup_id, ctx.clone(), &response, response.layer_id)
-            .open_memory(None)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .align(egui::RectAlign::BOTTOM_END)
-            .width(304.0)
-            .frame(frame)
-            .show(|ui| {
-                ui.set_width(288.0);
-                let search = TextInput::new(&mut self.theme_query)
-                    .icon(Icon::Search)
-                    .quiet(true)
-                    .placeholder(t!("搜索主题"))
-                    .accessible_name(t!("搜索主题"))
-                    .id_salt("native-theme-search")
-                    .width(288.0)
-                    .show(ui);
-                if search.changed() {
-                    self.theme_cursor = 0;
-                    scroll_to_cursor = true;
-                }
-                ui.add_space(6.0);
-                let query = self.theme_query.trim().to_lowercase();
-                let matches: Vec<(&'static str, &'static str)> = all_themes()
-                    .iter()
-                    .filter(|info| {
-                        query.is_empty()
-                            || info.name.to_lowercase().contains(&query)
-                            || info.id.to_lowercase().contains(&query)
-                    })
-                    .map(|info| (info.id, info.name))
-                    .collect();
-                if matches.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(t!("未找到主题"))
-                            .font(theme.font_id(TextRole::Body))
-                            .color(p.label_tertiary),
-                    );
-                } else {
-                    self.theme_cursor = self.theme_cursor.min(matches.len() - 1);
-                    let last = matches.len() - 1;
-                    let nav = ui.input_mut(|input| {
-                        if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                            Some(self.theme_cursor.saturating_add(1).min(last))
-                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                            Some(self.theme_cursor.saturating_sub(1))
-                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
-                            Some(0)
-                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
-                            Some(last)
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(cursor) = nav {
-                        self.theme_cursor = cursor;
-                        scroll_to_cursor = true;
-                    }
-                    let confirm = ui.input_mut(|input| {
-                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                    });
-                    let escape = ui.input_mut(|input| {
-                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                    });
-                    if escape {
-                        close_requested = true;
-                    }
-                    let mut chosen: Option<(&'static str, &'static str)> = if confirm {
-                        matches.get(self.theme_cursor).copied()
-                    } else {
-                        None
-                    };
-                    egui::ScrollArea::vertical()
-                        .id_salt("native-theme-list")
-                        .max_height(312.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for (index, (id, name)) in matches.iter().enumerate() {
-                                let (rect, response) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 28.0),
-                                    egui::Sense::click(),
-                                );
-                                if scroll_to_cursor && index == self.theme_cursor {
-                                    ui.scroll_to_rect(rect, None);
-                                }
-                                let swatch = Theme::named(id, self.mode()).swatch();
-                                if response.hovered() || index == self.theme_cursor {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        egui::CornerRadius::same(4),
-                                        p.surface_inset,
-                                    );
-                                }
-                                if index == self.theme_cursor {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        egui::CornerRadius::same(4),
-                                        egui::Stroke::new(2.0, p.focus_ring),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                                let band_rect = egui::Rect::from_min_size(
-                                    egui::pos2(rect.left() + 8.0, rect.center().y - 6.0),
-                                    egui::vec2(60.0, 12.0),
-                                );
-                                paint_theme_swatch(ui, band_rect, swatch, p.border);
-                                ui.painter().text(
-                                    egui::pos2(band_rect.right() + 10.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    *name,
-                                    theme.medium_font(13.0),
-                                    p.label_primary,
-                                );
-                                let selected = *id == self.theme_id;
-                                if selected {
-                                    Icon::Check.paint(
-                                        ui.painter(),
-                                        egui::Rect::from_center_size(
-                                            egui::pos2(rect.right() - 16.0, rect.center().y),
-                                            egui::Vec2::splat(14.0),
-                                        ),
-                                        p.label_secondary,
-                                    );
-                                }
-                                response.widget_info(|| {
-                                    egui::WidgetInfo::selected(
-                                        egui::Role::RadioButton,
-                                        true,
-                                        selected,
-                                        *name,
-                                    )
-                                });
-                                if response.hovered() {
-                                    if self.theme_hover.map(|(hovered, _)| hovered) != Some(*id) {
-                                        self.theme_hover = Some((id, ui.input(|input| input.time)));
-                                    }
-                                } else if self.theme_hover.map(|(hovered, _)| hovered) == Some(*id)
-                                {
-                                    self.theme_hover = None;
-                                }
-                                if response.clicked() {
-                                    chosen = Some((id, name));
-                                }
-                            }
-                        });
-                    if let Some((id, _)) = chosen {
-                        self.set_theme(id, self.theme_dark);
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                        self.theme_picker_open = false;
-                        refocus_trigger = true;
-                    }
-                }
-            });
-        if close_requested {
-            egui::Popup::close_id(&ctx, popup_id);
-            self.theme_picker_open = false;
-            refocus_trigger = true;
-        }
-        if refocus_trigger {
-            response.request_focus();
-        }
-        self.theme_picker_open = egui::Popup::is_id_open(&ctx, popup_id);
-        if !self.theme_picker_open {
-            self.theme_hover = None;
-            self.theme_preview = None;
-        }
-    }
-
     fn load_session_extras(&mut self) {
         let Some(id) = self.selected.clone() else {
             return;
@@ -18526,32 +18161,6 @@ enum TabStyle {
 struct TabChipResponse {
     clicked: bool,
     closed: bool,
-}
-
-/// 60×12 five-band swatch, proportional to the reference theme picker.
-fn paint_theme_swatch(ui: &egui::Ui, rect: egui::Rect, swatch: ThemeSwatch, border: egui::Color32) {
-    let stage = (rect.width() - 24.0).max(0.0);
-    let bands = [
-        (swatch.sidebar, 13.0),
-        (swatch.stage, stage),
-        (swatch.surface, 6.0),
-        (swatch.primary, 3.0),
-        (swatch.accent, 2.0),
-    ];
-    let mut x = rect.left();
-    for (color, width) in bands {
-        let band =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
-        ui.painter()
-            .rect_filled(band, egui::CornerRadius::ZERO, color);
-        x += width;
-    }
-    ui.painter().rect_stroke(
-        rect,
-        egui::CornerRadius::same(3),
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
 }
 
 /// A caption button styled per platform: 46×40 flush segments on Windows,

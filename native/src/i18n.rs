@@ -1053,7 +1053,7 @@ const EN: &[(&str, &str)] = &[
         "Set to 0 to follow the default max steps in settings.",
     ),
     ("详情", "Details"),
-    ("语言、主题、缩放与动效。", "Language, theme, zoom and motion."),
+    ("语言、缩放与动效。", "Language, zoom and motion."),
     (
         "连接状态、版本与更新。",
         "Connection status, version and updates.",
