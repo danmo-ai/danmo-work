@@ -1766,6 +1766,17 @@ fn preview_workspace_polish() {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../out/run/{name}.png"));
         image.save(&path).expect("save polished workspace");
         println!("wrote {}", path.display());
+        if name == "polish-light" {
+            harness
+                .get_by_role_and_label(egui::Role::Button, "收起左面板")
+                .click();
+            harness.run_steps(4);
+            let collapsed = harness.render().expect("render collapsed rail");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../out/run/polish-collapsed.png");
+            collapsed.save(&path).expect("save collapsed rail");
+            println!("wrote {}", path.display());
+        }
     }
 }
 
