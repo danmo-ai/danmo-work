@@ -5920,6 +5920,19 @@ impl NativeApp {
                             )
                         })
                         .collect();
+                    if let Some(primary) = self
+                        .agents
+                        .iter()
+                        .find(|agent| agent.mode != "subagent")
+                        .map(|agent| agent.id.clone())
+                    {
+                        if self.send_agent.is_empty() {
+                            self.send_agent = primary.clone();
+                        }
+                        if self.compose_agent.is_empty() {
+                            self.compose_agent = primary;
+                        }
+                    }
                     let lead_id = if self.compose_open {
                         self.compose_agent.clone()
                     } else {
@@ -6194,6 +6207,9 @@ impl NativeApp {
                                 crate::modules::format_compact(context_window),
                                 context_pct
                             );
+                            let show_composer_footer = self.composer_details_open
+                                || (self.compose_open && !self.projects.is_empty());
+                            let mut toggle_composer_details = false;
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
                                     .floating(false)
@@ -6432,263 +6448,259 @@ impl NativeApp {
                                                 model_changed = true;
                                             }
                                         }
-                                    })
-                                    .footer(|ui| {
-                                        ui.horizontal(|ui| {
-                                            if self.compose_open && !self.projects.is_empty() {
-                                                let projects: Vec<(String, &str)> = self
-                                                    .projects
+                                        if IconButton::new(Icon::Sliders, t!("详情"))
+                                            .size(ControlSize::Small)
+                                            .selected(self.composer_details_open)
+                                            .show(ui)
+                                            .clicked()
+                                        {
+                                            toggle_composer_details = true;
+                                        }
+                                    });
+                            if show_composer_footer {
+                                composer = composer.footer(|ui| {
+                                    ui.horizontal(|ui| {
+                                        if self.compose_open && !self.projects.is_empty() {
+                                            let projects: Vec<(String, &str)> = self
+                                                .projects
+                                                .iter()
+                                                .map(|project| {
+                                                    (project.id.clone(), project.name.as_str())
+                                                })
+                                                .collect();
+                                            let mut project = self
+                                                .compose_project
+                                                .clone()
+                                                .unwrap_or_else(|| projects[0].0.clone());
+                                            if Select::new(
+                                                "native-compose-project",
+                                                &mut project,
+                                                &projects,
+                                            )
+                                            .width(126.0)
+                                            .ghost(true)
+                                            .show(ui)
+                                            .changed()
+                                            {
+                                                self.compose_project = Some(project);
+                                            }
+                                        }
+                                        let primaries: Vec<(String, String)> = self
+                                            .agents
+                                            .iter()
+                                            .filter(|agent| agent.mode != "subagent")
+                                            .map(|agent| {
+                                                (
+                                                    agent.id.clone(),
+                                                    if agent.name.is_empty() {
+                                                        agent.id.clone()
+                                                    } else {
+                                                        agent.name.clone()
+                                                    },
+                                                )
+                                            })
+                                            .collect();
+                                        if !primaries.is_empty() {
+                                            let mut agent = if self.compose_open {
+                                                self.compose_agent.clone()
+                                            } else {
+                                                self.send_agent.clone()
+                                            };
+                                            if agent.is_empty() {
+                                                agent = primaries[0].0.clone();
+                                                if self.compose_open {
+                                                    self.compose_agent = agent.clone();
+                                                } else {
+                                                    self.send_agent = agent.clone();
+                                                }
+                                            }
+                                            let mut agent_index = primaries
+                                                .iter()
+                                                .position(|(id, _)| id == &agent)
+                                                .unwrap_or(0);
+                                            let changed = if !self.composer_details_open {
+                                                false
+                                            } else if primaries.len() == 1 {
+                                                // One primary agent: nothing to choose, so a
+                                                // quiet label instead of a boxed control inside
+                                                // the footer frame (nested double outline).
+                                                ui.label(
+                                                    RichText::new(primaries[0].1.as_str())
+                                                        .font(theme.font_id(TextRole::Nav))
+                                                        .color(palette.label_secondary),
+                                                );
+                                                false
+                                            } else if primaries.len() <= 4 {
+                                                let options: Vec<(usize, &str)> = primaries
                                                     .iter()
-                                                    .map(|project| {
-                                                        (project.id.clone(), project.name.as_str())
+                                                    .enumerate()
+                                                    .map(|(index, (_, name))| {
+                                                        (index, name.as_str())
                                                     })
                                                     .collect();
-                                                let mut project = self
-                                                    .compose_project
-                                                    .clone()
-                                                    .unwrap_or_else(|| projects[0].0.clone());
-                                                if Select::new(
-                                                    "native-compose-project",
-                                                    &mut project,
-                                                    &projects,
+                                                Segmented::new(
+                                                    "native-send-agent",
+                                                    &mut agent_index,
+                                                    &options,
                                                 )
-                                                .width(126.0)
+                                                .show(ui)
+                                                .changed()
+                                            } else {
+                                                let options: Vec<(String, &str)> = primaries
+                                                    .iter()
+                                                    .map(|(id, name)| (id.clone(), name.as_str()))
+                                                    .collect();
+                                                Select::new(
+                                                    "native-send-agent",
+                                                    &mut agent,
+                                                    &options,
+                                                )
+                                                .width(120.0)
                                                 .ghost(true)
                                                 .show(ui)
                                                 .changed()
-                                                {
-                                                    self.compose_project = Some(project);
+                                            };
+                                            if changed {
+                                                if primaries.len() <= 4 {
+                                                    agent = primaries[agent_index].0.clone();
                                                 }
-                                            }
-                                            let primaries: Vec<(String, String)> = self
-                                                .agents
-                                                .iter()
-                                                .filter(|agent| agent.mode != "subagent")
-                                                .map(|agent| {
-                                                    (
-                                                        agent.id.clone(),
-                                                        if agent.name.is_empty() {
-                                                            agent.id.clone()
-                                                        } else {
-                                                            agent.name.clone()
-                                                        },
-                                                    )
-                                                })
-                                                .collect();
-                                            if !primaries.is_empty() {
-                                                let mut agent = if self.compose_open {
-                                                    self.compose_agent.clone()
+                                                if self.compose_open {
+                                                    self.compose_agent = agent.clone();
                                                 } else {
-                                                    self.send_agent.clone()
-                                                };
-                                                if agent.is_empty() {
-                                                    agent = primaries[0].0.clone();
-                                                    if self.compose_open {
-                                                        self.compose_agent = agent.clone();
-                                                    } else {
-                                                        self.send_agent = agent.clone();
-                                                    }
-                                                }
-                                                let mut agent_index = primaries
-                                                    .iter()
-                                                    .position(|(id, _)| id == &agent)
-                                                    .unwrap_or(0);
-                                                let changed = if !self.composer_details_open {
-                                                    false
-                                                } else if primaries.len() == 1 {
-                                                    // One primary agent: nothing to choose, so a
-                                                    // quiet label instead of a boxed control inside
-                                                    // the footer frame (nested double outline).
-                                                    ui.label(
-                                                        RichText::new(primaries[0].1.as_str())
-                                                            .font(theme.font_id(TextRole::Nav))
-                                                            .color(palette.label_secondary),
-                                                    );
-                                                    false
-                                                } else if primaries.len() <= 4 {
-                                                    let options: Vec<(usize, &str)> = primaries
-                                                        .iter()
-                                                        .enumerate()
-                                                        .map(|(index, (_, name))| {
-                                                            (index, name.as_str())
-                                                        })
-                                                        .collect();
-                                                    Segmented::new(
-                                                        "native-send-agent",
-                                                        &mut agent_index,
-                                                        &options,
-                                                    )
-                                                    .show(ui)
-                                                    .changed()
-                                                } else {
-                                                    let options: Vec<(String, &str)> = primaries
-                                                        .iter()
-                                                        .map(|(id, name)| {
-                                                            (id.clone(), name.as_str())
-                                                        })
-                                                        .collect();
-                                                    Select::new(
-                                                        "native-send-agent",
-                                                        &mut agent,
-                                                        &options,
-                                                    )
-                                                    .width(120.0)
-                                                    .ghost(true)
-                                                    .show(ui)
-                                                    .changed()
-                                                };
-                                                if changed {
-                                                    if primaries.len() <= 4 {
-                                                        agent = primaries[agent_index].0.clone();
-                                                    }
-                                                    if self.compose_open {
-                                                        self.compose_agent = agent.clone();
-                                                    } else {
-                                                        self.send_agent = agent.clone();
-                                                        if let Some(id) = self.selected.clone() {
-                                                            if self.network {
-                                                                let api = self.api.clone();
-                                                                let ctx = self.ctx.clone();
-                                                                std::thread::spawn(move || {
-                                                                    let _ = api.patch_session(
-                                                                        &id,
-                                                                        serde_json::json!({
-                                                                            "agentId": agent
-                                                                        }),
-                                                                    );
-                                                                    ctx.request_repaint();
-                                                                });
-                                                            }
+                                                    self.send_agent = agent.clone();
+                                                    if let Some(id) = self.selected.clone() {
+                                                        if self.network {
+                                                            let api = self.api.clone();
+                                                            let ctx = self.ctx.clone();
+                                                            std::thread::spawn(move || {
+                                                                let _ = api.patch_session(
+                                                                    &id,
+                                                                    serde_json::json!({
+                                                                        "agentId": agent
+                                                                    }),
+                                                                );
+                                                                ctx.request_repaint();
+                                                            });
                                                         }
                                                     }
                                                 }
                                             }
-                                            let mut plan = self.plan_mode;
-                                            if self.composer_details_open
-                                                && Switch::new(&mut plan, t!("计划"))
-                                                    .show(ui)
-                                                    .changed()
-                                            {
-                                                self.plan_mode = plan;
-                                                if let Some(id) = self.selected.clone() {
-                                                    if self.network {
-                                                        let api = self.api.clone();
-                                                        let ctx = self.ctx.clone();
-                                                        std::thread::spawn(move || {
-                                                            let _ = api.patch_session(
-                                                                &id,
-                                                                serde_json::json!({
-                                                                    "planMode": plan
-                                                                }),
-                                                            );
-                                                            ctx.request_repaint();
-                                                        });
-                                                    }
+                                        }
+                                        let mut plan = self.plan_mode;
+                                        if self.composer_details_open
+                                            && Switch::new(&mut plan, t!("计划")).show(ui).changed()
+                                        {
+                                            self.plan_mode = plan;
+                                            if let Some(id) = self.selected.clone() {
+                                                if self.network {
+                                                    let api = self.api.clone();
+                                                    let ctx = self.ctx.clone();
+                                                    std::thread::spawn(move || {
+                                                        let _ = api.patch_session(
+                                                            &id,
+                                                            serde_json::json!({
+                                                                "planMode": plan
+                                                            }),
+                                                        );
+                                                        ctx.request_repaint();
+                                                    });
                                                 }
                                             }
-                                            let branch = self
-                                                .git_branches
-                                                .value()
-                                                .map(|branches| branches.current.clone())
-                                                .filter(|branch| !branch.is_empty())
-                                                .or_else(|| {
-                                                    self.changes
-                                                        .as_ref()
-                                                        .map(|changes| changes.branch.clone())
-                                                })
-                                                .unwrap_or_default();
-                                            if Button::new(t!("详情"))
-                                                .variant(ButtonVariant::Ghost)
-                                                .size(ControlSize::Small)
-                                                .show(ui)
-                                                .clicked()
-                                            {
-                                                self.composer_details_open =
-                                                    !self.composer_details_open;
-                                            }
-                                            let show_context = self.composer_details_open
-                                                && composer_width >= 420.0
-                                                && context_prompt > 0;
-                                            let context_width = if show_context {
-                                                ui.painter()
-                                                    .layout_no_wrap(
-                                                        context_text.clone(),
-                                                        theme.font_id(TextRole::Caption),
-                                                        context_tone,
-                                                    )
-                                                    .size()
-                                                    .x
+                                        }
+                                        let branch = self
+                                            .git_branches
+                                            .value()
+                                            .map(|branches| branches.current.clone())
+                                            .filter(|branch| !branch.is_empty())
+                                            .or_else(|| {
+                                                self.changes
+                                                    .as_ref()
+                                                    .map(|changes| changes.branch.clone())
+                                            })
+                                            .unwrap_or_default();
+                                        let show_context = self.composer_details_open
+                                            && composer_width >= 420.0
+                                            && context_prompt > 0;
+                                        let context_width = if show_context {
+                                            ui.painter()
+                                                .layout_no_wrap(
+                                                    context_text.clone(),
+                                                    theme.font_id(TextRole::Caption),
+                                                    context_tone,
+                                                )
+                                                .size()
+                                                .x
+                                        } else {
+                                            0.0
+                                        };
+                                        if self.composer_details_open
+                                            && composer_width >= 420.0
+                                            && !branch.is_empty()
+                                        {
+                                            let branch_font = danmo_ui::theme(ui.ctx())
+                                                .font_id(TextRole::Caption);
+                                            let reserved = if show_context {
+                                                context_width + 12.0
                                             } else {
                                                 0.0
                                             };
-                                            if self.composer_details_open
-                                                && composer_width >= 420.0
-                                                && !branch.is_empty()
-                                            {
-                                                let branch_font = danmo_ui::theme(ui.ctx())
-                                                    .font_id(TextRole::Caption);
-                                                let reserved = if show_context {
-                                                    context_width + 12.0
-                                                } else {
-                                                    0.0
-                                                };
-                                                let max_label =
-                                                    (ui.available_width() - reserved - 20.0)
-                                                        .max(0.0);
-                                                let branch_label = if max_label >= 12.0 {
-                                                    clamp_text_width(
-                                                        ui,
-                                                        branch.as_str(),
-                                                        &branch_font,
-                                                        max_label,
-                                                    )
-                                                } else {
-                                                    String::new()
-                                                };
-                                                if !branch_label.is_empty() {
-                                                    let (slot, _) = ui.allocate_exact_size(
-                                                        egui::Vec2::splat(16.0),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    Icon::GitBranch.paint(
-                                                        ui.painter(),
-                                                        egui::Rect::from_center_size(
-                                                            slot.center(),
-                                                            egui::Vec2::splat(12.0),
-                                                        ),
-                                                        palette.label_tertiary,
-                                                    );
-                                                    ui.add_space(4.0);
-                                                    ui.label(
-                                                        RichText::new(branch_label)
-                                                            .font(branch_font)
-                                                            .color(palette.label_tertiary),
-                                                    )
-                                                    .on_hover_text(branch.as_str());
-                                                }
-                                            }
-                                            if show_context {
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(context_text.as_str())
-                                                                .font(
-                                                                    theme
-                                                                        .font_id(TextRole::Caption),
-                                                                )
-                                                                .color(context_tone),
-                                                        )
-                                                        .on_hover_text(context_hover.as_str());
-                                                    },
+                                            let max_label =
+                                                (ui.available_width() - reserved - 20.0).max(0.0);
+                                            let branch_label = if max_label >= 12.0 {
+                                                clamp_text_width(
+                                                    ui,
+                                                    branch.as_str(),
+                                                    &branch_font,
+                                                    max_label,
+                                                )
+                                            } else {
+                                                String::new()
+                                            };
+                                            if !branch_label.is_empty() {
+                                                let (slot, _) = ui.allocate_exact_size(
+                                                    egui::Vec2::splat(16.0),
+                                                    egui::Sense::hover(),
                                                 );
+                                                Icon::GitBranch.paint(
+                                                    ui.painter(),
+                                                    egui::Rect::from_center_size(
+                                                        slot.center(),
+                                                        egui::Vec2::splat(12.0),
+                                                    ),
+                                                    palette.label_tertiary,
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(branch_label)
+                                                        .font(branch_font)
+                                                        .color(palette.label_tertiary),
+                                                )
+                                                .on_hover_text(branch.as_str());
                                             }
-                                        });
+                                        }
+                                        if show_context {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(context_text.as_str())
+                                                            .font(theme.font_id(TextRole::Caption))
+                                                            .color(context_tone),
+                                                    )
+                                                    .on_hover_text(context_hover.as_str());
+                                                },
+                                            );
+                                        }
                                     });
+                                });
+                            }
                             if !self.compose_open {
                                 composer = composer.queue_label(t!("排队"));
                             }
                             let result = composer.show(ui);
+                            if toggle_composer_details {
+                                self.composer_details_open = !self.composer_details_open;
+                            }
                             self.composer_card_rect = result.response.rect;
                             if effort_changed || model_changed {
                                 self.persist_session_model();
