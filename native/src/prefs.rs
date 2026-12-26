@@ -104,7 +104,8 @@ pub struct Prefs {
     /// The right column is visible (3-column layout is the default).
     #[serde(default = "default_true")]
     pub panel_open: bool,
-    #[serde(default)]
+    /// Kept so older `native-ui.json` files still load. The board view is gone.
+    #[serde(default, skip_serializing)]
     pub session_view: usize,
     #[serde(default)]
     pub fold_tools: bool,
@@ -119,10 +120,12 @@ pub struct Prefs {
     /// still read this field; `theme_scheme` is authoritative.
     #[serde(default = "default_true")]
     pub theme_dark: bool,
-    /// Dragged right-panel outer widths per tab. Tabs without an entry use
-    /// the reading-column default (centre 764pt, right takes the remainder).
+    /// Dragged centre-column widths per tab. Tabs without an entry use the
+    /// reading-column default (centre 764pt, right takes the remainder).
+    /// Older files stored absolute right-panel widths in `right_widths`;
+    /// those entries are ignored so a squeezed split cannot stick.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub right_widths: HashMap<usize, f32>,
+    pub centre_widths: HashMap<usize, f32>,
     /// Whole-app zoom, in percent.
     #[serde(default = "default_zoom")]
     pub zoom_percent: u32,
@@ -155,7 +158,7 @@ impl Default for Prefs {
             theme_id: default_theme_id(),
             theme_scheme: Some("system".to_owned()),
             theme_dark: true,
-            right_widths: HashMap::new(),
+            centre_widths: HashMap::new(),
             zoom_percent: 100,
             reduce_motion: ReduceMotion::System,
         }
@@ -216,5 +219,11 @@ mod tests {
     #[test]
     fn fresh_prefs_follow_the_system() {
         assert_eq!(Prefs::default().theme_scheme.as_deref(), Some("system"));
+    }
+
+    #[test]
+    fn legacy_right_widths_are_ignored() {
+        let old: Prefs = serde_json::from_str(r#"{"right_widths":{"1":859.625}}"#).unwrap();
+        assert!(old.centre_widths.is_empty());
     }
 }
