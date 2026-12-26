@@ -1269,6 +1269,8 @@ impl NativeApp {
             ModelDto {
                 id: "deepseek/deepseek-flash".to_owned(),
                 name: "deepseek-flash".to_owned(),
+                provider_name: "Work DeepSeek".to_owned(),
+                provider_account: "Personal".to_owned(),
                 available_efforts: vec![
                     "off".to_owned(),
                     "low".to_owned(),
@@ -6425,7 +6427,9 @@ impl NativeApp {
                                         let model_labels: Vec<(String, String)> = self
                                             .models
                                             .iter()
-                                            .map(|model| (model.id.clone(), model.id.clone()))
+                                            .map(|model| {
+                                                (model.id.clone(), model_picker_label(model))
+                                            })
                                             .collect();
                                         if !model_labels.is_empty() {
                                             let mut selected_model = if self.compose_open {
@@ -6441,6 +6445,12 @@ impl NativeApp {
                                                     self.send_model = selected_model.clone();
                                                 }
                                             }
+                                            let selected_model_label = self
+                                                .models
+                                                .iter()
+                                                .find(|model| model.id == selected_model)
+                                                .map(model_display_label)
+                                                .unwrap_or_else(|| selected_model.clone());
                                             let options: Vec<(String, &str)> = model_labels
                                                 .iter()
                                                 .map(|(id, label)| (id.clone(), label.as_str()))
@@ -6450,6 +6460,7 @@ impl NativeApp {
                                                 &mut selected_model,
                                                 &options,
                                             )
+                                            .trigger_label(&selected_model_label)
                                             .width(176.0)
                                             .ghost(true)
                                             .show(ui)
@@ -16472,6 +16483,26 @@ fn plan_expand_toggle(ui: &mut egui::Ui, theme: &Theme, expanded: bool) -> bool 
     response.clicked() || keyboard
 }
 
+fn model_display_label(model: &ModelDto) -> String {
+    if model.name.trim().is_empty() {
+        model.id.rsplit('/').next().unwrap_or(&model.id).to_owned()
+    } else {
+        model.name.clone()
+    }
+}
+
+fn model_picker_label(model: &ModelDto) -> String {
+    let model_name = model_display_label(model);
+    let provider_name = model.provider_name.trim();
+    let account = model.provider_account.trim();
+    match (provider_name.is_empty(), account.is_empty()) {
+        (true, true) => model_name,
+        (false, true) => format!("{model_name} · {provider_name}"),
+        (true, false) => format!("{model_name} · {account}"),
+        (false, false) => format!("{model_name} · {provider_name} ({account})"),
+    }
+}
+
 /// Status line in the plan summary card: a colored dot (pulsing while work is
 /// live) plus a 13/530 label, quieter than stacking badges.
 fn effort_label(effort: &str) -> &'static str {
@@ -19409,6 +19440,21 @@ mod app_tests {
             ("deepseek/deepseek-flash".to_owned(), None)
         );
         assert_eq!(split_model_effort("a/b/c"), ("a/b/c".to_owned(), None));
+    }
+
+    #[test]
+    fn model_picker_label_uses_display_names_and_distinguishes_accounts() {
+        let model = ModelDto {
+            id: "kimi-code-plan-cn-2/k3.2-flash".into(),
+            name: "K3.2 Flash".into(),
+            provider_name: "Kimi 工作账号".into(),
+            provider_account: "team@example.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            model_picker_label(&model),
+            "K3.2 Flash · Kimi 工作账号 (team@example.com)"
+        );
     }
 
     #[test]

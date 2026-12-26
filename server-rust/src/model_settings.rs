@@ -95,6 +95,8 @@ pub struct EnabledModel {
     pub id: String,
     pub name: String,
     pub provider_id: String,
+    pub provider_name: String,
+    pub provider_account: String,
     pub catalog_provider_id: String,
     pub enabled: bool,
     pub available_efforts: Vec<String>,
@@ -372,6 +374,16 @@ pub fn enabled_model(
             resolved.metadata.model.name.clone()
         },
         provider_id: provider_config_id.into(),
+        provider_name: if provider.name.trim().is_empty() {
+            provider_config_id.into()
+        } else {
+            provider.name.clone()
+        },
+        provider_account: provider
+            .connection
+            .account_label
+            .clone()
+            .unwrap_or_default(),
         catalog_provider_id: provider.catalog_provider_id.clone(),
         enabled: true,
         available_efforts: {
@@ -686,6 +698,10 @@ mod tests {
         let provider = ProviderSettings {
             name: "Work DeepSeek".into(),
             catalog_provider_id: "deepseek".into(),
+            connection: ProviderConnection {
+                account_label: Some("Personal".into()),
+                ..Default::default()
+            },
             models: BTreeMap::from([(
                 "deepseek-chat".into(),
                 ModelSetting {
@@ -697,7 +713,6 @@ mod tests {
                     ..Default::default()
                 },
             )]),
-            ..Default::default()
         };
         manager
             .upsert_provider("default", "work-deepseek", provider)
@@ -713,6 +728,8 @@ mod tests {
         assert_eq!(model.generation.temperature, Some(0.0));
         let models = manager.enabled_models("default").await.unwrap();
         assert_eq!(models[0].id, "work-deepseek/deepseek-chat");
+        assert_eq!(models[0].provider_name, "Work DeepSeek");
+        assert_eq!(models[0].provider_account, "Personal");
         assert_eq!(models[0].available_efforts, vec!["off", "low", "high"]);
     }
 
@@ -740,6 +757,10 @@ mod tests {
         ProviderSettings {
             name: "Work DeepSeek".into(),
             catalog_provider_id: "deepseek".into(),
+            connection: ProviderConnection {
+                account_label: Some("Personal".into()),
+                ..Default::default()
+            },
             models: BTreeMap::from([(
                 "deepseek-chat".into(),
                 ModelSetting {
@@ -748,7 +769,6 @@ mod tests {
                     ..Default::default()
                 },
             )]),
-            ..Default::default()
         }
     }
 

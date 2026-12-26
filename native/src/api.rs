@@ -411,6 +411,10 @@ pub struct ModelDto {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub provider_name: String,
+    #[serde(default)]
+    pub provider_account: String,
+    #[serde(default)]
     pub available_efforts: Vec<String>,
     #[serde(default)]
     pub vision: bool,
@@ -2254,9 +2258,11 @@ mod tests {
     #[test]
     fn enabled_model_reads_max_output_tokens() {
         let dto: ModelDto = serde_json::from_str(
-            r#"{"id":"demo","name":"Demo","maxOutputTokens":8192,"contextWindow":128000}"#,
+            r#"{"id":"demo","name":"Demo","providerName":"Work DeepSeek","providerAccount":"Personal","maxOutputTokens":8192,"contextWindow":128000}"#,
         )
         .expect("enabled model");
+        assert_eq!(dto.provider_name, "Work DeepSeek");
+        assert_eq!(dto.provider_account, "Personal");
         assert_eq!(dto.max_output_tokens, 8192);
         assert_eq!(dto.context_window, 128000);
     }

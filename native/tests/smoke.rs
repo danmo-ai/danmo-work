@@ -776,11 +776,19 @@ fn composer_follows_restored_session_model() {
         .click_accesskit();
     harness.run_steps(4);
     assert!(harness
-        .query_all_by_role_and_label(egui::Role::ComboBox, "deepseek/deepseek-flash")
+        .query_all_by_role_and_label(egui::Role::ComboBox, "deepseek-flash")
         .next()
         .is_some());
     assert!(harness
         .query_all_by_role_and_label(egui::Role::ComboBox, "高")
+        .next()
+        .is_some());
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "deepseek-flash")
+        .click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label("deepseek-flash · Work DeepSeek (Personal)")
         .next()
         .is_some());
 }
