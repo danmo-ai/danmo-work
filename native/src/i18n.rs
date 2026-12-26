@@ -43,6 +43,13 @@ fn system_is_chinese() -> bool {
 }
 
 const EN: &[(&str, &str)] = &[
+    ("正在暂停","Pausing"),
+    ("重试","Retry"),
+    ("暂停","Pause"),
+    ("已请求暂停","Pause requested"),
+    ("已重试","Retry started"),
+    ("导出会话 JSONL","Export session JSONL"),
+
     ("专家团", "Experts"),
     ("技能库", "Skills"),
     ("连接器", "Connectors"),
@@ -1512,6 +1519,13 @@ const EN: &[(&str, &str)] = &[
     ("审批已提交", "Approval submitted"),
     ("审批已提交（演示数据）", "Approval submitted (demo data)"),
     ("密钥仅加密保存在 Work 后端。", "The key is stored encrypted in the Work backend only."),
+    ("系统钥匙串", "System keychain"),
+    ("环境主密钥", "Environment master key"),
+    ("本地密钥文件（系统钥匙串不可用）", "Local key file (system keychain unavailable)"),
+    ("本地密钥文件", "Local key file"),
+    ("密钥存储不可用", "Secret storage unavailable"),
+    ("{} 条旧密文将在使用时自动迁移。", "{} legacy ciphertexts will migrate automatically when used."),
+    ("提供商密钥仅以密文保存，不会回显。", "Provider keys are stored only as ciphertext and are never echoed back."),
     ("展开其余 {} 项", "Show {} more"),
     ("展开思考", "Expand thinking"),
     ("工具 ID", "Tool ID"),

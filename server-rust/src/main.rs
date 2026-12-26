@@ -56,7 +56,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 work_db: config.work_db_path.clone(),
                 history_db,
                 product_db: config.product_db_path.clone(),
-                agent_db: config.data_dir.join("agent.db"),
+                agent_db: config.runtime_path(),
                 backup_dir: config.data_dir.join("migration-backups"),
             })?;
         tracing::info!(?report, "one-time legacy database migration completed");
@@ -95,6 +95,19 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let secret_store = std::sync::Arc::new(danmo_work_server::secrets::WorkSecretStore::new(
         &config.work_db_path,
     ));
+    match secret_store.initialize() {
+        Ok(status) => {
+            if status.fallback {
+                tracing::warn!(
+                    backend = %status.backend,
+                    "provider secrets are using the local-file fallback"
+                );
+            } else {
+                tracing::info!(backend = %status.backend, "provider secret storage initialized");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "provider secret storage initialization failed"),
+    }
     let mcp =
         danmo_work_server::mcp::McpManager::open(&config.data_dir, Some(secret_store.clone()))?
             .with_catalog(agent.tool_catalog());
@@ -242,12 +255,12 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     automations.set_products(products.clone());
     automations.set_projects(projects.clone());
     automations.start_scheduler();
-    // Settle stale approval buttons before any recovered turn can append new
-    // tool results or model responses.
-    products.expire_pending_approvals()?;
+    // Waiting gates survive restarts. Only deadlines or explicit decisions wake them.
     let recovered = agent.recover_running().await?;
     tracing::info!(recovered, "embedded agent recovery completed");
+    agent.start_scheduler();
     let replayed = products.recover_running()?;
+    products.start_compaction_scheduler();
     tracing::info!(replayed, "product projection replay started");
     let discover_mcp = mcp.clone();
     tokio::spawn(async move { discover_mcp.auto_discover_all().await });

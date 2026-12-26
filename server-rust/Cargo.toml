@@ -27,6 +27,7 @@ uuid = { version = "1", features = ["v4"] }
 encoding_rs = "0.8"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust"] }
 qrcodegen = "1"
 aes = "0.8"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
@@ -48,6 +49,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 path-clean = "1"
 regex = "1"
 walkdir = "2"
+zeroize = "1"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }

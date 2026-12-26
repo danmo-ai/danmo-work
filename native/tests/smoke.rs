@@ -1415,6 +1415,11 @@ fn settings_page_lists_models_and_agents() {
     assert!(harness.query_all_by_label("提供商").next().is_some());
     assert!(harness.query_all_by_label("Anthropic").next().is_some());
     assert!(harness.query_all_by_label("DeepSeek").next().is_some());
+    assert!(harness.query_all_by_label("系统钥匙串").next().is_some());
+    assert!(harness
+        .query_all_by_label("提供商密钥仅以密文保存，不会回显。")
+        .next()
+        .is_some());
     assert!(harness.query_all_by_label("2 个可用模型").next().is_some());
 
     // Models can be enabled/disabled directly on the provider card.

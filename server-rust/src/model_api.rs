@@ -17,7 +17,7 @@ use crate::{
         EnabledModel, ModelSetting, ModelSettingsError, ModelSettingsManager, ProviderConnection,
         ProviderSettings, DEFAULT_MODEL_SCOPE,
     },
-    secrets::model_secret_ref,
+    secrets::{model_secret_ref, WorkSecretStorageStatus},
     ApiError, AppState,
 };
 
@@ -70,6 +70,7 @@ pub struct ModelProvidersResponse {
     pub providers: Vec<ModelProviderDto>,
     pub catalog: Vec<CatalogProviderDto>,
     pub catalog_error: Option<String>,
+    pub secret_storage: Option<WorkSecretStorageStatus>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -150,10 +151,21 @@ pub(crate) async fn list_model_providers(
         Ok(catalog) => (catalog.into_iter().map(catalog_dto).collect(), None),
         Err(error) => (Vec::new(), Some(error.to_string())),
     };
+    let secret_storage = state.model_secret_store.as_ref().map(|store| {
+        store.storage_status().unwrap_or_else(|error| {
+            tracing::warn!(%error, "model secret storage status unavailable");
+            WorkSecretStorageStatus {
+                backend: "unavailable".into(),
+                fallback: true,
+                pending_migration: 0,
+            }
+        })
+    });
     Ok(Json(ModelProvidersResponse {
         providers,
         catalog,
         catalog_error,
+        secret_storage,
     }))
 }
 
@@ -219,6 +231,11 @@ pub(crate) async fn upsert_model_provider(
             "device authorization is not supported for this provider".into(),
         ));
     }
+    let secret_backup = state
+        .model_secret_store
+        .as_ref()
+        .map(|store| store.backup(&model_secret_ref(scope, &provider_config_id)))
+        .transpose()?;
     let secret_ref = upsert_secret(
         &state,
         scope,
@@ -256,9 +273,19 @@ pub(crate) async fn upsert_model_provider(
             })
             .collect(),
     };
-    settings
+    if let Err(error) = settings
         .upsert_provider(scope, &provider_config_id, provider.clone())
-        .await?;
+        .await
+    {
+        if let (Some(store), Some(backup)) = (state.model_secret_store.as_ref(), secret_backup) {
+            if let Err(restore_error) =
+                store.restore(&model_secret_ref(scope, &provider_config_id), backup)
+            {
+                tracing::error!(%restore_error, "failed to roll back provider secret update");
+            }
+        }
+        return Err(error.into());
+    }
     Ok(Json(provider_dto(&provider_config_id, &provider)))
 }
 
@@ -312,11 +339,29 @@ pub(crate) async fn delete_model_provider(
     State(state): State<AppState>,
     Path(provider_config_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    model_settings(&state)?
+    let settings = model_settings(&state)?;
+    let existing = settings
+        .get(DEFAULT_MODEL_SCOPE)
+        .await?
+        .providers
+        .get(&provider_config_id)
+        .cloned();
+    let secret_ref = model_secret_ref(DEFAULT_MODEL_SCOPE, &provider_config_id);
+    settings
         .delete_provider(DEFAULT_MODEL_SCOPE, &provider_config_id)
         .await?;
     if let Some(store) = state.model_secret_store.as_ref() {
-        store.delete(&model_secret_ref(DEFAULT_MODEL_SCOPE, &provider_config_id))?;
+        if let Err(error) = store.delete(&secret_ref) {
+            if let Some(provider) = existing {
+                if let Err(rollback_error) = settings
+                    .upsert_provider(DEFAULT_MODEL_SCOPE, &provider_config_id, provider)
+                    .await
+                {
+                    tracing::error!(%rollback_error, "failed to roll back provider deletion");
+                }
+            }
+            return Err(error.into());
+        }
     }
     Ok(Json(json!({"deleted":true})))
 }
@@ -694,14 +739,57 @@ mod tests {
                 .as_deref(),
             Some("top-secret")
         );
-        let models = list_enabled_models(State(state), FirstValueQuery(ModelScopeQuery::default()))
-            .await
+        let listed = list_model_providers(
+            State(state.clone()),
+            FirstValueQuery(ModelScopeQuery::default()),
+        )
+        .await
+        .unwrap()
+        .0;
+        let storage = listed.secret_storage.as_ref().unwrap();
+        assert_eq!(storage.backend, "local-file");
+        assert_eq!(storage.pending_migration, 0);
+        assert!(!serde_json::to_string(&listed)
             .unwrap()
-            .0;
+            .contains("top-secret"));
+        let models = list_enabled_models(
+            State(state.clone()),
+            FirstValueQuery(ModelScopeQuery::default()),
+        )
+        .await
+        .unwrap()
+        .0;
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "deepseek-main/deepseek-chat");
         assert_eq!(models[0].context_window, 128000);
         assert_eq!(models[0].available_efforts, vec!["off", "low", "high"]);
+
+        upsert_model_provider(
+            State(state.clone()),
+            Path("deepseek-main".into()),
+            Json(UpsertModelProviderRequest {
+                catalog_provider_id: "deepseek".into(),
+                name: "DeepSeek Main".into(),
+                api_key: String::new(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            secrets
+                .get("model_provider:default:deepseek-main")
+                .unwrap()
+                .as_deref(),
+            Some("top-secret")
+        );
+        delete_model_provider(State(state), Path("deepseek-main".into()))
+            .await
+            .unwrap();
+        assert!(secrets
+            .get("model_provider:default:deepseek-main")
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

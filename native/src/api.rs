@@ -379,9 +379,22 @@ pub struct ProviderAuthMethodDto {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SecretStorageStatusDto {
+    #[serde(default)]
+    pub backend: String,
+    #[serde(default)]
+    pub fallback: bool,
+    #[serde(default)]
+    pub pending_migration: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelProvidersResponse {
     #[serde(default)]
     providers: Vec<ModelProviderDto>,
+    #[serde(default)]
+    secret_storage: Option<SecretStorageStatusDto>,
 }
 
 /// Environment / desktop sandbox status from `GET /environment/status`.
@@ -1003,6 +1016,12 @@ impl Api {
         self.delete_url(&format!("/sessions/{session_id}/turns/{turn_id}"))
     }
 
+    pub fn pause_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
+        self.post_action(&format!("/sessions/{session_id}/turns/{turn_id}/pause"))
+    }
+    pub fn retry_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
+        self.post_action(&format!("/sessions/{session_id}/turns/{turn_id}/retry"))
+    }
     pub fn resume_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
         self.post_action(&format!("/sessions/{session_id}/turns/{turn_id}/resume"))
     }
@@ -1292,7 +1311,13 @@ impl Api {
 
     pub fn turn_log_bytes(&self, session_id: &str, turn_id: &str) -> Result<Vec<u8>, String> {
         let url = format!("{}/sessions/{session_id}/turns/{turn_id}/log", self.base);
-        match self.agent.get(&url).call() {
+        self.download_bytes(&url)
+    }
+    pub fn session_export(&self, session_id: &str) -> Result<Vec<u8>, String> {
+        self.download_bytes(&format!("{}/sessions/{session_id}/export", self.base))
+    }
+    fn download_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        match self.agent.get(url).call() {
             Ok(response) => {
                 let mut bytes = Vec::new();
                 response
@@ -1703,10 +1728,15 @@ impl Api {
             .to_owned())
     }
 
+    pub fn model_provider_settings(
+        &self,
+    ) -> Result<(Vec<ModelProviderDto>, Option<SecretStorageStatusDto>), String> {
+        let response = self.get::<ModelProvidersResponse>("/model-providers")?;
+        Ok((response.providers, response.secret_storage))
+    }
+
     pub fn model_providers(&self) -> Result<Vec<ModelProviderDto>, String> {
-        Ok(self
-            .get::<ModelProvidersResponse>("/model-providers")?
-            .providers)
+        self.model_provider_settings().map(|settings| settings.0)
     }
 
     pub fn model_catalog(&self) -> Result<Vec<CatalogProviderDto>, String> {
@@ -2243,6 +2273,18 @@ mod tests {
         assert_eq!(value[0]["name"], "shot.png");
         assert_eq!(value[0]["mimeType"], "image/png");
         assert_eq!(value[0]["data"], "Zm9v");
+    }
+
+    #[test]
+    fn model_provider_response_reads_secret_storage_without_keys() {
+        let response: ModelProvidersResponse = serde_json::from_str(
+            r#"{"providers":[],"secretStorage":{"backend":"system-keychain","fallback":false,"pendingMigration":2}}"#,
+        )
+        .expect("provider settings");
+        let status = response.secret_storage.unwrap();
+        assert_eq!(status.backend, "system-keychain");
+        assert!(!status.fallback);
+        assert_eq!(status.pending_migration, 2);
     }
 
     #[test]

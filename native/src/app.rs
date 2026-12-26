@@ -558,6 +558,7 @@ enum Loaded {
     },
     Settings {
         configs: Vec<ModelProviderDto>,
+        secret_storage: Option<crate::api::SecretStorageStatusDto>,
     },
     ModelCatalog {
         catalog: Vec<crate::api::CatalogProviderDto>,
@@ -706,6 +707,7 @@ pub struct NativeApp {
     search_saving: bool,
     runtime_saving: bool,
     model_providers: Vec<ModelProviderDto>,
+    model_secret_storage: Option<crate::api::SecretStorageStatusDto>,
     session_usage: Remote<SessionUsageDto>,
     file_changes: Remote<Vec<FileChangeDto>>,
     turn_busy: bool,
@@ -982,6 +984,7 @@ impl NativeApp {
             search_saving: false,
             runtime_saving: false,
             model_providers: Vec::new(),
+            model_secret_storage: None,
             session_usage: Remote::new(),
             file_changes: Remote::new(),
             turn_busy: false,
@@ -2949,11 +2952,15 @@ impl NativeApp {
                     );
                     self.refresh_sessions();
                 }
-                Loaded::Settings { configs } => {
+                Loaded::Settings {
+                    configs,
+                    secret_storage,
+                } => {
                     self.settings_loading = false;
                     self.settings_loaded = true;
                     self.model_busy.clear();
                     self.model_providers = configs;
+                    self.model_secret_storage = secret_storage;
                     self.settings_error = None;
                     self.refresh_sessions();
                 }
@@ -3155,6 +3162,15 @@ impl NativeApp {
                                             turn.status = status;
                                         }
                                     }
+                                }
+                            }
+                            "turn.paused" | "turn.pausing" => {
+                                if let Some(turn) = self
+                                    .turns
+                                    .iter_mut()
+                                    .find(|t| Some(&t.id) == event_turn.as_ref())
+                                {
+                                    turn.status = payload_str(&event, "status");
                                 }
                             }
                             "turn.started" => {
@@ -3767,6 +3783,11 @@ impl NativeApp {
         self.settings_error = None;
         if !self.network {
             self.model_providers = demo_model_providers();
+            self.model_secret_storage = Some(crate::api::SecretStorageStatusDto {
+                backend: "system-keychain".into(),
+                fallback: false,
+                pending_migration: 0,
+            });
             let catalog = self
                 .model_providers
                 .iter()
@@ -3794,8 +3815,11 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.model_providers() {
-                Ok(configs) => Loaded::Settings { configs },
+            let message = match api.model_provider_settings() {
+                Ok((configs, secret_storage)) => Loaded::Settings {
+                    configs,
+                    secret_storage,
+                },
                 Err(error) => Loaded::SettingsFailed { error },
             };
             let _ = tx.send(message);
@@ -7546,6 +7570,37 @@ impl NativeApp {
         });
     }
 
+    fn download_session_export(&self, session: String) {
+        let (api, tx, ctx) = (self.api.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let result = api.session_export(&session).and_then(|data| {
+                let path = dirs_download().join(format!(
+                    "danmo-session-{}.jsonl",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                ));
+                let mut options = std::fs::OpenOptions::new();
+                options.create_new(true).write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(&path).map_err(|e| e.to_string())?;
+                file.write_all(&data).map_err(|e| e.to_string())?;
+                Ok(t!("已保存 {}").replace("{}", &path.display().to_string()))
+            });
+            let _ = tx.send(Loaded::Toast {
+                success: result.is_ok(),
+                message: result.unwrap_or_else(|e| e),
+            });
+            ctx.request_repaint();
+        });
+    }
+
     fn download_turn_log(&mut self) {
         let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
             self.toasts.danger(&self.ctx, t!("没有可下载的回合"));
@@ -7981,7 +8036,7 @@ impl NativeApp {
             .filter(|turn| {
                 matches!(
                     turn.status.as_str(),
-                    "failed" | "cancelled" | "canceled" | "error"
+                    "failed" | "cancelled" | "canceled" | "error" | "paused"
                 )
             })
             .map(|turn| turn.id.clone())
@@ -8002,6 +8057,10 @@ impl NativeApp {
                     .find(|turn| !turn.nested && turn.status == "running")
                     .map(|turn| turn.id.clone())
             });
+        let paused = self
+            .latest_root_turn()
+            .is_some_and(|t| t.status == "paused");
+        let running_turn = running_turn.filter(|_| !paused);
         let resumable = self.resumable_turn_id();
         let mut resume = None;
         // The session title lives on the tab. This row keeps status and actions.
@@ -8023,14 +8082,33 @@ impl NativeApp {
                 if self.turn_busy {
                     Spinner::new().show(ui);
                 }
+                if let Some(turn) = running_turn.as_ref() {
+                    if Button::new(t!("暂停"))
+                        .size(ControlSize::Small)
+                        .enabled(
+                            !self.turn_busy
+                                && !self
+                                    .latest_root_turn()
+                                    .is_some_and(|t| t.status == "pausing"),
+                        )
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.control_turn(turn.clone(), true);
+                    }
+                }
                 if running_turn.is_none() {
                     if let Some(turn) = resumable.clone() {
-                        if Button::new(t!("继续运行"))
-                            .icon(Icon::Play)
-                            .size(ControlSize::Small)
-                            .enabled(!self.turn_busy)
-                            .show(ui)
-                            .clicked()
+                        if Button::new(if paused {
+                            t!("继续运行")
+                        } else {
+                            t!("重试")
+                        })
+                        .icon(Icon::Play)
+                        .size(ControlSize::Small)
+                        .enabled(!self.turn_busy)
+                        .show(ui)
+                        .clicked()
                         {
                             resume = Some(turn);
                         }
@@ -8052,6 +8130,11 @@ impl NativeApp {
                         {
                             self.ctx.copy_text(session.id.clone());
                             self.toasts.success(&self.ctx, t!("已复制会话 ID"));
+                        }
+                        if menu_item(ui, t!("导出会话 JSONL"), Some(Icon::Download), None, true)
+                            .clicked()
+                        {
+                            self.download_session_export(session.id.clone());
                         }
                         if menu_item(ui, t!("下载回合日志"), Some(Icon::Download), None, true)
                             .clicked()
@@ -9148,7 +9231,7 @@ impl NativeApp {
                 .is_some_and(|latest| latest.id == turn_id)
                 && matches!(status, "failed" | "error" | "cancelled" | "canceled");
             if resumable
-                && Button::new(t!("继续运行"))
+                && Button::new(t!("重试"))
                     .icon(Icon::Play)
                     .size(ControlSize::Small)
                     .enabled(!self.turn_busy)
@@ -11114,6 +11197,34 @@ impl NativeApp {
                 }
             },
         );
+        if let Some(storage) = &self.model_secret_storage {
+            let backend = match storage.backend.as_str() {
+                "system-keychain" => t!("系统钥匙串"),
+                "environment" => t!("环境主密钥"),
+                "local-file" if storage.fallback => t!("本地密钥文件（系统钥匙串不可用）"),
+                "local-file" => t!("本地密钥文件"),
+                _ => t!("密钥存储不可用"),
+            };
+            ui.horizontal_wrapped(|ui| {
+                Badge::new(backend).bordered(false).show(ui);
+                let detail = if storage.pending_migration > 0 {
+                    t!("{} 条旧密文将在使用时自动迁移。")
+                        .replace("{}", &storage.pending_migration.to_string())
+                } else {
+                    t!("提供商密钥仅以密文保存，不会回显。").to_owned()
+                };
+                ui.label(
+                    RichText::new(detail)
+                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                        .color(if storage.fallback {
+                            theme.palette.warning
+                        } else {
+                            theme.palette.label_tertiary
+                        }),
+                );
+            });
+            ui.add_space(12.0);
+        }
         if self.settings_loading && self.model_providers.is_empty() {
             crate::modules::loading_block(ui);
             return;
@@ -11264,9 +11375,14 @@ impl NativeApp {
         std::thread::spawn(move || {
             let result = api.toggle_model(&config_id, &model, enabled);
             let message = match result {
-                Ok(()) => Loaded::Settings {
-                    configs: api.model_providers().unwrap_or_default(),
-                },
+                Ok(()) => {
+                    let (configs, secret_storage) =
+                        api.model_provider_settings().unwrap_or_default();
+                    Loaded::Settings {
+                        configs,
+                        secret_storage,
+                    }
+                }
                 Err(error) => Loaded::SettingsFailed { error },
             };
             let _ = tx.send(message);
@@ -11287,9 +11403,14 @@ impl NativeApp {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let message = match api.delete_model_provider(&id) {
-                Ok(()) => Loaded::Settings {
-                    configs: api.model_providers().unwrap_or_default(),
-                },
+                Ok(()) => {
+                    let (configs, secret_storage) =
+                        api.model_provider_settings().unwrap_or_default();
+                    Loaded::Settings {
+                        configs,
+                        secret_storage,
+                    }
+                }
                 Err(error) => Loaded::SettingsFailed { error },
             };
             let _ = tx.send(message);
@@ -11333,8 +11454,11 @@ impl NativeApp {
                         models: models.models,
                         base_url: models.base_url,
                     });
-                    if let Ok(configs) = api.model_providers() {
-                        let _ = tx.send(Loaded::Settings { configs });
+                    if let Ok((configs, secret_storage)) = api.model_provider_settings() {
+                        let _ = tx.send(Loaded::Settings {
+                            configs,
+                            secret_storage,
+                        });
                     }
                     let _ = tx.send(Loaded::Toast {
                         success: true,
@@ -12072,6 +12196,17 @@ impl NativeApp {
     }
 
     fn resume_turn(&mut self, turn_id: String) {
+        self.control_turn(turn_id, false)
+    }
+    fn control_turn(&mut self, turn_id: String, pause: bool) {
+        let retry = !pause
+            && self.latest_root_turn().is_some_and(|t| {
+                t.id == turn_id
+                    && matches!(
+                        t.status.as_str(),
+                        "failed" | "cancelled" | "canceled" | "error"
+                    )
+            });
         let Some(id) = self.selected.clone() else {
             return;
         };
@@ -12088,10 +12223,24 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.resume_turn(&id, &turn_id) {
+            let result = if pause {
+                api.pause_turn(&id, &turn_id)
+            } else if retry {
+                api.retry_turn(&id, &turn_id)
+            } else {
+                api.resume_turn(&id, &turn_id)
+            };
+            let message = match result {
                 Ok(()) => Loaded::Toast {
                     success: true,
-                    message: t!("已继续运行").to_owned(),
+                    message: if pause {
+                        t!("已请求暂停")
+                    } else if retry {
+                        t!("已重试")
+                    } else {
+                        t!("已继续运行")
+                    }
+                    .to_owned(),
                 },
                 Err(error) => Loaded::Toast {
                     success: false,
@@ -17322,6 +17471,8 @@ fn status_tone(status: &str) -> Tone {
 fn status_label(status: &str) -> &str {
     match status {
         "" => t!("未知"),
+        "paused" => t!("已暂停"),
+        "pausing" => t!("正在暂停"),
         "running" => t!("运行中"),
         "completed" | "done" => t!("已完成"),
         "failed" | "error" => t!("失败"),
@@ -19467,6 +19618,7 @@ mod app_tests {
         app.tx
             .send(Loaded::Settings {
                 configs: Vec::new(),
+                secret_storage: None,
             })
             .unwrap();
         app.drain();

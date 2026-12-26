@@ -80,7 +80,9 @@ make dev           # Rust REST + Native
 - `WORK_MODELS_DEV_BASE_URL`：测试或私有 models.dev v2 镜像
 - `WORK_BUNDLED_MODEL_CATALOG`：离线 bundled provider shard 目录
 
-数据文件：`$WORK_HOME/work.db`（密钥）、`$WORK_DATA_DIR/product.db`、`$WORK_DATA_DIR/agent.db`、`$WORK_HOME/store.db`。内置插件从 `resources/plugins` 编进二进制，运行时落到 `$WORK_HOME/plugins`。
+数据文件：`$WORK_HOME/work.db`（密钥密文）、`$WORK_DATA_DIR/product.db`、`$WORK_DATA_DIR/agent.db`、`$WORK_HOME/store.db`。内置插件从 `resources/plugins` 编进二进制，运行时落到 `$WORK_HOME/plugins`。
+
+SecretStore 使用 AES-256-GCM，新版密文以 `secret_ref` 作为 AAD，防止不同凭据之间调换密文。主密钥默认保存在 macOS Keychain、Windows 凭据管理器或 Linux Secret Service；`WORK_SECRET_KEY` 可用于容器和托管部署。系统钥匙串不可用时回退到 `$WORK_HOME/work.secret-key`（Unix 0600）并显示警告。旧主机派生密钥和本地安装密钥密文在成功读取后自动迁移；无法解密时保留原密文。迁移或备份到新机器时，需要同时迁移系统钥匙串条目，或保留本地回退密钥文件。
 
 ## 数据迁移
 

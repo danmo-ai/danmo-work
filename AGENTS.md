@@ -7,6 +7,7 @@
 | API entry | `server-rust/src/main.rs` |
 | HTTP routes | `server-rust/src/lib.rs`, `server-rust/src/route_patterns.rs` |
 | Model catalog / settings / auth | `server-rust/src/model_catalog.rs`, `model_metadata.rs`, `model_settings.rs`, `model_provider.rs`, `model_auth.rs`, `model_api.rs` |
+| Secret storage | `server-rust/src/secrets.rs` — AES-256-GCM + AAD; OS keychain master key, env override, 0600 file fallback |
 | Runtime | `server-rust/src/` (Rust backend + embedded `danmo-agent` from sibling `danmo-agent` repo) |
 | Builtin home pack | `server-rust/resources/home/` (primary `team` + shared/orphan skills) |
 | Builtin plugins | `server-rust/resources/plugins/` (all builtin subagent experts) |
@@ -92,6 +93,7 @@ Server and desktop use the same home by default:
 ~/.danmo-work/
   config.yaml
   work.db              # secrets and provider settings
+  work.secret-key      # fallback installation key only (0600; primary master key is in the OS keychain)
   store.db             # agent table-store
   plugins/             # builtin + installed plugins (materialized from server-rust/resources/plugins)
   skills/              # optional ambient custom skills (scanned each turn)
