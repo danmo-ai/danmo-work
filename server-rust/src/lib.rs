@@ -734,6 +734,14 @@ impl AppState {
                 axum::routing::get(turn_log::download_turn_log),
             )
             .route(
+                "/api/v1/sessions/{session_id}/turns/{turn_id}/fork",
+                axum::routing::post(fork_product_session),
+            )
+            .route(
+                "/api/v1/sessions/{session_id}/turns/{turn_id}/retry",
+                axum::routing::post(retry_product_turn),
+            )
+            .route(
                 "/api/v1/sessions/{session_id}/turns/{turn_id}/resume",
                 axum::routing::post(resume_product_turn),
             )
@@ -750,6 +758,22 @@ impl AppState {
             .route(
                 "/api/v1/agent/runs/{run_id}/cancel",
                 axum::routing::post(cancel_run),
+            )
+            .route(
+                "/api/v1/agent/runs/{run_id}/pause",
+                axum::routing::post(pause_run),
+            )
+            .route(
+                "/api/v1/agent/runs/{run_id}/execution",
+                axum::routing::get(execution_state),
+            )
+            .route(
+                "/api/v1/sessions/{session_id}/export",
+                axum::routing::get(export_session),
+            )
+            .route(
+                "/api/v1/sessions/{session_id}/turns/{turn_id}/pause",
+                axum::routing::post(pause_product_turn),
             )
             .route(
                 "/api/v1/agent/runs/{run_id}/resume",
@@ -923,6 +947,58 @@ async fn cancel_run(
         json!({"cancelled":embedded_agent(&state)?.cancel(&run_id)?}),
     ))
 }
+async fn pause_run(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        json!({"requested":embedded_agent(&state)?.pause(&id)?}),
+    ))
+}
+async fn execution_state(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let agent = embedded_agent(&state)?;
+    Ok(Json(
+        json!({"status":agent.get(&id)?.status,"execution":agent.execution_state(&id)?}),
+    ))
+}
+async fn export_session(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let manager = product_manager(&state)?;
+    manager.store().session(&id)?;
+    let agent = manager.agent().clone();
+    let bytes = tokio::task::spawn_blocking(move || agent.export_session(&id))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok((
+        [
+            ("content-type", "application/x-ndjson"),
+            ("content-disposition", "attachment; filename=session.jsonl"),
+            ("cache-control", "no-store"),
+        ],
+        bytes,
+    ))
+}
+async fn pause_product_turn(
+    State(state): State<AppState>,
+    axum::extract::Path((session, turn)): axum::extract::Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let manager = product_manager(&state)?;
+    let record = manager.store().turn(&turn)?;
+    if record.session_id != session {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "turn not found".into(),
+        ));
+    }
+    Ok(Json(
+        json!({"requested":manager.agent().pause(&record.agent_run_id)?}),
+    ))
+}
 async fn resume_run(
     State(state): State<AppState>,
     axum::extract::Path(run_id): axum::extract::Path<String>,
@@ -970,10 +1046,23 @@ async fn create_product_session(
     let session = product_manager(&state)?.create_session(request).await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SessionListQuery {
+    archived: bool,
+}
+
 async fn list_product_sessions(
     State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<SessionListQuery>,
 ) -> Result<Json<Vec<product::ProductSession>>, ApiError> {
-    Ok(Json(product_manager(&state)?.list_sessions()?))
+    let sessions = product_manager(&state)?.list_sessions()?;
+    Ok(Json(
+        sessions
+            .into_iter()
+            .filter(|s| s.archived_at.is_some() == query.archived)
+            .collect(),
+    ))
 }
 fn record_not_found_on_missing(error: product::ProductError) -> ApiError {
     match error {
@@ -1173,8 +1262,15 @@ pub(crate) fn sandbox_runtime(state: &AppState) -> Option<sandbox::SandboxRuntim
 async fn list_project_sessions(
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<SessionListQuery>,
 ) -> Result<Json<Vec<product::ProductSession>>, ApiError> {
-    Ok(Json(project_manager(&state)?.sessions(&project_id)?))
+    let sessions = project_manager(&state)?.sessions(&project_id)?;
+    Ok(Json(
+        sessions
+            .into_iter()
+            .filter(|s| s.archived_at.is_some() == query.archived)
+            .collect(),
+    ))
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1687,8 +1783,45 @@ async fn cancel_product_turn(
     State(state): State<AppState>,
     axum::extract::Path((session_id, turn_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let _ = product_manager(&state)?.cancel_turn(&session_id, &turn_id);
-    Ok(Json(json!({"status":"cancelled"})))
+    let manager = product_manager(&state)?;
+    manager.cancel_turn(&session_id, &turn_id)?;
+    let turn = manager.store().turn(&turn_id)?;
+    let status = manager.agent().get(&turn.agent_run_id)?.status;
+    Ok(Json(json!({"status":status})))
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForkRequest {
+    command_id: String,
+    cursor: Option<String>,
+}
+
+async fn fork_product_session(
+    State(state): State<AppState>,
+    axum::extract::Path((session, turn)): axum::extract::Path<(String, String)>,
+    Json(request): Json<ForkRequest>,
+) -> Result<Json<product::ProductSession>, ApiError> {
+    let manager = product_manager(&state)?;
+    let branch = tokio::task::spawn_blocking(move || {
+        let cursor = request
+            .cursor
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| product::ProductError::Invalid("invalid cursor".into()))?;
+        manager.fork_session(&session, &turn, &request.command_id, cursor)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(branch))
+}
+
+async fn retry_product_turn(
+    State(state): State<AppState>,
+    axum::extract::Path((session, turn)): axum::extract::Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let id = product_manager(&state)?.retry_turn(&session, &turn).await?;
+    Ok(Json(json!({"turnId":id})))
 }
 async fn resume_product_turn(
     State(state): State<AppState>,
@@ -2241,9 +2374,10 @@ impl From<danmo_agent::AgentError> for ApiError {
             danmo_agent::AgentError::Store(agent_store::StoreError::NotFound(_)) => {
                 StatusCode::NOT_FOUND
             }
-            danmo_agent::AgentError::Store(agent_store::StoreError::CommandConflict(_)) => {
-                StatusCode::CONFLICT
-            }
+            danmo_agent::AgentError::Store(
+                agent_store::StoreError::CommandConflict(_)
+                | agent_store::StoreError::SessionUnavailable(_),
+            ) => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, value.to_string())
@@ -2824,6 +2958,60 @@ mod tests {
                     .unwrap();
                 assert_eq!(project_sessions.len(), 1);
                 assert_eq!(project_sessions[0].id, session.id);
+                let session_url = format!("{base}/{}", session.id);
+                let archived = client
+                    .patch(&session_url)
+                    .json(&serde_json::json!({"archived":true}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json::<product::ProductSession>()
+                    .await
+                    .unwrap();
+                assert!(archived.archived_at.is_some());
+                let active = client
+                    .get(&base)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Vec<product::ProductSession>>()
+                    .await
+                    .unwrap();
+                assert!(active.is_empty());
+                let archived = client
+                    .get(format!("{base}?archived=true"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Vec<product::ProductSession>>()
+                    .await
+                    .unwrap();
+                assert_eq!(archived.len(), 1);
+                assert_eq!(archived[0].id, session.id);
+                assert_eq!(
+                    client
+                        .post(format!("{session_url}/pending"))
+                        .json(&serde_json::json!({"content":"blocked"}))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::CONFLICT
+                );
+                let restored = client
+                    .patch(&session_url)
+                    .json(&serde_json::json!({"archived":false}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json::<product::ProductSession>()
+                    .await
+                    .unwrap();
+                assert!(restored.archived_at.is_none());
                 let deleted = client
                     .delete(format!("{base}/{}", session.id))
                     .send()
@@ -3160,6 +3348,7 @@ mod tests {
             .json::<product::ProductSession>()
             .await
             .unwrap();
+        let mut ask_id = String::new();
         for _ in 0..100 {
             let events = client
                 .get(format!(
@@ -3173,31 +3362,35 @@ mod tests {
                 .json::<agent_core::TimelinePage>()
                 .await
                 .unwrap();
-            if events
+            if let Some(event) = events
                 .items
                 .iter()
-                .any(|event| event.kind == "ask_user.pending")
+                .find(|event| event.kind == "ask_user.pending")
             {
+                ask_id = event.payload.as_ref().unwrap()["askId"]
+                    .as_str()
+                    .unwrap()
+                    .into();
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let empty = client
-            .post(format!("{base}/asks/ask-http/resolve"))
+            .post(format!("{base}/asks/{ask_id}/resolve"))
             .json(&serde_json::json!({"answer":""}))
             .send()
             .await
             .unwrap();
         assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
         let resolved = client
-            .post(format!("{base}/asks/ask-http/resolve"))
+            .post(format!("{base}/asks/{ask_id}/resolve"))
             .json(&serde_json::json!({"answer":"B"}))
             .send()
             .await
             .unwrap();
         assert!(resolved.status().is_success());
         let duplicate = client
-            .post(format!("{base}/asks/ask-http/resolve"))
+            .post(format!("{base}/asks/{ask_id}/resolve"))
             .json(&serde_json::json!({"answer":"A"}))
             .send()
             .await

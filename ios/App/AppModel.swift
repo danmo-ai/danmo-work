@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published var deviceId = ""
     @Published var projects: [HubProject] = []
     @Published var sessions: [HubSession] = []
+    @Published var showingArchivedSessions = false
     @Published var selectedProjectID: String?
     @Published var selectedSessionID: String?
     @Published var selectedProject: HubProject?
@@ -127,10 +128,23 @@ final class AppModel: ObservableObject {
         await loadSessions()
     }
 
+    func setShowingArchivedSessions(_ archived: Bool) async {
+        showingArchivedSessions = archived
+        sessions = []
+        selectedSessionID = nil
+        selectedSession = nil
+        streamTask?.cancel()
+        timeline = TimelineSnapshot()
+        await loadSessions()
+    }
+
     func loadSessions() async {
         guard let client, let project = selectedProject else { return }
+        let archived = showingArchivedSessions
         do {
-            sessions = try await client.sessions(projectId: project.id)
+            let loaded = try await client.sessions(projectId: project.id, archived: archived)
+            guard project.id == selectedProjectID, archived == showingArchivedSessions else { return }
+            sessions = loaded
             offline = false
             error = ""
         } catch {
@@ -164,7 +178,9 @@ final class AppModel: ObservableObject {
         timeline = timelineCache[session.id] ?? TimelineSnapshot()
         guard let client else { return }
         do {
-            items = try await client.fullTimeline(sessionId: session.id)
+            let refreshed = try await client.fullTimeline(sessionId: session.id)
+            guard session.id == selectedSession?.id else { return }
+            items = refreshed
             publishTimeline()
             offline = false
             error = ""
@@ -215,12 +231,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func controlTurn(_ action: HubClient.TurnAction) async {
+        guard !busy, let client, let session = selectedSession,
+              let id = (action == .retry ? timeline.retryTurnId : timeline.activeTurnId) else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await client.controlTurn(sessionId: session.id, turnId: id, action: action)
+        } catch {
+            handle(error)
+        }
+    }
+
     func stop() async {
         guard let client, let session = selectedSession else { return }
         do {
             let turns = try await client.turns(sessionId: session.id)
-            let running = turns.first { ($0.status ?? "") == "running" || ($0.status ?? "") == "queued" }
-            let turnId = timeline.activeTurnId ?? running?.id
+            guard session.id == selectedSession?.id else { return }
+            let running = turns.last { $0.nested != true && ["running", "queued", "pausing", "paused", "waiting"].contains($0.status ?? "") }
+            let turnId = running?.id ?? timeline.activeTurnId
             guard let turnId, !turnId.isEmpty else { return }
             try await client.cancelTurn(sessionId: session.id, turnId: turnId)
         } catch {
@@ -270,6 +299,7 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if Task.isCancelled { return }
                 if let refreshed = try? await client.fullTimeline(sessionId: sessionId) {
+                    guard !Task.isCancelled, sessionId == self.selectedSession?.id else { return }
                     self.items = refreshed
                     self.publishTimeline()
                 }

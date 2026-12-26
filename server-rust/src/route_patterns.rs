@@ -139,6 +139,14 @@ pub(crate) const ROUTES: &[(&str, &[&str])] = &[
         &["GET"],
     ),
     (
+        "/api/v1/sessions/{session_id}/turns/{turn_id}/fork",
+        &["POST"],
+    ),
+    (
+        "/api/v1/sessions/{session_id}/turns/{turn_id}/retry",
+        &["POST"],
+    ),
+    (
         "/api/v1/sessions/{session_id}/turns/{turn_id}/resume",
         &["POST"],
     ),
@@ -167,6 +175,13 @@ pub(crate) const ROUTES: &[(&str, &[&str])] = &[
     ("/api/v1/agent/runs/{run_id}/result", &["GET"]),
     ("/api/v1/agent/runs/{run_id}/checkpoint", &["GET", "PUT"]),
     ("/api/v1/agent/runs/{run_id}/cancel", &["POST"]),
+    (
+        "/api/v1/sessions/{session_id}/turns/{turn_id}/pause",
+        &["POST"],
+    ),
+    ("/api/v1/sessions/{session_id}/export", &["GET"]),
+    ("/api/v1/agent/runs/{run_id}/pause", &["POST"]),
+    ("/api/v1/agent/runs/{run_id}/execution", &["GET"]),
     ("/api/v1/agent/runs/{run_id}/resume", &["POST"]),
     ("/api/v1/agent/settings", &["GET"]),
     ("/api/v1/agent/settings/providers/{provider}", &["PUT"]),

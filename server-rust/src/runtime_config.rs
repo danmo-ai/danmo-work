@@ -145,6 +145,11 @@ pub fn run_config_from_manager(
     {
         config.max_llm_failures = value as usize;
     }
+    config.llm_call_timeout = runtime
+        .pointer("/turn/llmHttpTimeoutSec")
+        .and_then(Value::as_u64)
+        .filter(|seconds| *seconds > 0)
+        .map(std::time::Duration::from_secs);
     if let Some(value) = runtime
         .pointer("/tools/maxOutputChars")
         .and_then(Value::as_u64)
@@ -161,7 +166,7 @@ pub fn run_config_from_manager(
     if let Some(value) = runtime
         .pointer("/compaction/triggerRatio")
         .and_then(Value::as_f64)
-        .filter(|value| *value > 0.0)
+        .filter(|value| *value > 0.0 && *value <= 1.0)
     {
         config.compaction_trigger_ratio = value;
     }
@@ -171,6 +176,9 @@ pub fn run_config_from_manager(
         .filter(|value| *value > 0.0)
     {
         config.compaction_low_water_ratio = value;
+    }
+    if config.compaction_low_water_ratio >= config.compaction_trigger_ratio {
+        config.compaction_low_water_ratio = 0.50_f64.min(config.compaction_trigger_ratio * 0.75);
     }
     if let Some(value) = runtime
         .pointer("/compaction/toolTruncate")
@@ -255,7 +263,7 @@ pub fn session_compaction_config_from_manager(
     if let Some(value) = runtime
         .pointer("/compaction/triggerRatio")
         .and_then(Value::as_f64)
-        .filter(|value| *value > 0.0)
+        .filter(|value| *value > 0.0 && *value <= 1.0)
     {
         config.trigger_ratio = value;
     }
@@ -266,20 +274,20 @@ pub fn session_compaction_config_from_manager(
     {
         config.cut_tokens = value as usize;
     }
-    if let Some(value) = runtime
-        .pointer("/compaction/turnInterval")
+    let ratio = |key: &str, default: f64| {
+        runtime
+            .pointer(key)
+            .and_then(Value::as_f64)
+            .filter(|r| *r > 0. && *r < 1.)
+            .unwrap_or(default)
+    };
+    config.after_turn_ratio = ratio("/compaction/afterTurnRatio", 0.65).min(config.trigger_ratio);
+    config.target_ratio = ratio("/compaction/targetRatio", 0.30).min(config.after_turn_ratio * 0.9);
+    config.max_summary_tokens = runtime
+        .pointer("/compaction/maxSummaryTokens")
         .and_then(Value::as_u64)
-        .filter(|value| *value > 0)
-    {
-        config.turn_interval = value as usize;
-    }
-    if let Some(value) = runtime
-        .pointer("/compaction/subInterval")
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0)
-    {
-        config.sub_interval = value as usize;
-    }
+        .filter(|n| *n > 0)
+        .unwrap_or(6000);
     if let Some(value) = runtime
         .pointer("/compaction/toolTruncate")
         .and_then(Value::as_u64)
@@ -501,25 +509,32 @@ mod tests {
         assert!(default_run.interactive_permissions);
         assert_eq!(default_run.permission_mode, "interactive");
         assert!(default_run.compaction_enabled);
+        assert_eq!(default_run.compaction_trigger_ratio, 0.80);
+        assert_eq!(default_run.compaction_low_water_ratio, 0.50);
         assert_eq!(default_run.max_steps, 200);
         assert_eq!(default_run.max_llm_failures, 3);
-        assert_eq!(default_run.max_tool_output_chars, 50_000);
-        assert_eq!(default_run.tool_truncate_chars, 8192);
+        assert_eq!(
+            default_run.llm_call_timeout,
+            Some(std::time::Duration::from_secs(600))
+        );
+        assert_eq!(default_run.max_tool_output_chars, 32_768);
+        assert_eq!(default_run.tool_truncate_chars, 4096);
         assert_eq!(default_run.keep_recent_tool_steps, 3);
 
         let default_session = super::session_compaction_config_from_manager(&manager);
         assert!(default_session.enabled);
-        assert_eq!(default_session.cut_tokens, 16_000);
-        assert_eq!(default_session.turn_interval, 6);
-        assert_eq!(default_session.sub_interval, 4);
-        assert_eq!(default_session.tool_truncate, 8192);
+        assert_eq!(default_session.cut_tokens, 20_000);
+        assert_eq!(default_session.after_turn_ratio, 0.65);
+        assert_eq!(default_session.target_ratio, 0.30);
+        assert_eq!(default_session.max_summary_tokens, 6000);
+        assert_eq!(default_session.tool_truncate, 4096);
 
         manager
             .update_config(&json!({
                 "runtime": {
                     "autoApprove": true,
                     "permissionMode": "auto",
-                    "turn": {"doomLoopThreshold": 4, "maxStepsDefault": 9, "maxLLMFailures": 2},
+                    "turn": {"doomLoopThreshold": 4, "maxStepsDefault": 9, "maxLLMFailures": 2, "llmHttpTimeoutSec": 123},
                     "tools": {"maxOutputChars": 1234},
                     "compaction": {
                         "enabled": true,
@@ -527,8 +542,9 @@ mod tests {
                         "triggerRatio": 0.7,
                         "lowWaterRatio": 0.3,
                         "cutTokens": 500,
-                        "turnInterval": 2,
-                        "subInterval": 1,
+                        "afterTurnRatio": 0.58,
+                        "targetRatio": 0.25,
+                        "maxSummaryTokens": 5000,
                         "toolTruncate": 321,
                         "keepRecentToolSteps": 5
                     }
@@ -541,6 +557,10 @@ mod tests {
         assert_eq!(run.doom_loop_threshold, 4);
         assert_eq!(run.max_steps, 9);
         assert_eq!(run.max_llm_failures, 2);
+        assert_eq!(
+            run.llm_call_timeout,
+            Some(std::time::Duration::from_secs(123))
+        );
         assert_eq!(run.max_tool_output_chars, 1234);
         assert_eq!(run.compaction_trigger_ratio, 0.7);
         assert_eq!(run.compaction_low_water_ratio, 0.3);
@@ -550,8 +570,9 @@ mod tests {
         assert_eq!(session.model, "summary-x");
         assert_eq!(session.trigger_ratio, 0.7);
         assert_eq!(session.cut_tokens, 500);
-        assert_eq!(session.turn_interval, 2);
-        assert_eq!(session.sub_interval, 1);
+        assert_eq!(session.after_turn_ratio, 0.58);
+        assert_eq!(session.target_ratio, 0.25);
+        assert_eq!(session.max_summary_tokens, 5000);
         assert_eq!(session.tool_truncate, 321);
     }
 
@@ -601,16 +622,26 @@ mod tests {
         manager
             .update_config(&json!({
                 "runtime": {
-                    "turn": {"maxStepsDefault": 42},
-                    "compaction": {"model": "summary-live", "triggerRatio": 0.6}
+                    "turn": {"maxStepsDefault": 42, "llmHttpTimeoutSec": 180},
+                    "compaction": {
+                        "model": "summary-live", "triggerRatio": 0.6, "afterTurnRatio": 0.72,
+                        "targetRatio": 0.8, "maxSummaryTokens": 4500
+                    }
                 }
             }))
             .unwrap();
         crate::sync_runtime_settings(&state, &manager);
         assert_eq!(agent.run_config().max_steps, 42);
+        assert_eq!(
+            agent.run_config().llm_call_timeout,
+            Some(std::time::Duration::from_secs(180))
+        );
         assert_eq!(agent.run_config().compaction_trigger_ratio, 0.6);
         let compaction = products.compaction_config().unwrap();
         assert_eq!(compaction.model, "summary-live");
         assert_eq!(compaction.trigger_ratio, 0.6);
+        assert_eq!(compaction.after_turn_ratio, 0.6);
+        assert_eq!(compaction.target_ratio, 0.6 * 0.9);
+        assert_eq!(compaction.max_summary_tokens, 4500);
     }
 }

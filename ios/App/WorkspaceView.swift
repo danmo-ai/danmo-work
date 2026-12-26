@@ -291,15 +291,17 @@ private struct SessionColumn: View {
                         renameText = session.displayTitle
                         renameSession = session
                     }
-                    Button("归档", systemImage: "archivebox") {
-                        Task { await model.archiveSession(session) }
+                    Button(model.showingArchivedSessions ? "取消归档" : "归档", systemImage: "archivebox") {
+                        Task { await model.setSessionArchived(session, archived: !model.showingArchivedSessions) }
                     }
                     Button("删除", systemImage: "trash", role: .destructive) {
                         deleteSession = session
                     }
                 }
                 .swipeActions(edge: .trailing) {
-                    Button("归档") { Task { await model.archiveSession(session) } }
+                    Button(model.showingArchivedSessions ? "取消归档" : "归档") {
+                        Task { await model.setSessionArchived(session, archived: !model.showingArchivedSessions) }
+                    }
                         .tint(.orange)
                 }
             }
@@ -324,11 +326,19 @@ private struct SessionColumn: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    Task { await model.setShowingArchivedSessions(!model.showingArchivedSessions) }
+                } label: {
+                    Label(model.showingArchivedSessions ? "返回会话" : "已归档会话",
+                          systemImage: model.showingArchivedSessions ? "tray" : "archivebox")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
                     showingNewSession = true
                 } label: {
                     Label("新会话", systemImage: "square.and.pencil")
                 }
-                .disabled(model.selectedProjectID == nil)
+                .disabled(model.selectedProjectID == nil || model.showingArchivedSessions)
                 .accessibilityIdentifier("session.new")
             }
         }

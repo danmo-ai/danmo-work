@@ -374,7 +374,7 @@ impl ConfigManager {
                     "llmHttpTimeoutSec": 600
                 },
                 "team": {"maxDelegationDepth": 3},
-                "tools": {"maxOutputChars": 50000},
+                "tools": {"maxOutputChars": 32768},
                 "memory": {"readTopK": 10},
                 "table": {
                     "maxRowsPerUpsert": 50,
@@ -390,12 +390,12 @@ impl ConfigManager {
                 "compaction": {
                     "enabled": true,
                     "model": "",
-                    "triggerRatio": 0.85,
-                    "lowWaterRatio": 0.5,
-                    "cutTokens": 16000,
-                    "turnInterval": 6,
-                    "subInterval": 4,
-                    "toolTruncate": 8192,
+                    "triggerRatio": 0.80,
+                    "lowWaterRatio": 0.50,
+                    "cutTokens": 20000,
+                    "afterTurnRatio": 0.65,
+                    "targetRatio": 0.30, "maxSummaryTokens":6000,
+                    "toolTruncate": 4096,
                     "keepRecentToolSteps": 3
                 },
                 "retention": {"historyMaxAgeDays": 0}

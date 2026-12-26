@@ -18,7 +18,7 @@ A Debug build launched with `-DanmoPreview` opens a local sample workspace witho
 - Projects: create, rename/move, delete, search, browse directories and files.
 - Sessions: first-prompt creation, rename, archive, delete, search, per-session drafts and timeline cache.
 - Composer: primary Agent, enabled model, reasoning effort, Plan Mode, multiline text, image-only or text+image turns, on-device image resizing.
-- Active work: stop, pending-message queue, delete or steer queued messages, in-app completion/waiting notices.
+- Active work: pause, resume, stop, retry the latest failed or cancelled root turn, pending-message queue, delete or steer queued messages, in-app completion/waiting notices.
 - Timeline: Markdown, fenced code with copy, selectable messages, thinking, expandable tool input/output/error, structured ask options plus free text, responsive approvals, reconnecting v2 SSE.
 - Session inspector: live plan/todos, project files, image preview, guarded remote text editing, Agent file changes and diffs, usage totals/model breakdown.
 - Resource library: cross-session activity, primary agents and experts, skill details, user/project/agent memories with deletion, connection and model information.

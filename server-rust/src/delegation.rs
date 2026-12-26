@@ -172,13 +172,7 @@ impl ToolHandler for DelegateAgentToolHandler {
             turn_id: child_turn_id.clone(),
             agent_id: worker_id.clone(),
         });
-        self.agent
-            .record_delegate_started(
-                &parent_run_id,
-                json!({"agentId":worker_id,"goal":goal,"childTurnId":child_turn_id,"callId":call_id}),
-            )
-            .map_err(agent_error)?;
-        // Journal commit orders delegate.started before child submission.
+        let runtime = self.agent.upgrade().map_err(agent_error)?;
         if context.provider_id.is_empty() || context.model_id.is_empty() {
             return Err(RunError::Tool("invalid parent model context".into()));
         }
@@ -190,45 +184,41 @@ impl ToolHandler for DelegateAgentToolHandler {
                 }
             }
         }
-        let accepted = match self
-            .agent
-            .submit(SubmitRun {
-                command_id: child_turn_id.clone(),
-                external_session_id: session_id,
-                external_turn_id: child_turn_id.clone(),
-                parent_run_id: parent_run_id.clone(),
-                agent_id: worker.id.clone(),
-                agent_mode: "subagent".into(),
-                model: agent_core::ModelSelection {
-                    provider_config_id: context.provider_id.clone(),
-                    model_id: context.model_id.clone(),
-                    scope: context.settings_scope.clone(),
+        let accepted = match runtime
+            .submit_delegate(
+                SubmitRun {
+                    command_id: child_turn_id.clone(),
+                    external_session_id: session_id,
+                    external_turn_id: child_turn_id.clone(),
+                    parent_run_id: parent_run_id.clone(),
+                    agent_id: worker.id.clone(),
+                    agent_mode: "subagent".into(),
+                    model: agent_core::ModelSelection {
+                        provider_config_id: context.provider_id.clone(),
+                        model_id: context.model_id.clone(),
+                        scope: context.settings_scope.clone(),
+                    },
+                    project_id,
+                    skill_grants: worker.skill_ids.clone().unwrap_or_default(),
+                    plan_mode: context.plan_mode,
+                    goal: goal.clone(),
+                    system_prompt: worker_system_prompt,
+                    context: child_context,
+                    max_steps: worker.steps.max(0) as usize,
+                    tool_grants,
+                    turn_path,
+                    ..Default::default()
                 },
-                project_id,
-                skill_grants: worker.skill_ids.clone().unwrap_or_default(),
-                plan_mode: context.plan_mode,
-                goal: goal.clone(),
-                system_prompt: worker_system_prompt,
-                context: child_context,
-                max_steps: worker.steps.max(0) as usize,
-                tool_grants,
-                turn_path,
-                ..Default::default()
-            })
+                agent_store::Delegation {
+                    slot: context.call_slot,
+                    call_id: &call_id,
+                    worker_name: &worker.name,
+                },
+            )
             .await
         {
             Ok(accepted) => accepted,
-            Err(error) => {
-                self.publish_completed(
-                    &parent_run_id,
-                    &call_id,
-                    &child_turn_id,
-                    &worker.id,
-                    "failed",
-                    &error.to_string(),
-                );
-                return Err(agent_error(error));
-            }
+            Err(error) => return Err(agent_error(error)),
         };
         let child_run_id = accepted.run_id;
         let child_turn = ProductTurn {
@@ -241,20 +231,17 @@ impl ToolHandler for DelegateAgentToolHandler {
             nested: true,
             agent_run_id: child_run_id.clone(),
         };
-        if let Err(error) = self.store.create_turn(&child_turn) {
-            let _ = self.agent.cancel(&child_run_id);
-            self.publish_completed(
-                &parent_run_id,
-                &call_id,
-                &child_turn_id,
-                &worker.id,
-                "failed",
-                &error.to_string(),
-            );
-            return Err(product_error(error));
+        // A projection failure cannot revoke an already accepted child or
+        // trigger a second submission. Its receipt remains available on restart.
+        match self.store.create_turn(&child_turn) {
+            Ok(()) => {
+                if let Err(error) = runtime.runtime_store().ack_projection(&child_run_id) {
+                    tracing::warn!(%error, %child_run_id,"child projection acknowledgement deferred");
+                }
+            }
+            Err(error) => tracing::warn!(%error,%child_run_id,"child projection deferred"),
         }
-        let projection_agent = self.agent.upgrade().map_err(agent_error)?;
-        spawn_nested_projection(projection_agent, self.store.clone(), child_run_id.clone());
+        spawn_nested_projection(runtime, self.store.clone(), child_run_id.clone());
         let mut parent_cancelled = false;
         let result = tokio::select! {
             result = self.agent.wait_result(&child_run_id) => result.map_err(agent_error)?,
@@ -938,7 +925,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|event| {
-                    event.kind == "ask_user.pending" && event.payload["askId"] == "child-ask"
+                    event.kind == "ask_user.pending" && event.payload["callId"] == "child-ask"
                 })
             {
                 break;
@@ -958,8 +945,13 @@ mod tests {
                 .any(|event| event.kind == "ask_user.pending" && event.turn_id == child.id)
         );
         assert!(agent.result(&parent.agent_run_id).unwrap().is_none());
+        let pending = crate::product::session_presentation_events(&agent, &session.id)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "ask_user.pending" && e.turn_id == child.id)
+            .unwrap();
         manager
-            .resolve_ask_user("child-ask", "child answer")
+            .resolve_ask_user(pending.payload["askId"].as_str().unwrap(), "child answer")
             .unwrap();
         assert_eq!(
             agent

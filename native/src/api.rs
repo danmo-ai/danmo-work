@@ -988,7 +988,15 @@ impl Api {
     }
 
     pub fn sessions(&self) -> Result<Vec<SessionDto>, String> {
-        self.get("/sessions")
+        self.sessions_by_archive(false)
+    }
+
+    pub fn sessions_by_archive(&self, archived: bool) -> Result<Vec<SessionDto>, String> {
+        self.get(if archived {
+            "/sessions?archived=true"
+        } else {
+            "/sessions"
+        })
     }
 
     pub fn activity(&self) -> Result<Vec<ActivityDto>, String> {
@@ -1014,6 +1022,19 @@ impl Api {
 
     pub fn cancel_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
         self.delete_url(&format!("/sessions/{session_id}/turns/{turn_id}"))
+    }
+
+    pub fn fork_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        command_id: &str,
+        cursor: Option<String>,
+    ) -> Result<SessionDto, String> {
+        self.post_json_typed(
+            &format!("/sessions/{session_id}/turns/{turn_id}/fork"),
+            serde_json::json!({"commandId":command_id,"cursor":cursor}),
+        )
     }
 
     pub fn pause_turn(&self, session_id: &str, turn_id: &str) -> Result<(), String> {
@@ -1984,10 +2005,10 @@ impl Api {
         self.get(&format!("/projects/{project_id}/files{suffix}"))
     }
 
-    pub fn archive_session(&self, session_id: &str) -> Result<(), String> {
+    pub fn set_session_archived(&self, session_id: &str, archived: bool) -> Result<(), String> {
         self.patch_json(
             &format!("/sessions/{session_id}"),
-            serde_json::json!({ "status": "archived" }),
+            serde_json::json!({ "archived": archived }),
         )
     }
 

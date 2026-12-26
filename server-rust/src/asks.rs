@@ -50,6 +50,13 @@ impl ProductStore {
 
 impl ProductManager {
     pub fn resolve_ask_user(&self, ask_id: &str, answer: &str) -> Result<(), ProductError> {
+        if self
+            .agent
+            .signal(ask_id, "input", json!({"answer":answer}))
+            .map_err(|e| ProductError::Conflict(e.to_string()))?
+        {
+            return Ok(());
+        }
         self.store.resolve_ask(ask_id, answer)
     }
 }
@@ -267,11 +274,12 @@ mod tests {
             .filter(|event| event.kind == "ask_user.pending")
             .collect();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].payload["askId"], "ask-1");
+        assert_eq!(pending[0].payload["callId"], "ask-1");
+        let wait_id = pending[0].payload["askId"].as_str().unwrap();
         assert_eq!(pending[0].payload["question"], "Choose one");
         assert_eq!(pending[0].payload["options"], json!(["A", "B"]));
         assert_eq!(pending[0].payload["defaultOption"], "A");
-        manager.resolve_ask_user("ask-1", "B").unwrap();
+        manager.resolve_ask_user(wait_id, "B").unwrap();
         let result = agent.wait_result(&turn.agent_run_id).await.unwrap();
         assert_eq!(result.status, "completed");
         assert_eq!(result.summary, "answered");
@@ -282,7 +290,7 @@ mod tests {
             .any(|event| event.kind == "tool_result"
                 && event.payload["name"] == "ask_user"
                 && event.payload["output"] == "B"));
-        assert!(manager.resolve_ask_user("ask-1", "again").is_err());
+        assert!(manager.resolve_ask_user(wait_id, "again").is_err());
     }
 
     #[tokio::test]

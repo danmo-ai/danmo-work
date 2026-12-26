@@ -223,7 +223,10 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         .chain([danmo_work_server::asks::ask_user_tool_id()])
         .chain(danmo_work_server::memory::memory_tool_ids())
         .chain(danmo_work_server::knowledge::knowledge_tool_ids())
-        .chain([danmo_work_server::recall::recall_tool_result_tool_id()])
+        .chain([
+            danmo_work_server::recall::recall_tool_result_tool_id(),
+            "recall_history".into(),
+        ])
         .chain([danmo_work_server::delegation::delegate_agent_tool_id()])
         .collect();
     danmo_work_server::delegation::register_delegate_agent_tool_with_config(
@@ -254,13 +257,15 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         danmo_work_server::automations::AutomationManager::open(config.product_db_path.clone())?;
     automations.set_products(products.clone());
     automations.set_projects(projects.clone());
-    automations.start_scheduler();
+    products.recover_session_deletions()?;
+    products.migrate_archived_sessions()?;
     // Waiting gates survive restarts. Only deadlines or explicit decisions wake them.
     let recovered = agent.recover_running().await?;
     tracing::info!(recovered, "embedded agent recovery completed");
     agent.start_scheduler();
     let replayed = products.recover_running()?;
     products.start_compaction_scheduler();
+    automations.start_scheduler();
     tracing::info!(replayed, "product projection replay started");
     let discover_mcp = mcp.clone();
     tokio::spawn(async move { discover_mcp.auto_discover_all().await });

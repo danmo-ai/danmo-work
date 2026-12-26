@@ -188,6 +188,7 @@ public struct HubUpdateSessionRequest: Codable, Equatable, Sendable {
     public var title: String?
     public var projectId: String?
     public var status: String?
+    public var archived: Bool?
     public var modelId: String?
     public var agentId: String?
     public var planMode: Bool?
@@ -196,6 +197,7 @@ public struct HubUpdateSessionRequest: Codable, Equatable, Sendable {
         title: String? = nil,
         projectId: String? = nil,
         status: String? = nil,
+        archived: Bool? = nil,
         modelId: String? = nil,
         agentId: String? = nil,
         planMode: Bool? = nil
@@ -203,6 +205,7 @@ public struct HubUpdateSessionRequest: Codable, Equatable, Sendable {
         self.title = title
         self.projectId = projectId
         self.status = status
+        self.archived = archived
         self.modelId = modelId
         self.agentId = agentId
         self.planMode = planMode

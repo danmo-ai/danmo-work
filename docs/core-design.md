@@ -271,9 +271,9 @@ Doom-loop 检测、权限门禁、审批阻塞、`ask_user` 阻塞均在此层�
 
 | 项 | 行为 |
 |----|------|
-| 配置 | `runtime.tools.max_output_chars`（默认 **50000**） |
+| 配置 | `runtime.tools.maxOutputChars`（默认 **32768 字节**） |
 | 时机 | `Execute` 之后、进入 LLM context / UI stream / Event Journal **之前** |
-| UI | Settings → Runtime → Local Tools 滑条（5k–200k） |
+| UI | Settings → Runtime → Local Tools 滑条（4–200 KiB） |
 | 与压缩关系 | 硬上限是**首道闸**；compaction 的渐进截断仍作用于后续 steps |
 
 #### 6.3.2 Tool-call 参数 JSON 修复
@@ -544,37 +544,15 @@ RecoverRunning:
 
 ## 10. 上下文管理
 
-### 10.1 Turn 内压缩（`TurnRunner.compactMessages`）
+### 10.1 工具结果与上下文预算
 
-Tool 刚执行完时已按 `runtime.tools.max_output_chars` 做硬上限（§6.3.1）。压缩是后续 steps 的二次治理：
+非交互工具的超长文本先写入对象存储，再按 UTF-8 边界截断供模型使用。默认正文上限为 32 KiB，截断提示另计。交互工具的正常回答保留原文。
 
-```
-每 Step（step > 1，且 compaction.enabled）:
-  1. 配对完整性: 过滤孤儿 tool_result（始终）
-  2. 低于高水位（(context_window − max_output) * TriggerRatio）: 不裁剪（含去重；保持 LLM 前缀稳定以利 KV cache）
-  3. 超高水位时（Harness-style pressure compaction）:
-     a. 去重: 同 tool+input → 保留最新，旧结果摘要
-     b. 渐进截断: 超大 tool result（超过 toolTruncate，默认 8192）→ head + marker + tail；最近 keepRecentToolSteps 批（默认 3）豁免；`ask_user` 全文保留（含去重豁免）；`read_skill` 原文丢弃，改为占位提示（需要时再 `read_skill` 同一 path）
-     c. 仍超阈值 → 删除最旧 assistant+tool 对直到低水位；最近 keepRecentToolSteps 批豁免；`ask_user` 对不删除（同批并列 tool 一并保留以免拆对）
-```
+模型请求前按完整工具批次检查预算。轻量裁剪优先缩短旧结果，保留召回线索。模型可用 `recall_history` 搜索历史，也可用 `recall_tool_result` 分页读取原文。
 
-Compaction 仅修改内存中的 LLM messages；tool 执行时的完整输出仍落在 durable turn log。
-当上下文中的结果被 prune/snip 后，Agent 可调用 `recall_tool_result(call_id)` 从 log 取回（受 `max_output_chars` 执行时硬上限约束；不自动写回上下文）。
+### 10.2 会话摘要
 
-### 10.2 Session 级压缩（`CompactionManager`）
-
-```
-触发（afterTurn）:
-  - token > (context_window − max_output) * TriggerRatio
-  - 或 Turn 数达到 TurnInterval / SubInterval
-
-切点: 逆序累计 token ≥ CutTokens，禁止切在 tool_result 内部
-摘要: LLM → CompactionCheckpoint 落盘
-注入: 下一 Turn system prompt 带入 Checkpoint 摘要
-事件: context.compacted
-```
-
-配置见 `domain.ConfigCompactionSection`（enabled、triggerRatio、lowWaterRatio、cutTokens、turnInterval、subInterval、toolTruncate）。高水位预算取自当前模型的 `context_window − max_output`（catalog / `llm.models`）；Turn 内裁剪用 triggerRatio / lowWaterRatio；Session 压缩保留窗口用 cutTokens。
+Turn 内和 Turn 结束后共用增量摘要函数。同会话串行执行，生成并提交检查点后再推进。下一次请求使用检查点与保留的近期消息。详见[触发水位、预算和召回范围](durable-runtime-implementation.md#上下文裁剪与召回)。
 
 ### 10.3 记忆 vs 压缩 vs 知识库
 
@@ -585,7 +563,7 @@ Compaction 仅修改内存中的 LLM messages；tool 执行时的完整输出仍
 | **Turn log recall** | 工具执行时落盘 | Turn 内 durable | `recall_tool_result`（读 log，不自动注入上下文） |
 | **Knowledge** | 人工文档（`$WORK_DATA_DIR/knowledge/` MD SoT） | 绑定 Agent KB | 章级 `search_kb` + 自动 top-K 注入（FTS5 BM25；可选向量混合） |
 
-会话内被压缩丢掉的消息召回（BM25-at-compaction）为后续议题，与 durable Memory 独立。Turn 内 compaction 仅改内存 messages；完整 tool 输出仍在 turn log，可用 `recall_tool_result(call_id)` 取回（受 `max_output_chars` 执行时硬上限约束）。
+会话历史查询采用日志文本匹配，独立于持久记忆。工具原文归档后通过日志条目或调用 ID 按需读取。
 
 ### 10.4 KV Cache 友好分区（设计目标）
 

@@ -297,6 +297,7 @@ impl AgentManager {
             "create_plan",
             "update_plan",
             "recall_tool_result",
+            "recall_history",
         ] {
             if available.iter().any(|tool| tool == core) && !grants.iter().any(|tool| tool == core)
             {
@@ -528,6 +529,7 @@ fn is_core_tool(tool_id: &str) -> bool {
             | "memory_update"
             | "memory_read"
             | "recall_tool_result"
+            | "recall_history"
             | "search_kb"
             | "list_kb_docs"
             | "get_kb_doc"

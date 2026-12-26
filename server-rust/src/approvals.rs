@@ -141,6 +141,24 @@ impl ProductManager {
         scope: &str,
     ) -> Result<(), ProductError> {
         let approval = self.store.approval(approval_id)?;
+        if approval_id.starts_with("approval-") && approval.status != "expired" {
+            let scope = if scope.trim().is_empty() {
+                "once"
+            } else {
+                scope.trim()
+            };
+            if self
+                .agent
+                .signal(
+                    approval_id,
+                    "approval",
+                    serde_json::json!({"approved":approved,"scope":scope}),
+                )
+                .map_err(|e| ProductError::Conflict(e.to_string()))?
+            {
+                return Ok(());
+            }
+        }
         if !approval.status.is_empty() && approval.status != "pending" {
             // Already decided — ignore repeat clicks from stale UI after reload.
             return Ok(());
@@ -151,8 +169,9 @@ impl ProductManager {
             scope.trim()
         };
         let status = if approved { "approved" } else { "rejected" };
-        self.store.set_approval_scope(approval_id, scope);
-        self.store.update_approval_status(approval_id, status)?;
+        if !self.store.decide_once(approval_id, status, Some(scope))? {
+            return Err(ProductError::Conflict("approval already decided".into()));
+        }
         self.agent.record_permission_decision(
             &approval.agent_run_id,
             approval_id,

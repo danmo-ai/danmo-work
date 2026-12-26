@@ -1,0 +1,58 @@
+--- a/crates/agent/src/recovery.rs
++++ b/crates/agent/src/recovery.rs
+@@ -217,7 +217,28 @@
+             .collect()
+     }
+ 
++
+     #[test]
++    fn audit_live_owner_cannot_be_replaced() {
++        let store = store_with(&[]);
++        store.claim_run("run-1", "A", u64::MAX / 2).unwrap();
++        assert!(store.claim_run("run-1", "B", u64::MAX / 2).is_err());
++    }
++
++    #[test]
++    fn audit_reused_id_keeps_second_settlement() {
++        let store = store_with(&[
++            ("user", json!({"content":"go"})),
++            ("assistant", json!({"tool_calls":[{"id":"x","name":"read_file","arguments":{"path":"a"}}]})),
++            ("tool_result", json!({"call_id":"x","name":"read_file","output":"denied"})),
++            ("assistant", json!({"tool_calls":[{"id":"x","name":"read_file","arguments":{"path":"b"}}]})),
++        ]);
++        store.settle_tool_result("run-1", "x", "read_file", "second", "").unwrap();
++        repair_interrupted_run(&store, "run-1").unwrap();
++        assert_eq!(results(&store)[1].1, "second");
++    }
++
++    #[test]
+     fn repair_closes_only_the_unanswered_reuse_of_a_call_id_and_is_idempotent() {
+         let store = store_with(&[
+             ("user", json!({"content":"go"})),
+--- a/crates/agent-runtime/src/runner.rs
++++ b/crates/agent-runtime/src/runner.rs
+@@ -2634,6 +2634,24 @@
+         assert_eq!(prune_tool_result_content(&pruned, 120), pruned);
+         let small = prune_tool_result_content(&long, 70);
+         assert!(small.contains(TOOL_RESULT_PRUNE_MARKER));
++    }
++
++
++    #[test]
++    fn audit_snip_after_old_turn_removed() {
++        let mut read = Message::new(Role::Assistant, vec![]);
++        read.tool_calls = vec![ToolCall::new("r", "read", json!({}))];
++        let messages = vec![
++            Message::system("system"),
++            Message::user("old"),
++            Message::assistant("previous"),
++            Message::user("goal"),
++            read,
++            tool_message("r", "read", &"x".repeat(4000)),
++            Message::assistant("done"),
++        ];
++        let result = snip_head(messages, 512, 0);
++        assert!(messages_byte_size(&result) <= 512, "bytes {}", messages_byte_size(&result));
+     }
+ 
+     #[test]

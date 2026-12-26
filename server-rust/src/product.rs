@@ -32,6 +32,8 @@ pub struct ProductSession {
     pub plan_mode: bool,
     pub content: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -223,33 +225,7 @@ pub fn run_presentation_events(
     Ok(presentation_events(items))
 }
 
-#[derive(Debug, Clone)]
-pub struct SessionCompactionConfig {
-    pub enabled: bool,
-    pub model: String,
-    pub trigger_ratio: f64,
-    pub cut_tokens: usize,
-    pub turn_interval: usize,
-    pub sub_interval: usize,
-    pub tool_truncate: usize,
-    pub context_window: u64,
-    pub max_output_tokens: u64,
-}
-impl Default for SessionCompactionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            model: String::new(),
-            trigger_ratio: 0.85,
-            cut_tokens: 16_000,
-            turn_interval: 6,
-            sub_interval: 4,
-            tool_truncate: 8192,
-            context_window: 128_000,
-            max_output_tokens: 8192,
-        }
-    }
-}
+pub use danmo_agent::SessionCompactionConfig;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -257,6 +233,7 @@ pub struct UpdateSessionRequest {
     pub title: Option<String>,
     pub project_id: Option<String>,
     pub status: Option<String>,
+    pub archived: Option<bool>,
     pub model_id: Option<String>,
     pub agent_id: Option<String>,
     pub plan_mode: Option<bool>,
@@ -378,12 +355,23 @@ pub enum ProductError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Agent(#[from] AgentError),
+    #[error(transparent)]
+    Runtime(agent_store::StoreError),
+}
+
+impl From<agent_store::StoreError> for ProductError {
+    fn from(error: agent_store::StoreError) -> Self {
+        match error {
+            agent_store::StoreError::SessionUnavailable(message) => Self::Conflict(message),
+            other => Self::Runtime(other),
+        }
+    }
 }
 
 pub struct ProductStore {
     pub(crate) conn: Mutex<Connection>,
     approval_notifications: tokio::sync::watch::Sender<u64>,
-    approval_scopes: Mutex<std::collections::HashMap<String, String>>,
+    pub(crate) runtime: std::sync::OnceLock<Arc<agent_store::SqliteRunStore>>,
     pub(crate) ask_waiters:
         Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
 }
@@ -516,11 +504,17 @@ impl ProductStore {
             "agent_run_id",
             "TEXT NOT NULL DEFAULT ''",
         )?;
+        ensure_column(
+            &conn,
+            "product_approvals",
+            "scope",
+            "TEXT NOT NULL DEFAULT 'once'",
+        )?;
         let (approval_notifications, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             conn: Mutex::new(conn),
             approval_notifications,
-            approval_scopes: Mutex::new(std::collections::HashMap::new()),
+            runtime: Default::default(),
             ask_waiters: Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -530,7 +524,7 @@ impl ProductStore {
         let store = Self {
             conn: Mutex::new(conn),
             approval_notifications,
-            approval_scopes: Mutex::new(std::collections::HashMap::new()),
+            runtime: Default::default(),
             ask_waiters: Mutex::new(std::collections::HashMap::new()),
         };
         store.init_memory()?;
@@ -544,7 +538,7 @@ impl ProductStore {
             CREATE TABLE product_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, directory TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE product_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT NOT NULL, agent_id TEXT NOT NULL, model_id TEXT NOT NULL, plan_mode INTEGER NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE product_turns (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL, agent_id TEXT NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL, nested INTEGER NOT NULL, agent_run_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
-            CREATE TABLE product_approvals (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, agent_run_id TEXT NOT NULL, tool_name TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT);
+            CREATE TABLE product_approvals (scope TEXT NOT NULL DEFAULT 'once',id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, agent_run_id TEXT NOT NULL, tool_name TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT);
             CREATE TABLE product_pending_messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL, attachments_json TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, agent_id TEXT NOT NULL, model_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE INDEX product_pending_session_order ON product_pending_messages(session_id, status, position, created_at);
             CREATE TABLE product_channel_bindings (channel_type TEXT NOT NULL, account_id TEXT NOT NULL, peer_id TEXT NOT NULL, session_id TEXT NOT NULL, meta_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(channel_type, account_id, peer_id));
@@ -972,29 +966,71 @@ impl ProductStore {
     pub fn approval_notifications(&self) -> tokio::sync::watch::Sender<u64> {
         self.approval_notifications.clone()
     }
+    #[cfg(test)]
     pub fn set_approval_scope(&self, id: &str, scope: &str) {
-        self.approval_scopes
+        self.conn
             .lock()
-            .expect("approval scope lock")
-            .insert(
-                id.to_string(),
-                if scope.is_empty() {
-                    "once".into()
-                } else {
-                    scope.to_string()
-                },
-            );
+            .unwrap()
+            .execute(
+                "UPDATE product_approvals SET scope=?2 WHERE id=?1 AND status='pending'",
+                params![id, scope],
+            )
+            .unwrap();
     }
     pub fn approval_scope(&self, id: &str) -> String {
-        self.approval_scopes
+        self.conn
             .lock()
-            .expect("approval scope lock")
-            .get(id)
-            .cloned()
-            .filter(|scope| !scope.is_empty())
-            .unwrap_or_else(|| "once".into())
+            .expect("product store lock")
+            .query_row(
+                "SELECT scope FROM product_approvals WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "once".to_string())
+    }
+    fn runtime_approvals(&self, id: Option<&str>) -> Result<Vec<ProductApproval>, ProductError> {
+        let Some(runtime) = self.runtime.get() else {
+            return Ok(vec![]);
+        };
+        let timestamp = |v: &Value| {
+            v.as_u64()
+                .and_then(|n| OffsetDateTime::from_unix_timestamp_nanos(n as i128 * 1_000_000).ok())
+                .and_then(|t| t.format(&Rfc3339).ok())
+        };
+        Ok(runtime
+            .waits("approval", id)
+            .map_err(AgentError::from)?
+            .into_iter()
+            .map(|v| {
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+                let d = &v["decision"];
+                ProductApproval {
+                    id: text(&v["id"]),
+                    agent_run_id: text(&v["runId"]),
+                    session_id: text(&v["sessionId"]),
+                    turn_id: text(&v["turnId"]),
+                    tool_name: text(&v["payload"]["tool"]),
+                    description: text(&v["payload"]["description"]),
+                    created_at: timestamp(&v["created"]).unwrap_or_default(),
+                    decided_at: timestamp(&v["decided"]),
+                    status: if d.is_null() {
+                        "pending"
+                    } else if d["reason"].is_string() {
+                        "expired"
+                    } else if d["approved"] == true {
+                        "approved"
+                    } else {
+                        "rejected"
+                    }
+                    .into(),
+                }
+            })
+            .collect())
     }
     pub fn approval(&self, id: &str) -> Result<ProductApproval, ProductError> {
+        if let Some(item) = self.runtime_approvals(Some(id))?.pop() {
+            return Ok(item);
+        }
         let conn = self.conn.lock().expect("product store lock");
         conn.query_row(
             "SELECT id, session_id, turn_id, agent_run_id, tool_name, description, status, created_at, decided_at FROM product_approvals WHERE id = ?1",
@@ -1008,13 +1044,21 @@ impl ProductStore {
         .ok_or_else(|| ProductError::NotFound(format!("approval {id}")))
     }
     pub fn update_approval_status(&self, id: &str, status: &str) -> Result<(), ProductError> {
-        self.conn.lock().expect("product store lock").execute(
-            "UPDATE product_approvals SET status = ?2, decided_at = ?3 WHERE id = ?1",
-            params![id, status, now()],
-        )?;
+        self.decide_once(id, status, None).map(|_| ())
+    }
+    pub fn decide_once(
+        &self,
+        id: &str,
+        status: &str,
+        scope: Option<&str>,
+    ) -> Result<bool, ProductError> {
+        let changed=self.conn.lock().expect("product store lock").execute("UPDATE product_approvals SET status=?2,decided_at=?3,scope=COALESCE(?4,scope) WHERE id=?1 AND status='pending'", params![id,status,now(),scope])?;
+        if changed == 0 {
+            return Ok(false);
+        }
         let next = self.approval_notifications.borrow().wrapping_add(1);
         self.approval_notifications.send_replace(next);
-        Ok(())
+        Ok(true)
     }
     pub fn pending_approvals(&self) -> Result<Vec<ProductApproval>, ProductError> {
         let conn = self.conn.lock().expect("product store lock");
@@ -1034,12 +1078,17 @@ impl ProductStore {
                 decided_at: row.get(8)?,
             })
         })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut items = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        drop(conn);
+        items.extend(self.runtime_approvals(None)?);
+        items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(items)
     }
     pub fn update_session(&self, session: &ProductSession) -> Result<(), ProductError> {
         self.conn.lock().expect("product store lock").execute(
-            "UPDATE product_sessions SET title = ?2, project_id = ?3, agent_id = ?4, model_id = ?5, plan_mode = ?6, status = ?7, updated_at = ?8 WHERE id = ?1",
-            params![session.id, session.title, session.project_id, session.agent_id, session.model_id, session.plan_mode, session.status, session.updated_at],
+            "UPDATE product_sessions SET title = ?2, project_id = ?3, agent_id = ?4, model_id = ?5, plan_mode = ?6, updated_at = ?7 WHERE id = ?1",
+            params![session.id, session.title, session.project_id, session.agent_id, session.model_id, session.plan_mode, session.updated_at],
         )?;
         Ok(())
     }
@@ -1052,7 +1101,10 @@ impl ProductStore {
             "SELECT id, title, project_id, agent_id, model_id, plan_mode, content, status, created_at, updated_at FROM product_sessions WHERE project_id = ?1 ORDER BY created_at DESC",
         )?;
         let rows = statement.query_map([project_id], session_from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        drop(conn);
+        self.project_session_lifecycle(rows)
     }
     pub fn delete_session_cascade(&self, id: &str) -> Result<(), ProductError> {
         let mut conn = self.conn.lock().expect("product store lock");
@@ -1066,6 +1118,11 @@ impl ProductStore {
             "DELETE FROM product_pending_messages WHERE session_id = ?1",
             [id],
         )?;
+        tx.execute(
+            "DELETE FROM product_channel_bindings WHERE session_id = ?1",
+            [id],
+        )?;
+        tx.execute("DELETE FROM weixin_bindings WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM product_turns WHERE session_id = ?1", [id])?;
         let deleted = tx.execute("DELETE FROM product_sessions WHERE id = ?1", [id])?;
         tx.commit()?;
@@ -1082,6 +1139,17 @@ impl ProductStore {
         Ok(())
     }
     pub fn session(&self, id: &str) -> Result<ProductSession, ProductError> {
+        let mut session = self.session_record(id)?;
+        if let Some(runtime) = self.runtime.get() {
+            let state = runtime.session_lifecycle(id)?;
+            if state.deleting_or_deleted {
+                return Err(ProductError::NotFound(format!("session {id}")));
+            }
+            session.archived_at = state.archived_at;
+        }
+        Ok(session)
+    }
+    fn session_record(&self, id: &str) -> Result<ProductSession, ProductError> {
         let conn = self.conn.lock().expect("product store lock");
         conn.query_row(
             "SELECT id, title, project_id, agent_id, model_id, plan_mode, content, status, created_at, updated_at FROM product_sessions WHERE id = ?1",
@@ -1097,7 +1165,31 @@ impl ProductStore {
             "SELECT id, title, project_id, agent_id, model_id, plan_mode, content, status, created_at, updated_at FROM product_sessions ORDER BY created_at DESC",
         )?;
         let rows = statement.query_map([], session_from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        drop(conn);
+        self.project_session_lifecycle(rows)
+    }
+    fn project_session_lifecycle(
+        &self,
+        mut sessions: Vec<ProductSession>,
+    ) -> Result<Vec<ProductSession>, ProductError> {
+        if let Some(runtime) = self.runtime.get() {
+            let ids = sessions
+                .iter()
+                .map(|session| session.id.as_str())
+                .collect::<Vec<_>>();
+            let states = runtime.session_lifecycles(&ids)?;
+            sessions.retain_mut(|session| {
+                if let Some(state) = states.get(&session.id) {
+                    session.archived_at = state.archived_at.clone();
+                    !state.deleting_or_deleted
+                } else {
+                    true
+                }
+            });
+        }
+        Ok(sessions)
     }
     pub fn update_session_title(&self, id: &str, title: &str) -> Result<(), ProductError> {
         self.conn.lock().expect("product store lock").execute(
@@ -1169,7 +1261,19 @@ impl ProductStore {
             "SELECT id, session_id, project_id, agent_id, goal, status, nested, agent_run_id FROM product_turns WHERE session_id = ?1 ORDER BY created_at, id",
         )?;
         let rows = statement.query_map([session_id], turn_from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut turns = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        drop(conn);
+        if let Some(runtime) = self.runtime.get() {
+            for turn in turns.iter_mut().filter(|t| t.status == "running") {
+                if let Ok(r) = runtime.get(&turn.agent_run_id) {
+                    if matches!(r.status.as_str(), "pausing" | "paused") {
+                        turn.status = r.status
+                    }
+                }
+            }
+        }
+        Ok(turns)
     }
     pub fn update_turn_result(&self, run_id: &str, result: &RunResult) -> Result<(), ProductError> {
         let conn = self.conn.lock().expect("product store lock");
@@ -1187,11 +1291,12 @@ pub struct ProductManager {
     pub(crate) agent: EmbeddedAgent,
     pub(crate) tool_grants: Vec<String>,
     pub(crate) pending_drain: Arc<tokio::sync::Mutex<()>>,
+    // Serialize short local snapshot/projection writes with filesystem cleanup.
+    pub(crate) lifecycle_io: Arc<Mutex<()>>,
     projects: Option<crate::project::ProjectManager>,
     agents: Option<crate::agents::AgentManager>,
     knowledge: Option<crate::knowledge::KnowledgeManager>,
     compaction: Arc<std::sync::RwLock<Option<SessionCompactionConfig>>>,
-    compaction_locks: Arc<dashmap::DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     mcp: Option<crate::mcp::McpManager>,
     ai_review: Option<crate::ai_review::AIReviewManager>,
     plugin_hooks: Vec<crate::hooks::ResolvedHook>,
@@ -1200,9 +1305,7 @@ pub struct ProductManager {
 }
 impl ProductManager {
     pub fn new(store: Arc<ProductStore>, agent: EmbeddedAgent) -> Self {
-        agent.set_steer_factory(Arc::new(crate::pending::ProductSteerFactory::new(
-            store.clone(),
-        )));
+        let _ = store.runtime.set(agent.runtime_store());
         agent.set_tool_result_observer(Arc::new(
             crate::file_changes::ProductToolResultObserver::new(store.clone()),
         ));
@@ -1211,11 +1314,11 @@ impl ProductManager {
             agent,
             tool_grants: vec![],
             pending_drain: Arc::new(tokio::sync::Mutex::new(())),
+            lifecycle_io: Arc::new(Mutex::new(())),
             projects: None,
             agents: None,
             knowledge: None,
             compaction: Arc::new(std::sync::RwLock::new(None)),
-            compaction_locks: Arc::new(dashmap::DashMap::new()),
             mcp: None,
             ai_review: None,
             plugin_hooks: Vec::new(),
@@ -1246,6 +1349,12 @@ impl ProductManager {
         self
     }
     pub fn set_compaction_config(&self, config: SessionCompactionConfig) {
+        let store = self.store.clone();
+        self.agent
+            .configure_compaction(config.clone(), move |checkpoint| {
+                crate::file_changes::update_checkpoint(&store, checkpoint)
+                    .map_err(|e| AgentError::Provider(e.to_string()))
+            });
         *self.compaction.write().expect("compaction config lock") = Some(config);
     }
     pub fn compaction_config(&self) -> Option<SessionCompactionConfig> {
@@ -1317,6 +1426,7 @@ impl ProductManager {
             plan_mode: request.plan_mode,
             content,
             status: "active".into(),
+            archived_at: None,
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
@@ -1350,6 +1460,7 @@ impl ProductManager {
         id: &str,
         request: UpdateSessionRequest,
     ) -> Result<ProductSession, ProductError> {
+        let _lifecycle = self.lifecycle_io.lock().expect("session lifecycle lock");
         let mut session = self.store.session(id)?;
         if let Some(title) = request.title {
             session.title = title;
@@ -1357,9 +1468,13 @@ impl ProductManager {
         if let Some(project_id) = request.project_id {
             session.project_id = project_id;
         }
-        if let Some(status) = request.status {
-            session.status = status;
-        }
+        let archive = request
+            .archived
+            .or_else(|| match request.status.as_deref() {
+                Some("archived") => Some(true),
+                Some("active") if session.archived_at.is_some() => Some(false),
+                _ => None,
+            });
         if let Some(model_id) = request.model_id {
             session.model_id = model_id;
         }
@@ -1371,12 +1486,97 @@ impl ProductManager {
         }
         session.updated_at = now();
         self.store.update_session(&session)?;
+        if let Some(status) = request.status.as_deref().filter(|_| archive.is_none()) {
+            self.store.update_session_status(id, status)?;
+        }
+        if let Some(archived) = archive {
+            self.agent
+                .runtime_store()
+                .set_session_archived(id, archived.then_some(session.updated_at.as_str()))?;
+            if !archived {
+                if self.store.active_turn(id)?.is_none() {
+                    self.store.demote_steering(id)?;
+                }
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let this = self.clone();
+                    let id = id.to_owned();
+                    handle.spawn(async move {
+                        this.drain_pending_queue(&id).await;
+                    });
+                }
+            }
+        }
+        self.store.session(id)
+    }
+
+    pub(crate) fn require_open_session(&self, id: &str) -> Result<ProductSession, ProductError> {
+        let session = self.store.session(id)?;
+        if session.archived_at.is_some() {
+            return Err(ProductError::Conflict(format!("session {id} is archived")));
+        }
         Ok(session)
     }
+
     pub fn delete_session(&self, id: &str) -> Result<(), ProductError> {
-        self.agent.delete_session(id)?;
-        self.store.delete_session_cascade(id)
+        let _lifecycle = self.lifecycle_io.lock().expect("session lifecycle lock");
+        let runtime = self.agent.runtime_store();
+        if !runtime.session_lifecycle(id)?.deleting_or_deleted {
+            self.store.session_record(id)?;
+            runtime.begin_session_deletion(id)?;
+        }
+        if runtime
+            .pending_session_deletions()?
+            .iter()
+            .any(|session| session == id)
+        {
+            self.purge_session(id)?;
+        }
+        Ok(())
     }
+
+    fn purge_session(&self, id: &str) -> Result<(), ProductError> {
+        let runtime = self.agent.runtime_store();
+        runtime.purge_deleting_session(id)?;
+        match self.store.delete_session_cascade(id) {
+            Ok(()) | Err(ProductError::NotFound(_)) => (),
+            Err(error) => return Err(error),
+        }
+        if let Some(review) = &self.ai_review {
+            review.delete_session_snapshots(id)?;
+        }
+        runtime.collect_unreferenced()?;
+        runtime.complete_session_deletion(id)?;
+        Ok(())
+    }
+
+    pub fn recover_session_deletions(&self) -> Result<(), ProductError> {
+        let _lifecycle = self.lifecycle_io.lock().expect("session lifecycle lock");
+        for id in self.agent.runtime_store().pending_session_deletions()? {
+            if let Err(error) = self.purge_session(&id) {
+                tracing::warn!(%error, session_id=%id, "session cleanup will be retried");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn migrate_archived_sessions(&self) -> Result<(), ProductError> {
+        let runtime = self.agent.runtime_store();
+        for session in self.store.list_sessions()? {
+            if session.status == "archived" {
+                runtime.set_session_archived(&session.id, Some(&session.updated_at))?;
+                let status = self
+                    .store
+                    .list_turns(&session.id)?
+                    .into_iter()
+                    .rev()
+                    .find(|turn| !turn.nested)
+                    .map_or_else(|| "active".into(), |turn| turn.status);
+                self.store.update_session_status(&session.id, &status)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn list_sessions(&self) -> Result<Vec<ProductSession>, ProductError> {
         self.store.list_sessions()
     }
@@ -1405,10 +1605,41 @@ impl ProductManager {
             return Err(ProductError::NotFound(format!("turn {turn_id}")));
         }
         let _ = self.agent.cancel(&turn.agent_run_id)?;
-        self.store.update_turn_status(turn_id, "cancelled")?;
-        self.store.update_session_status(session_id, "completed")?;
+        if let Some(result) = self.agent.result(&turn.agent_run_id)? {
+            self.store.update_turn_result(&turn.agent_run_id, &result)?;
+        }
         Ok(())
     }
+    pub async fn retry_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<String, ProductError> {
+        let latest = self
+            .store
+            .list_turns(session_id)?
+            .into_iter()
+            .rev()
+            .find(|t| !t.nested)
+            .filter(|t| t.id == turn_id && matches!(t.status.as_str(), "failed" | "cancelled"))
+            .ok_or_else(|| {
+                ProductError::Conflict(
+                    "retry requires the latest failed or cancelled root turn".into(),
+                )
+            })?;
+        let original = self.agent.get(&latest.agent_run_id)?;
+        self.start_turn(
+            session_id,
+            SendMessageRequest {
+                user_input: original.request.goal,
+                attachments: original.request.attachments,
+                agent_id: original.request.agent_id,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     pub async fn resume_turn(&self, session_id: &str, turn_id: &str) -> Result<(), ProductError> {
         let turn = self.store.turn(turn_id)?;
         if turn.session_id != session_id {
@@ -1420,19 +1651,146 @@ impl ProductManager {
             ));
         }
         self.agent.resume(&turn.agent_run_id).await?;
-        self.store.update_turn_status(turn_id, "running")?;
-        self.store.update_session_status(session_id, "active")?;
-        self.spawn_projection(turn.id.clone(), turn.agent_run_id.clone());
         Ok(())
     }
+    pub fn fork_session(
+        &self,
+        session: &str,
+        turn: &str,
+        command: &str,
+        cursor: Option<u64>,
+    ) -> Result<ProductSession, ProductError> {
+        let anchor = self.store.turn(turn)?;
+        if anchor.session_id != session || anchor.nested {
+            return Err(ProductError::NotFound(format!("turn {turn}")));
+        }
+        if command.trim().is_empty() || command.len() > 256 {
+            return Err(ProductError::Invalid(
+                "commandId required (max 256 bytes)".into(),
+            ));
+        }
+        let runtime = self.agent.runtime_store();
+        let target = runtime
+            .fork_session(session, &anchor.agent_run_id, command, cursor, new_id)
+            .map_err(|e| match e {
+                agent_store::StoreError::InvalidJournalEntry(_) => {
+                    ProductError::Invalid(e.to_string())
+                }
+                agent_store::StoreError::CommandConflict(_) => {
+                    ProductError::Conflict(e.to_string())
+                }
+                other => ProductError::Runtime(other),
+            })?;
+        let runs = runtime.session_runs(&target)?;
+        if let Some(anchor) = runs
+            .last()
+            .filter(|_| matches!(self.store.session(&target), Err(ProductError::NotFound(_))))
+        {
+            let timestamp = now();
+            self.store.create_session(&ProductSession {
+                id: target.clone(),
+                agent_id: anchor.request.agent_id.clone(),
+                model_id: anchor.request.model.model_ref(),
+                project_id: anchor.request.project_id.clone(),
+                plan_mode: anchor.request.plan_mode,
+                content: anchor.request.goal.clone(),
+                status: anchor.status.clone(),
+                created_at: timestamp.clone(),
+                updated_at: timestamp,
+                ..Default::default()
+            })?;
+        }
+        for run in runs {
+            self.ensure_projection(&run)?;
+        }
+
+        self.store.session(&target)
+    }
+
+    fn ensure_projection(&self, run: &agent_core::RunRecord) -> Result<(), ProductError> {
+        let runtime = self.agent.runtime_store();
+        let r = &run.request;
+        if runtime
+            .session_lifecycle(&r.external_session_id)?
+            .deleting_or_deleted
+        {
+            return Ok(());
+        }
+        let status = run
+            .result
+            .as_ref()
+            .map(|v| v.status.as_str())
+            .unwrap_or("running");
+        if matches!(
+            self.store.session(&r.external_session_id),
+            Err(ProductError::NotFound(_))
+        ) {
+            let timestamp = now();
+            self.store.create_session(&ProductSession {
+                id: r.external_session_id.clone(),
+                agent_id: r.agent_id.clone(),
+                model_id: r.model.model_ref(),
+                project_id: r.project_id.clone(),
+                content: r.goal.clone(),
+                plan_mode: r.plan_mode,
+                status: status.into(),
+                created_at: timestamp.clone(),
+                updated_at: timestamp,
+                ..Default::default()
+            })?;
+        }
+        if matches!(
+            self.store.turn(&r.external_turn_id),
+            Err(ProductError::NotFound(_))
+        ) {
+            self.store.create_turn(&ProductTurn {
+                id: r.external_turn_id.clone(),
+                session_id: r.external_session_id.clone(),
+                project_id: r.project_id.clone(),
+                status: status.into(),
+                agent_id: r.agent_id.clone(),
+                goal: r.goal.clone(),
+                nested: r.agent_mode == "subagent",
+                agent_run_id: run.id.clone(),
+            })?;
+        }
+        if self.store.turn(&r.external_turn_id)?.agent_run_id != run.id {
+            return Err(ProductError::Conflict("run projection collision".into()));
+        }
+        runtime.ack_projection(&run.id)?;
+
+        Ok(())
+    }
+
     pub fn recover_running(&self) -> Result<usize, ProductError> {
-        self.expire_pending_approvals()?;
+        self.recover_session_deletions()?;
+        self.migrate_archived_sessions()?;
+
+        // Admission and the Work projection are in different databases. The
+        // runtime receipt owns the turn id, so this replay is idempotent.
+        let runtime = self.agent.runtime_store();
+        let known = {
+            let conn = self.store.conn.lock().expect("product store lock");
+            let mut stmt=conn.prepare("SELECT t.agent_run_id FROM product_turns t JOIN product_sessions s ON s.id=t.session_id")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<std::collections::HashSet<_>, _>>()?
+        };
+        let mut missing = runtime.unprojected()?;
+        for id in runtime.projected_ids()? {
+            if !known.contains(&id) {
+                missing.push(runtime.get(&id)?)
+            }
+        }
+        missing.sort_by_key(|r| r.created_at);
+        for run in missing {
+            self.ensure_projection(&run)?;
+        }
         let turns = self.store.running_turns()?;
         for turn in &turns {
             self.spawn_projection(turn.id.clone(), turn.agent_run_id.clone());
         }
         for session in self.store.list_sessions()? {
-            if self.store.active_turn(&session.id)?.is_none() {
+            if session.archived_at.is_none() && self.store.active_turn(&session.id)?.is_none() {
                 self.store.demote_steering(&session.id)?;
                 if !self.store.list_pending(&session.id)?.is_empty() {
                     let this = self.clone();
@@ -1476,133 +1834,60 @@ impl ProductManager {
             }
         });
     }
-    async fn maybe_compact(
-        &self,
-        session_id: &str,
-        config: &SessionCompactionConfig,
-    ) -> Result<Option<agent_core::AgentCheckpoint>, ProductError> {
-        if !config.enabled {
-            return Ok(None);
-        }
-        let lock = self
-            .compaction_locks
-            .entry(session_id.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
-        let _guard = lock.lock().await;
-        let checkpoint = self.agent.checkpoint_for_session(session_id)?;
-        let checkpoint = checkpoint.as_ref();
-        let all_turns = self.store.list_turns(session_id)?;
-        let turn_count = all_turns.len();
-        let retain_from = checkpoint
-            .map(|value| value.retain_from_turn_id.as_str())
-            .unwrap_or_default();
-        let retain_skip = checkpoint
-            .map(|value| value.retain_skip_messages)
-            .unwrap_or(0);
-        let mut turns = all_turns
-            .into_iter()
-            .filter(|turn| !turn.nested)
-            .collect::<Vec<_>>();
-        turns.sort_by(|left, right| left.id.cmp(&right.id));
-        let mut flat: Vec<(agent_core::AgentMessage, String, usize)> = Vec::new();
-        for turn in &turns {
-            if !retain_from.is_empty() && turn.id.as_str() < retain_from {
-                continue;
-            }
-            let messages = danmo_agent::model_history_to_messages(
-                &self.agent.model_history(&turn.agent_run_id)?,
-            );
-            let start = if turn.id == retain_from && retain_skip > 0 {
-                if retain_skip >= messages.len() {
-                    continue;
+    pub fn start_compaction_scheduler(&self) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = manager.recover_session_deletions() {
+                    tracing::warn!(%error, "cannot scan pending session deletions");
                 }
-                retain_skip
-            } else {
-                0
-            };
-            for (offset, message) in messages.into_iter().skip(start).enumerate() {
-                flat.push((message, turn.id.clone(), start + offset));
+                match manager.agent.runtime_store().due_compactions() {
+                    Ok(sessions) => {
+                        for id in sessions {
+                            manager.schedule_compaction(&id).await;
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error,"cannot scan pending compactions"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             }
+        });
+    }
+
+    async fn schedule_compaction(&self, session: &str) {
+        if let Err(error) = self.run_compaction_job(session).await {
+            tracing::warn!(%error,session_id=%session,"session compaction deferred");
         }
-        let history: Vec<agent_core::AgentMessage> =
-            flat.iter().map(|(message, _, _)| message.clone()).collect();
-        let token_estimate: usize = history.iter().map(estimate_message_tokens).sum();
-        let latest = turns
-            .iter()
-            .rev()
-            .find(|turn| !turn.agent_run_id.is_empty())
-            .cloned();
-        let max_prompt_tokens = match &latest {
-            Some(turn) => self
-                .agent
-                .result(&turn.agent_run_id)?
-                .map(|result| result.max_prompt_tokens)
-                .unwrap_or(0),
-            None => 0,
+    }
+
+    async fn run_compaction_job(&self, session: &str) -> Result<(), ProductError> {
+        let store = self.agent.runtime_store();
+        let Some(job) = store.claim_compaction(session)? else {
+            return Ok(());
         };
-        let profile = latest
-            .as_ref()
-            .and_then(|turn| self.agent.get(&turn.agent_run_id).ok())
-            .map(|run| run.model_profile)
-            .unwrap_or_default();
-        if !should_compact(
-            config,
-            turn_count,
-            token_estimate,
-            max_prompt_tokens,
-            &profile,
-            checkpoint,
-        ) {
-            return Ok(None);
-        }
-        if config.cut_tokens == 0 || history.is_empty() {
-            return Ok(None);
-        }
-        let keep_start = find_keep_start(&history, config.cut_tokens);
-        if keep_start == 0 {
-            return Ok(None);
-        }
-        let Some((_, retain_turn_id, retain_idx)) = flat.get(keep_start).cloned() else {
-            return Ok(None);
+        let Some(config) = self.compaction_config().filter(|v| v.enabled) else {
+            store.finish_compaction(&job, false)?;
+            return Ok(());
         };
-        if retain_turn_id == retain_from && retain_idx == retain_skip {
-            return Ok(None);
-        }
-        let old_messages = history[..keep_start].to_vec();
-        let run_id = latest
-            .map(|turn| turn.agent_run_id)
-            .ok_or_else(|| ProductError::Invalid("no turn to attach compaction".into()))?;
-        let updated = match self
-            .agent
-            .compact_history_with(
-                danmo_agent::CompactHistoryRequest {
-                    run_id,
-                    messages: old_messages,
-                    todo_source: history.clone(),
-                    turn_count,
-                    token_estimate: token_estimate as u64,
-                    retain_from_turn_id: retain_turn_id,
-                    retain_skip_messages: retain_idx,
-                    tool_truncate: config.tool_truncate,
-                    summary_model: if config.model.trim().is_empty() {
-                        None
-                    } else {
-                        Some(config.model.trim().to_string())
-                    },
-                },
-                |checkpoint| {
-                    crate::file_changes::update_checkpoint(&self.store, checkpoint)
-                        .map_err(|error| AgentError::Provider(error.to_string()))
-                },
-            )
-            .await
-        {
-            Ok(checkpoint) => checkpoint,
-            Err(AgentError::CheckpointConflict(_)) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        Ok(Some(updated))
+        let result = job
+            .scope(async {
+                let turn = self.store.turn_by_run(&job.run_id)?;
+                if turn.status == "running" {
+                    return Err(ProductError::Conflict(
+                        "waiting for terminal projection".into(),
+                    ));
+                }
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(150),
+                    self.agent.compact_after_turn(session, &job.run_id, &config),
+                )
+                .await
+                .map_err(|_| ProductError::Conflict("compaction timeout".into()))?
+                .map_err(ProductError::from)
+            })
+            .await;
+        store.finish_compaction(&job, result.is_err())?;
+        result.map(|_| ())
     }
 
     pub(crate) async fn start_turn(
@@ -1610,7 +1895,15 @@ impl ProductManager {
         session_id: &str,
         request: SendMessageRequest,
     ) -> Result<String, ProductError> {
-        let session = self.store.session(session_id)?;
+        self.start_queued_turn(session_id, None, request).await
+    }
+    pub(crate) async fn start_queued_turn(
+        &self,
+        session_id: &str,
+        inbox_id: Option<String>,
+        request: SendMessageRequest,
+    ) -> Result<String, ProductError> {
+        let session = self.require_open_session(session_id)?;
         if self.store.active_turn(session_id)?.is_some() {
             return Err(ProductError::TurnRunning(session_id.into()));
         }
@@ -1752,65 +2045,82 @@ impl ProductManager {
             agent_id: turn.agent_id.clone(),
         }];
         let checkpoint = self.agent.checkpoint_for_session(&turn.session_id)?;
-        if let Some(review) = &self.ai_review {
-            let mut paths = crate::ai_review::paths_from_office_edit(&goal);
-            for path in &request.snapshot_paths {
-                let trimmed = path.trim();
-                if !trimmed.is_empty() && !paths.iter().any(|item| item == trimmed) {
-                    paths.push(trimmed.to_string());
+        {
+            let _lifecycle = self.lifecycle_io.lock().expect("session lifecycle lock");
+            self.require_open_session(session_id)?;
+            if let Some(review) = &self.ai_review {
+                let mut paths = crate::ai_review::paths_from_office_edit(&goal);
+                for path in &request.snapshot_paths {
+                    let trimmed = path.trim();
+                    if !trimmed.is_empty() && !paths.iter().any(|item| item == trimmed) {
+                        paths.push(trimmed.to_string());
+                    }
                 }
-            }
-            if !paths.is_empty() {
-                let _ = review.snapshot_paths(&turn.project_id, &turn.session_id, &turn.id, &paths);
+                if !paths.is_empty() {
+                    let _ =
+                        review.snapshot_paths(&turn.project_id, &turn.session_id, &turn.id, &paths);
+                }
             }
         }
         let accepted = self
             .agent
-            .submit(SubmitRun {
-                command_id: turn.id.clone(),
-                external_session_id: turn.session_id.clone(),
-                external_turn_id: turn.id.clone(),
-                agent_id: turn.agent_id.clone(),
-                agent_mode,
-                model: agent_core::ModelSelection {
-                    provider_config_id: provider_id,
-                    model_id: model,
-                    scope: String::new(),
+            .submit_product(
+                SubmitRun {
+                    command_id: inbox_id.clone().unwrap_or_else(|| turn.id.clone()),
+                    external_session_id: turn.session_id.clone(),
+                    external_turn_id: turn.id.clone(),
+                    agent_id: turn.agent_id.clone(),
+                    agent_mode,
+                    model: agent_core::ModelSelection {
+                        provider_config_id: provider_id,
+                        model_id: model,
+                        scope: String::new(),
+                    },
+                    generation,
+                    project_id: turn.project_id.clone(),
+                    context: context.unwrap_or_default(),
+                    tool_grants,
+                    turn_path,
+                    system_prompt,
+                    runtime_environment: crate::runtime_config::runtime_environment_prompt(
+                        self.config_manager.as_ref(),
+                    ),
+                    checkpoint: checkpoint
+                        .as_ref()
+                        .map(|value| value.summary.clone())
+                        .unwrap_or_default(),
+                    checkpoint_todos: checkpoint
+                        .as_ref()
+                        .map(|value| value.todos.clone())
+                        .unwrap_or_default(),
+                    checkpoint_file_changes: checkpoint
+                        .as_ref()
+                        .map(|value| value.file_changes.clone())
+                        .unwrap_or_default(),
+                    skill_grants,
+                    max_steps,
+                    plan_mode,
+                    goal,
+                    attachments: request.attachments,
+                    ..Default::default()
                 },
-                generation,
-                project_id: turn.project_id.clone(),
-                context: context.unwrap_or_default(),
-                tool_grants,
-                turn_path,
-                system_prompt,
-                runtime_environment: crate::runtime_config::runtime_environment_prompt(
-                    self.config_manager.as_ref(),
-                ),
-                checkpoint: checkpoint
-                    .as_ref()
-                    .map(|value| value.summary.clone())
-                    .unwrap_or_default(),
-                checkpoint_todos: checkpoint
-                    .as_ref()
-                    .map(|value| value.todos.clone())
-                    .unwrap_or_default(),
-                checkpoint_file_changes: checkpoint
-                    .as_ref()
-                    .map(|value| value.file_changes.clone())
-                    .unwrap_or_default(),
-                skill_grants,
-                max_steps,
-                plan_mode,
-                goal,
-                attachments: request.attachments,
-                ..Default::default()
-            })
-            .await?;
+                inbox_id.as_deref(),
+            )
+            .await
+            .map_err(|error| match error {
+                AgentError::Store(error) => ProductError::from(error),
+                other => ProductError::from(other),
+            })?;
+        let _lifecycle = self.lifecycle_io.lock().expect("session lifecycle lock");
+        self.store.session(session_id)?;
         let turn = ProductTurn {
             agent_run_id: accepted.run_id,
             ..turn
         };
         self.store.create_turn(&turn)?;
+        self.agent
+            .runtime_store()
+            .ack_projection(&turn.agent_run_id)?;
         self.spawn_projection(turn.id.clone(), turn.agent_run_id.clone());
         Ok(turn.id)
     }
@@ -1868,16 +2178,7 @@ impl ProductManager {
                                 if let Err(error) = this.store.demote_steering(&turn.session_id) {
                                     tracing::warn!(%error, %run_id, "pending steer demotion failed");
                                 }
-                                if let Some(config) = this.compaction_config() {
-                                    match this.maybe_compact(&turn.session_id, &config).await {
-                                        Ok(_) => {}
-                                        Err(error) => tracing::warn!(
-                                            %error,
-                                            session_id = %turn.session_id,
-                                            "post-turn session compaction failed"
-                                        ),
-                                    }
-                                }
+                                this.schedule_compaction(&turn.session_id).await;
                                 this.drain_pending_queue(&turn.session_id).await;
                             }
                         }
@@ -1890,190 +2191,6 @@ impl ProductManager {
             }
         });
     }
-}
-
-fn estimate_message_tokens(message: &agent_core::AgentMessage) -> usize {
-    let mut tokens = message.role.len() / 4
-        + message.content.len() / 4
-        + message.name.len() / 4
-        + message.tool_call_id.len() / 4;
-    for attachment in &message.attachments {
-        if attachment.kind == "image" && !attachment.data.is_empty() {
-            tokens += 1600;
-        }
-    }
-    for call in &message.tool_calls {
-        tokens += call.id.len() / 4;
-        tokens += call.name.len() / 4;
-        tokens += estimate_args_bytes(&call.arguments) / 4;
-    }
-    tokens
-}
-
-fn estimate_args_bytes(value: &Value) -> usize {
-    match value {
-        Value::Null => 0,
-        Value::String(text) => text.len(),
-        Value::Object(map) => {
-            2 + map
-                .iter()
-                .map(|(key, value)| key.len() + 2 + estimate_args_bytes(value))
-                .sum::<usize>()
-        }
-        Value::Array(items) => {
-            2 + items
-                .iter()
-                .map(|value| estimate_args_bytes(value) + 1)
-                .sum::<usize>()
-        }
-        Value::Bool(_) | Value::Number(_) => 8,
-    }
-}
-
-fn usable_context_tokens(
-    config: &SessionCompactionConfig,
-    profile: &model_types::ModelProfile,
-) -> u64 {
-    let window = if profile.context_window > 0 {
-        profile.context_window
-    } else {
-        config.context_window
-    };
-    let max_out = if profile.max_output_tokens > 0 {
-        profile.max_output_tokens
-    } else {
-        config.max_output_tokens
-    };
-    if window == 0 {
-        return 0;
-    }
-    let usable = window.saturating_sub(max_out);
-    if usable == 0 {
-        window
-    } else {
-        usable
-    }
-}
-
-fn should_compact(
-    config: &SessionCompactionConfig,
-    turn_count: usize,
-    token_estimate: usize,
-    max_prompt_tokens: u64,
-    profile: &model_types::ModelProfile,
-    checkpoint: Option<&agent_core::AgentCheckpoint>,
-) -> bool {
-    if !config.enabled {
-        return false;
-    }
-    let actual_tokens = if max_prompt_tokens > 0 {
-        max_prompt_tokens
-    } else {
-        token_estimate as u64
-    };
-    let context_limit = usable_context_tokens(config, profile);
-    if context_limit > 0 && actual_tokens > (context_limit as f64 * config.trigger_ratio) as u64 {
-        return true;
-    }
-    if max_prompt_tokens > 0 && context_limit > 0 {
-        return false;
-    }
-    if config.turn_interval > 0 {
-        if let Some(checkpoint) = checkpoint {
-            let interval = if config.sub_interval == 0 {
-                4
-            } else {
-                config.sub_interval
-            };
-            return turn_count.saturating_sub(checkpoint.turn_count) >= interval;
-        }
-        return turn_count >= config.turn_interval;
-    }
-    false
-}
-
-#[derive(Clone, Copy)]
-struct MessageBlock {
-    start: usize,
-    end: usize,
-}
-
-fn build_blocks(messages: &[agent_core::AgentMessage]) -> Vec<MessageBlock> {
-    let mut blocks = Vec::new();
-    let mut index = 0;
-    while index < messages.len() {
-        let message = &messages[index];
-        if message.role == "assistant" && !message.tool_calls.is_empty() {
-            let ids: std::collections::BTreeSet<&str> = message
-                .tool_calls
-                .iter()
-                .map(|call| call.id.as_str())
-                .collect();
-            let start = index;
-            index += 1;
-            while index < messages.len()
-                && messages[index].role == "tool"
-                && ids.contains(messages[index].tool_call_id.as_str())
-            {
-                index += 1;
-            }
-            blocks.push(MessageBlock { start, end: index });
-            continue;
-        }
-        blocks.push(MessageBlock {
-            start: index,
-            end: index + 1,
-        });
-        index += 1;
-    }
-    blocks
-}
-
-fn find_keep_start(messages: &[agent_core::AgentMessage], cut_tokens: usize) -> usize {
-    if messages.is_empty() || cut_tokens == 0 {
-        return 0;
-    }
-    let blocks = build_blocks(messages);
-    if blocks.is_empty() {
-        return 0;
-    }
-    let mut acc = 0usize;
-    let mut keep_start = messages.len();
-    for block in blocks.iter().rev() {
-        let block_tokens: usize = messages[block.start..block.end]
-            .iter()
-            .map(estimate_message_tokens)
-            .sum();
-        if acc > 0 && acc + block_tokens > cut_tokens {
-            break;
-        }
-        acc += block_tokens;
-        keep_start = block.start;
-        if acc >= cut_tokens {
-            break;
-        }
-    }
-    if keep_start >= messages.len() {
-        keep_start = blocks[blocks.len() - 1].start;
-    }
-    let has_user = messages[keep_start..]
-        .iter()
-        .any(|message| message.role == "user");
-    if !has_user {
-        for index in (0..keep_start).rev() {
-            if messages[index].role != "user" {
-                continue;
-            }
-            for block in &blocks {
-                if index >= block.start && index < block.end {
-                    keep_start = block.start;
-                    break;
-                }
-            }
-            break;
-        }
-    }
-    keep_start
 }
 
 pub(crate) fn project_agent_event(
@@ -2119,6 +2236,7 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductSession>
         plan_mode: row.get(5)?,
         content: row.get(6)?,
         status: row.get(7)?,
+        archived_at: None,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
     })
@@ -2186,7 +2304,6 @@ mod tests {
     use agent_store::SqliteRunStore;
     use agent_tool_registry::ToolCatalog;
     use danmo_agent::{ProviderPreparation, RunProviderFactory};
-    use serde_json::json;
 
     struct Factory {
         provider: Arc<TraceChatProvider>,
@@ -2205,6 +2322,282 @@ mod tests {
                 snapshot: None,
             })
         }
+    }
+
+    #[tokio::test]
+    async fn archive_survives_terminal_projection_and_holds_queued_turns_until_restore() {
+        let (manager, _) = recording_manager(vec![TraceChatProvider::text("restored")]);
+        let session = ProductSession {
+            id: "session".into(),
+            model_id: "mock/model".into(),
+            agent_id: "team".into(),
+            status: "running".into(),
+            ..Default::default()
+        };
+        manager.store.create_session(&session).unwrap();
+        let runtime = manager.agent.runtime_store();
+        runtime
+            .create_pending(&agent_store::ProductPendingMessage {
+                id: "pending".into(),
+                session_id: session.id.clone(),
+                content: "retained".into(),
+                status: "steering".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let archived = manager
+            .update_session(
+                &session.id,
+                UpdateSessionRequest {
+                    status: Some("archived".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        manager
+            .store
+            .update_session_status(&session.id, "completed")
+            .unwrap();
+        manager.drain_pending_queue(&session.id).await;
+        assert_eq!(manager.store.list_pending(&session.id).unwrap().len(), 1);
+        assert!(manager.store.list_turns(&session.id).unwrap().is_empty());
+        let session = manager.get_session(&session.id).unwrap();
+        assert_eq!(session.status, "completed");
+        assert_eq!(session.archived_at, archived.archived_at);
+        assert!(session.archived_at.is_some());
+        assert!(matches!(
+            manager
+                .send_message(
+                    &session.id,
+                    SendMessageRequest {
+                        user_input: "blocked".into(),
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(ProductError::Conflict(_))
+        ));
+        assert!(matches!(
+            manager
+                .enqueue_pending(
+                    &session.id,
+                    crate::pending::EnqueuePendingRequest {
+                        content: "blocked".into(),
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(ProductError::Conflict(_))
+        ));
+        let restored = manager
+            .update_session(
+                &session.id,
+                UpdateSessionRequest {
+                    archived: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(restored.archived_at.is_none());
+        wait_for_turns(&manager, &session.id, 1).await;
+        assert!(manager.store.list_pending(&session.id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_finishes_pending_deletion_and_removes_snapshots_from_previous_projects() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime_path = home.path().join("agent.db");
+        let product_path = home.path().join("product.db");
+        let project_path = home.path().join("projects");
+        let boot = || {
+            let runtime = Arc::new(SqliteRunStore::open(&runtime_path).unwrap());
+            let store = Arc::new(ProductStore::open(&product_path).unwrap());
+            let projects = crate::project::ProjectManager::new(store.clone(), &project_path);
+            let agent = EmbeddedAgent::new(
+                runtime.clone(),
+                Arc::new(Factory {
+                    provider: Arc::new(TraceChatProvider::with_responses(vec![])),
+                }),
+                Arc::new(ToolCatalog::default()),
+            );
+            (
+                ProductManager::new(store, agent)
+                    .with_ai_review(crate::ai_review::AIReviewManager::new(projects)),
+                runtime,
+            )
+        };
+        let session = ProductSession {
+            id: "to-delete".into(),
+            project_id: "new-project".into(),
+            ..Default::default()
+        };
+        let old_snapshot = project_path.join("old-project/sessions/to-delete/snapshots/old-turn");
+        let unrelated = project_path.join("old-project/sessions/keep/snapshots/turn");
+        std::fs::create_dir_all(&old_snapshot).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
+        std::fs::write(old_snapshot.join("content"), b"secret").unwrap();
+        {
+            let (manager, runtime) = boot();
+            manager.store.create_session(&session).unwrap();
+            runtime.begin_session_deletion(&session.id).unwrap();
+            // Simulate exiting after the runtime transaction, before product and file cleanup.
+            runtime.purge_deleting_session(&session.id).unwrap();
+            assert!(manager.store.session_record(&session.id).is_ok());
+        }
+        let (manager, runtime) = boot();
+        manager.recover_running().unwrap();
+        assert!(matches!(
+            manager.store.session_record(&session.id),
+            Err(ProductError::NotFound(_))
+        ));
+        assert!(!old_snapshot.exists());
+        assert!(unrelated.exists());
+        assert!(runtime.pending_session_deletions().unwrap().is_empty());
+        assert!(
+            runtime
+                .session_lifecycle(&session.id)
+                .unwrap()
+                .deleting_or_deleted
+        );
+        manager.delete_session(&session.id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fork_keeps_only_the_selected_prefix_after_source_deletion() {
+        let provider = Arc::new(TraceChatProvider::with_responses(vec![
+            TraceChatProvider::text("early answer"),
+            TraceChatProvider::text("future answer"),
+            TraceChatProvider::text("branch answer"),
+        ]));
+        let runtime = Arc::new(SqliteRunStore::in_memory().unwrap());
+        let agent = EmbeddedAgent::new(
+            runtime.clone(),
+            Arc::new(Factory {
+                provider: provider.clone(),
+            }),
+            Arc::new(ToolCatalog::default()),
+        );
+        let manager =
+            ProductManager::new(Arc::new(ProductStore::in_memory().unwrap()), agent.clone());
+        let original = manager
+            .create_session(CreateSessionRequest {
+                content: "early question".into(),
+                agent_id: "team".into(),
+                model_id: "mock/model".into(),
+                skip_auto_title: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let first = manager.store.list_turns(&original.id).unwrap().remove(0);
+        agent.wait_result(&first.agent_run_id).await.unwrap();
+        let digest = runtime.put_object(&first.agent_run_id, b"shared").unwrap();
+        let next = manager
+            .send_message(
+                &original.id,
+                SendMessageRequest {
+                    user_input: "future question".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let second = manager.store.turn(&next).unwrap();
+        agent.wait_result(&second.agent_run_id).await.unwrap();
+        runtime
+            .save_checkpoint(
+                &second.agent_run_id,
+                &agent_core::AgentCheckpoint {
+                    session_id: original.id.clone(),
+                    summary: "future summary".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let branch = manager
+            .fork_session(&original.id, &first.id, "fork-1", None)
+            .unwrap();
+        assert_eq!(
+            manager
+                .fork_session(&original.id, &first.id, "fork-1", None)
+                .unwrap()
+                .id,
+            branch.id
+        );
+        assert!(manager
+            .fork_session(&original.id, &second.id, "fork-1", None)
+            .is_err());
+        assert_eq!(provider.exchanges().len(), 2);
+        assert!(runtime.checkpoint(&branch.id).unwrap().is_none());
+        let copied = runtime.session_runs(&branch.id).unwrap();
+        assert_eq!(copied.len(), 1);
+        assert!(copied[0].provider_snapshot.is_none());
+        assert!(copied[0].request.tool_grants.is_empty());
+        manager.delete_session(&original.id).unwrap();
+        assert_eq!(
+            runtime.read_object(&copied[0].id, &digest).unwrap(),
+            b"shared"
+        );
+        let new_turn = manager
+            .send_message(
+                &branch.id,
+                SendMessageRequest {
+                    user_input: "branch question".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        agent
+            .wait_result(&manager.store.turn(&new_turn).unwrap().agent_run_id)
+            .await
+            .unwrap();
+        let request = provider.exchanges().last().unwrap().request.to_string();
+        assert!(
+            request.contains("early question")
+                && request.contains("early answer")
+                && request.contains("branch question")
+        );
+        assert!(!request.contains("future"));
+    }
+
+    #[tokio::test]
+    async fn rebuilding_product_views_and_exporting_do_not_run_the_model() {
+        let provider = Arc::new(TraceChatProvider::with_responses(vec![
+            TraceChatProvider::text("only once"),
+        ]));
+        let agent = EmbeddedAgent::new(
+            Arc::new(SqliteRunStore::in_memory().unwrap()),
+            Arc::new(Factory {
+                provider: provider.clone(),
+            }),
+            Arc::new(ToolCatalog::default()),
+        );
+        let manager =
+            ProductManager::new(Arc::new(ProductStore::in_memory().unwrap()), agent.clone());
+        let original = manager
+            .create_session(CreateSessionRequest {
+                content: "archived".into(),
+                agent_id: "team".into(),
+                model_id: "mock/model".into(),
+                skip_auto_title: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let turn = manager.store.list_turns(&original.id).unwrap().remove(0);
+        agent.wait_result(&turn.agent_run_id).await.unwrap();
+        let bytes = agent.export_session(&original.id).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("only once"));
+        let rebuilt = ProductManager::new(Arc::new(ProductStore::in_memory().unwrap()), agent);
+        for _ in 0..2 {
+            assert_eq!(rebuilt.recover_running().unwrap(), 0);
+            assert_eq!(rebuilt.list_sessions().unwrap().len(), 1);
+            let turns = rebuilt.store.list_turns(&original.id).unwrap();
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].status, "completed");
+        }
+        assert_eq!(provider.exchanges().len(), 1);
     }
 
     #[tokio::test]
@@ -2264,8 +2657,7 @@ mod tests {
         let store = Arc::new(ProductStore::in_memory().unwrap());
         let manager = ProductManager::new(store.clone(), agent.clone()).with_compaction(
             SessionCompactionConfig {
-                turn_interval: 2,
-                sub_interval: 2,
+                after_turn_ratio: 0.00008,
                 cut_tokens: 1,
                 ..Default::default()
             },
@@ -2370,8 +2762,7 @@ mod tests {
         let store = Arc::new(ProductStore::in_memory().unwrap());
         let manager = ProductManager::new(store.clone(), agent.clone()).with_compaction(
             SessionCompactionConfig {
-                turn_interval: 2,
-                sub_interval: 3,
+                after_turn_ratio: 0.00008,
                 cut_tokens: 1,
                 ..Default::default()
             },
@@ -2444,7 +2835,7 @@ mod tests {
             summary: "compact summary".into(),
             turn_count: 3,
             retain_from_turn_id: second.id.clone(),
-            retain_skip_messages: 1,
+            retain_from_ordinal: 2,
             ..Default::default()
         };
         agent
@@ -2471,160 +2862,10 @@ mod tests {
         let request = provider.exchanges().last().unwrap().request.to_string();
         assert!(request.contains("compact summary"));
         assert!(!request.contains("first goal"));
-        // retainSkipMessages=1 drops the retained turn's user message.
+        // retainFromOrdinal=2 drops the retained turn's user message.
         assert!(!request.contains("second goal"));
         assert!(request.contains("second answer"));
         assert!(request.contains("fourth goal"));
-    }
-
-    #[test]
-    fn find_keep_start_respects_tool_pairs_and_splits_oversized_turn() {
-        let message = |role: &str, content: &str| agent_core::AgentMessage {
-            role: role.into(),
-            content: content.into(),
-            ..Default::default()
-        };
-        let tool_pair = vec![
-            message("user", "goal"),
-            agent_core::AgentMessage {
-                role: "assistant".into(),
-                content: "reading".into(),
-                tool_calls: vec![
-                    agent_core::AgentToolCall {
-                        id: "c1".into(),
-                        name: "read_file".into(),
-                        arguments: json!({"path":"a"}),
-                    },
-                    agent_core::AgentToolCall {
-                        id: "c2".into(),
-                        name: "read_file".into(),
-                        arguments: json!({"path":"b"}),
-                    },
-                ],
-                ..Default::default()
-            },
-            agent_core::AgentMessage {
-                role: "tool".into(),
-                tool_call_id: "c1".into(),
-                name: "read_file".into(),
-                content: "A".repeat(400),
-                ..Default::default()
-            },
-            agent_core::AgentMessage {
-                role: "tool".into(),
-                tool_call_id: "c2".into(),
-                name: "read_file".into(),
-                content: "B".repeat(400),
-                ..Default::default()
-            },
-            message("user", "continue"),
-            message("assistant", "done"),
-        ];
-        let blocks = build_blocks(&tool_pair);
-        assert_eq!(blocks.len(), 4);
-        assert_eq!((blocks[1].start, blocks[1].end), (1, 4));
-        let keep = find_keep_start(&tool_pair, 20);
-        assert!(keep <= 4);
-        assert!(keep <= 1 || keep >= 4);
-
-        let oversized = vec![
-            message("user", "start"),
-            agent_core::AgentMessage {
-                role: "assistant".into(),
-                tool_calls: vec![agent_core::AgentToolCall {
-                    id: "c1".into(),
-                    name: "read_file".into(),
-                    arguments: json!({"p":"x"}),
-                }],
-                ..Default::default()
-            },
-            agent_core::AgentMessage {
-                role: "tool".into(),
-                tool_call_id: "c1".into(),
-                name: "read_file".into(),
-                content: "X".repeat(800),
-                ..Default::default()
-            },
-            message("user", "continue"),
-            agent_core::AgentMessage {
-                role: "assistant".into(),
-                tool_calls: vec![agent_core::AgentToolCall {
-                    id: "c2".into(),
-                    name: "read_file".into(),
-                    arguments: json!({"p":"y"}),
-                }],
-                ..Default::default()
-            },
-            agent_core::AgentMessage {
-                role: "tool".into(),
-                tool_call_id: "c2".into(),
-                name: "read_file".into(),
-                content: "Y".repeat(80),
-                ..Default::default()
-            },
-        ];
-        assert_eq!(find_keep_start(&oversized, 50), 3);
-    }
-
-    #[test]
-    fn should_compact_uses_actual_usage_then_turn_interval() {
-        let config = SessionCompactionConfig {
-            turn_interval: 3,
-            sub_interval: 2,
-            ..Default::default()
-        };
-        assert!(should_compact(
-            &config,
-            3,
-            0,
-            0,
-            &model_types::ModelProfile::default(),
-            None
-        ));
-        assert!(!should_compact(
-            &config,
-            2,
-            0,
-            0,
-            &model_types::ModelProfile::default(),
-            None
-        ));
-        assert!(should_compact(
-            &config,
-            1,
-            0,
-            200_000,
-            &model_types::ModelProfile::default(),
-            None
-        ));
-        assert!(!should_compact(
-            &config,
-            100,
-            0,
-            1_000,
-            &model_types::ModelProfile::default(),
-            None
-        ));
-        let checkpoint = agent_core::AgentCheckpoint {
-            turn_count: 5,
-            ..Default::default()
-        };
-        assert!(!should_compact(
-            &config,
-            6,
-            0,
-            0,
-            &model_types::ModelProfile::default(),
-            Some(&checkpoint)
-        ));
-        assert!(should_compact(
-            &config,
-            7,
-            0,
-            0,
-            &model_types::ModelProfile::default(),
-            Some(&checkpoint)
-        ));
     }
 
     #[derive(Clone)]

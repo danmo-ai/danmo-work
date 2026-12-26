@@ -30,12 +30,30 @@ struct SessionView: View {
                     Label("工作区", systemImage: "square.grid.2x2")
                 }
                 if model.timeline.working {
+                    if model.timeline.activeTurnId != nil {
+                        Button {
+                            Task { await model.controlTurn(model.timeline.paused ? .resume : .pause) }
+                        } label: {
+                            Label(model.timeline.paused ? "继续" : "暂停",
+                                  systemImage: model.timeline.paused ? "play.fill" : "pause.fill")
+                        }
+                        .disabled(model.busy || model.timeline.pausing)
+                        .accessibilityIdentifier(model.timeline.paused ? "session.resume" : "session.pause")
+                    }
                     Button {
                         Task { await model.stop() }
                     } label: {
                         Label("停止", systemImage: "stop.fill")
                     }
                     .accessibilityIdentifier("session.stop")
+                } else if model.timeline.retryTurnId != nil {
+                    Button {
+                        Task { await model.controlTurn(.retry) }
+                    } label: {
+                        Label("重试", systemImage: "arrow.clockwise.circle")
+                    }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("session.retry")
                 }
                 Menu {
                     Button {
@@ -103,7 +121,8 @@ struct SessionView: View {
                                 .id(row.id)
                         }
                         if model.timeline.working {
-                            Label("正在电脑上工作", systemImage: "sparkles")
+                            Label(model.timeline.paused ? "已暂停" : (model.timeline.pausing ? "正在暂停…" : "正在电脑上工作"),
+                                  systemImage: model.timeline.paused ? "pause.circle" : "sparkles")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .symbolEffect(.pulse)

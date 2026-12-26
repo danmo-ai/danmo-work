@@ -39,6 +39,9 @@ public struct TimelineSnapshot: Equatable, Sendable {
     public var pendingAsks: [TimelineRow]
     public var working: Bool
     public var activeTurnId: String?
+    public var paused = false
+    public var pausing = false
+    public var retryTurnId: String?
     public var askOptions: [String: [String]]
 
     public init(
@@ -106,16 +109,32 @@ public enum TimelineProjection {
         var resolved = resolvedAsks
         var working = false
         var activeTurnId: String?
+        var retryTurnId: String?
+        var paused = false
+        var pausing = false
+        let childIDs = Set(events.compactMap { event in
+            event.type == "delegate.started" ? event.payload["childTurnId"]?.string : nil
+        })
         var askByCall: [String: String] = [:]
         var askOptions: [String: [String]] = [:]
 
         for event in events.sorted(by: { $0.seq < $1.seq }) {
             let payload = event.payload.object ?? [:]
+            if event.type.hasPrefix("turn."), let id = event.turnId, childIDs.contains(id) {
+                continue
+            }
             switch event.type {
-            case "turn.started":
+            case "turn.pausing", "turn.paused", "turn.running", "turn.waiting", "turn.started":
+                paused = event.type == "turn.paused"
+                pausing = event.type == "turn.pausing"
+                retryTurnId = nil
                 working = true
                 activeTurnId = event.turnId ?? activeTurnId
             case "turn.ended", "turn.failed":
+                if let activeTurnId, let id = event.turnId, id != activeTurnId { continue }
+                paused = false
+                pausing = false
+                retryTurnId = event.type == "turn.failed" ? event.turnId : nil
                 let cancelled = payload["status"]?.string == "cancelled"
                 for key in toolCards.keys {
                     if toolCards[key]?.status == "running" || toolCards[key]?.status == "pending" {
@@ -138,7 +157,7 @@ public enum TimelineProjection {
                 if let id = payload["approvalId"]?.string ?? payload["id"]?.string {
                     decidedIds.insert(id)
                 }
-            case "ask_user.resolved":
+            case "ask_user.resolved", "ask_user.answered", "ask_user.expired":
                 if let id = payload["askId"]?.string ?? payload["id"]?.string ?? payload["callId"]?.string {
                     resolved.insert(id)
                 }
@@ -235,7 +254,7 @@ public enum TimelineProjection {
             if case .ask = $0 { return true }
             return false
         }
-        return TimelineSnapshot(
+        var snapshot = TimelineSnapshot(
             rows: rows,
             pendingApprovals: approvals,
             pendingAsks: asks,
@@ -243,6 +262,10 @@ public enum TimelineProjection {
             activeTurnId: activeTurnId,
             askOptions: askOptions
         )
+        snapshot.paused = paused
+        snapshot.pausing = pausing
+        snapshot.retryTurnId = retryTurnId
+        return snapshot
     }
 
     private static let noise: Set<String> = [

@@ -3,6 +3,26 @@ import XCTest
 @testable import DanmoHubClient
 
 final class HubClientTests: XCTestCase {
+    func testRootControlsSurviveChildCompletionAndSignalReplay() {
+        var items = [
+            TimelineItem(id: "a", cursor: "1", turnId: "root", type: "turn.started"),
+            TimelineItem(id: "b", cursor: "2", turnId: "root", type: "delegate.started",
+                         payload: .object(["childTurnId": .string("child")])),
+            TimelineItem(id: "c", cursor: "3", turnId: "child", type: "turn.started"),
+            TimelineItem(id: "d", cursor: "4", turnId: "root", type: "turn.paused"),
+            TimelineItem(id: "e", cursor: "5", turnId: "child", type: "turn.ended")
+        ]
+        let paused = TimelineProjection.snapshot(items: items, decided: [], resolvedAsks: [])
+        XCTAssertEqual(paused.activeTurnId, "root")
+        XCTAssertTrue(paused.working && paused.paused)
+        items.append(TimelineItem(id: "f", cursor: "6", turnId: "root", type: "turn.running"))
+        XCTAssertFalse(TimelineProjection.snapshot(items: items, decided: [], resolvedAsks: []).paused)
+        items.append(TimelineItem(id: "g", cursor: "7", turnId: "root", type: "turn.failed"))
+        let failed = TimelineProjection.snapshot(items: items, decided: [], resolvedAsks: [])
+        XCTAssertEqual(failed.retryTurnId, "root")
+        XCTAssertFalse(failed.working)
+    }
+
     func testNormalizeHubURL() throws {
         XCTAssertEqual(try HubURL.normalize("hub.danmo.work").absoluteString, "https://hub.danmo.work")
         XCTAssertEqual(try HubURL.normalize("https://hub.example.com/").host, "hub.example.com")
@@ -180,6 +200,19 @@ final class HubMobileAPIContractTests: XCTestCase {
         """#.utf8))
         XCTAssertNil(skill.keywords)
         XCTAssertNil(skill.toolIds)
+    }
+
+    func testTurnControlEndpoints() async throws {
+        var paths: [String] = []
+        let client = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            paths.append(request.url!.path)
+            return Self.jsonResponse(#"{"requested":true}"#)
+        }
+        for action in [HubClient.TurnAction.pause, .resume, .retry] {
+            try await client.controlTurn(sessionId: "s", turnId: "t", action: action)
+        }
+        XCTAssertEqual(paths.map { String($0.split(separator: "/").last!) }, ["pause", "resume", "retry"])
     }
 
     func testCreateSessionAndSendMessageEncodeExtendedPayloads() async throws {

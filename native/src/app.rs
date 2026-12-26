@@ -459,6 +459,7 @@ enum FileUiAction {
 enum Loaded {
     Environment(crate::api::EnvironmentStatusDto),
     Sessions {
+        archived: bool,
         sessions: Vec<SessionDto>,
         projects: Vec<ProjectDto>,
         activity: Vec<ActivityDto>,
@@ -545,6 +546,10 @@ enum Loaded {
     },
     Created {
         session: SessionDto,
+    },
+    Forked {
+        source: String,
+        result: Result<SessionDto, String>,
     },
     ProjectCreated {
         project: ProjectDto,
@@ -690,6 +695,7 @@ pub struct NativeApp {
     traj_zoom: f32,
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
+    show_archived_sessions: bool,
     rail_collapsed: bool,
     /// Collapse clicks land after the rail is drawn, so the toggle applies
     /// before the next layout instead of fighting this frame's rail state.
@@ -971,6 +977,7 @@ impl NativeApp {
             traj_zoom: 1.0,
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
+            show_archived_sessions: false,
             rail_collapsed: false,
             rail_toggle_requested: false,
             rail_keep_open: false,
@@ -1891,9 +1898,15 @@ impl NativeApp {
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
+        let archived = self.show_archived_sessions;
         std::thread::spawn(move || {
-            let message = match api.sessions() {
+            let message = match if archived {
+                api.sessions_by_archive(true)
+            } else {
+                api.sessions()
+            } {
                 Ok(sessions) => Loaded::Sessions {
+                    archived,
                     sessions,
                     projects: api.projects().unwrap_or_default(),
                     activity: api.activity().unwrap_or_default(),
@@ -2879,6 +2892,7 @@ impl NativeApp {
         while let Ok(message) = self.rx.try_recv() {
             match message {
                 Loaded::Sessions {
+                    archived,
                     sessions,
                     projects,
                     activity,
@@ -2886,6 +2900,10 @@ impl NativeApp {
                     models,
                 } => {
                     self.loading_sessions = false;
+                    if archived != self.show_archived_sessions {
+                        self.refresh_sessions();
+                        continue;
+                    }
                     let recovered =
                         self.sessions_retry_at.take().is_some() || self.sessions_retry_count > 0;
                     self.sessions_retry_count = 0;
@@ -2924,7 +2942,30 @@ impl NativeApp {
                         }
                     }
                 }
+                Loaded::Forked { source, result } => {
+                    let current = self.selected.as_deref() == Some(&source);
+                    if current {
+                        self.turn_busy = false;
+                    }
+                    match result {
+                        Ok(session) => {
+                            let id = session.id.clone();
+                            if !self.sessions.iter().any(|s| s.id == id) {
+                                self.sessions.insert(0, session);
+                            }
+                            if current && !self.compose_open {
+                                self.select_session(id);
+                            }
+                            self.refresh_sessions();
+                            self.toasts.success(&self.ctx, t!("已创建会话分支"));
+                        }
+                        Err(error) => {
+                            self.toasts.danger(&self.ctx, error);
+                        }
+                    }
+                }
                 Loaded::Created { session } => {
+                    self.show_archived_sessions = false;
                     self.sending = false;
                     self.compose_busy = false;
                     self.compose_open = false;
@@ -3173,7 +3214,7 @@ impl NativeApp {
                                     turn.status = payload_str(&event, "status");
                                 }
                             }
-                            "turn.started" => {
+                            "turn.waiting" | "turn.running" | "turn.started" => {
                                 if let Some(turn_id) = event_turn.clone() {
                                     let agent = payload_str(&event, "agentId");
                                     let goal = payload_str(&event, "goal");
@@ -3510,7 +3551,7 @@ impl NativeApp {
         }
     }
 
-    fn archive_session(&mut self, id: String) {
+    fn set_session_archived(&mut self, id: String, archived: bool) {
         if self.sidebar_busy.contains(&id) {
             return;
         }
@@ -3530,9 +3571,14 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.archive_session(&id) {
+            let message = match api.set_session_archived(&id, archived) {
                 Ok(()) => Loaded::SidebarChanged {
-                    message: t!("会话已归档").to_owned(),
+                    message: if archived {
+                        t!("会话已归档")
+                    } else {
+                        t!("已取消归档")
+                    }
+                    .to_owned(),
                 },
                 Err(error) => Loaded::SidebarFailed { id, error },
             };
@@ -4773,6 +4819,18 @@ impl NativeApp {
                         if new_project_click {
                             new_project_request = true;
                         }
+                        if self.network && !self.loading_sessions {
+                            let label = if self.show_archived_sessions {
+                                t!("返回会话")
+                            } else {
+                                t!("已归档会话")
+                            };
+                            if rail_action_row(ui, &theme, Icon::Folder, label).clicked() {
+                                self.show_archived_sessions = !self.show_archived_sessions;
+                                self.sessions.clear();
+                                self.refresh_sessions();
+                            }
+                        }
                         ui.add_space(6.0);
 
                         let list_height = (ui.available_height() - 47.0).max(120.0);
@@ -4789,9 +4847,13 @@ impl NativeApp {
                                         ui.add_space(8.0);
                                     }
                                 } else if self.sessions.is_empty() {
-                                    Notice::warning(t!("还没有会话"))
-                                        .body(t!("先创建一个会话。"))
-                                        .show(ui);
+                                    if self.show_archived_sessions {
+                                        Notice::warning(t!("没有已归档的会话")).show(ui);
+                                    } else {
+                                        Notice::warning(t!("还没有会话"))
+                                            .body(t!("先创建一个会话。"))
+                                            .show(ui);
+                                    }
                                     if Button::primary(t!("刷新")).show(ui).clicked() {
                                         self.refresh_sessions();
                                     }
@@ -5097,7 +5159,11 @@ impl NativeApp {
                                                             }
                                                             if menu_item(
                                                                 ui,
-                                                                t!("归档会话"),
+                                                                if self.show_archived_sessions {
+                                                                    t!("取消归档")
+                                                                } else {
+                                                                    t!("归档会话")
+                                                                },
                                                                 Some(Icon::Folder),
                                                                 None,
                                                                 true,
@@ -5239,7 +5305,7 @@ impl NativeApp {
                                         self.session_rename = Some((id, title));
                                     }
                                     if let Some(id) = archive_request {
-                                        self.archive_session(id);
+                                        self.set_session_archived(id, !self.show_archived_sessions);
                                     }
                                     if let Some((id, title)) = delete_session_request {
                                         self.delete_target =
@@ -9233,6 +9299,21 @@ impl NativeApp {
                     turn_id: turn_id.to_owned(),
                 });
             }
+            if self.network
+                && self.turns.iter().any(|t| {
+                    t.id == turn_id
+                        && !t.nested
+                        && matches!(t.status.as_str(), "completed" | "failed" | "cancelled")
+                })
+                && Button::new(t!("从此处分支"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Small)
+                    .enabled(!self.turn_busy)
+                    .show(ui)
+                    .clicked()
+            {
+                self.fork_turn(turn_id.to_owned(), None);
+            }
             let resumable = self
                 .latest_root_turn()
                 .is_some_and(|latest| latest.id == turn_id)
@@ -9284,6 +9365,21 @@ impl NativeApp {
                     .author(t!("你"))
                     .time(short_time(event.created_at.as_deref()).as_str())
                     .text(ui, content);
+                if let Some(turn) = event.turn_id.as_ref().filter(|id| {
+                    self.network
+                        && !event.cursor.is_empty()
+                        && self.turns.iter().any(|t| !t.nested && t.id == **id)
+                }) {
+                    if Button::new(t!("从此消息分支"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Small)
+                        .enabled(!self.turn_busy)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.fork_turn(turn.clone(), Some(event.cursor.clone()));
+                    }
+                }
                 ui.add_space(32.0);
             }
             "agent.message" => {
@@ -10149,7 +10245,7 @@ impl NativeApp {
                 runtime_slider_row(
                     ui,
                     theme,
-                    t!("LLM HTTP 超时"),
+                    t!("Turn 内单次 LLM 调用超时"),
                     "turn.llmHttpTimeoutSec",
                     &mut runtime,
                     60.0,
@@ -10248,12 +10344,12 @@ impl NativeApp {
                 runtime_slider_row(
                     ui,
                     theme,
-                    t!("工具输出上限（字符）"),
+                    t!("工具输出上限（字节）"),
                     "tools.maxOutputChars",
                     &mut runtime,
-                    5000.0,
-                    200000.0,
-                    5000.0,
+                    4096.0,
+                    204800.0,
+                    1024.0,
                     "",
                 );
             },
@@ -10857,7 +10953,7 @@ impl NativeApp {
             ui,
             theme,
             t!("上下文压缩"),
-            t!("上下文接近模型窗口上限时自动压缩历史。"),
+            t!("水位按模型窗口扣除输出预留后的输入预算计算。"),
             |ui| {
                 let mut enabled = compaction_enabled;
                 if crate::modules::setting_toggle(ui, theme, t!("启用上下文压缩"), "", &mut enabled)
@@ -10870,15 +10966,64 @@ impl NativeApp {
                 }
                 if enabled {
                     ui.add_space(12.0);
+                    ui.strong(t!("轻量裁剪"));
+                    ui.label(t!(
+                        "先缩短旧工具输出。超过 4 KiB 的已完成文件修改入参可换成可召回的短记录。"
+                    ));
+                    ui.add_space(8.0);
+                    let watermarks = CompactionWatermarks::from_runtime(&runtime);
+                    ui.label(t!("达到 {}% 时触发轻量裁剪，最高为 70%。").replace(
+                        "{}",
+                        &format!("{:.0}", watermarks.in_turn.min(0.70) * 100.0),
+                    ));
+                    runtime_ratio_row(
+                        ui,
+                        theme,
+                        t!("轻量裁剪目标水位"),
+                        t!("尽量回收到该水位，保留工具历史与召回线索。"),
+                        "compaction.lowWaterRatio",
+                        &mut runtime,
+                        watermarks.light_target,
+                        (watermarks.in_turn - 0.01).max(0.01),
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("旧工具结果截断阈值（字节）"),
+                        "compaction.toolTruncate",
+                        &mut runtime,
+                        1.0,
+                        32768.0,
+                        1.0,
+                    );
+                    ui.add_space(12.0);
+                    runtime_number_row(
+                        ui,
+                        theme,
+                        t!("保护的最近工具批次数上限"),
+                        "compaction.keepRecentToolSteps",
+                        &mut runtime,
+                        1.0,
+                        20.0,
+                        1.0,
+                    );
+
+                    ui.add_space(16.0);
+                    ui.strong(t!("深度摘要"));
+                    ui.label(t!(
+                        "轻量裁剪后重新估算。同一会话串行生成增量摘要，保存检查点后继续。"
+                    ));
+                    ui.add_space(8.0);
                     let mut model = rt_string(&runtime, "compaction.model", "");
                     crate::modules::setting_row(
                         ui,
                         theme,
-                        t!("压缩模型"),
+                        t!("摘要模型"),
                         t!("留空时使用当前会话模型。"),
                         |ui| {
                             if TextInput::new(&mut model)
-                                .accessible_name(t!("压缩模型"))
+                                .accessible_name(t!("摘要模型"))
                                 .placeholder(t!("跟随当前模型"))
                                 .show(ui)
                                 .changed()
@@ -10891,77 +11036,62 @@ impl NativeApp {
                     runtime_ratio_row(
                         ui,
                         theme,
-                        t!("高水位比例"),
+                        t!("Turn 内摘要触发水位"),
+                        t!("轻量裁剪后仍达到此水位时尝试生成摘要。"),
                         "compaction.triggerRatio",
                         &mut runtime,
-                        0.1,
+                        watermarks.in_turn,
                         1.0,
                     );
                     ui.add_space(12.0);
+                    let watermarks = CompactionWatermarks::from_runtime(&runtime);
                     runtime_ratio_row(
                         ui,
                         theme,
-                        t!("低水位比例"),
-                        "compaction.lowWaterRatio",
+                        t!("轮结束摘要水位"),
+                        t!("Turn 结束后用同一策略检查。已有检查点时，常规摘要要求新增可摘要内容至少占输入预算的 15%。"),
+                        "compaction.afterTurnRatio",
                         &mut runtime,
-                        0.1,
-                        1.0,
+                        watermarks.after_turn,
+                        watermarks.in_turn.min(0.99),
                     );
                     ui.add_space(12.0);
-                    runtime_number_row(
+                    let watermarks = CompactionWatermarks::from_runtime(&runtime);
+                    runtime_ratio_row(
                         ui,
                         theme,
-                        t!("保留 Token 数"),
+                        t!("摘要后目标水位"),
+                        t!("摘要与保留的近期原文合计目标，同时受完整消息块约束。"),
+                        "compaction.targetRatio",
+                        &mut runtime,
+                        watermarks.summary_target,
+                        watermarks.after_turn * 0.9,
+                    );
+                    ui.add_space(12.0);
+                    runtime_slider_row(
+                        ui,
+                        theme,
+                        t!("近期原文保留上限"),
                         "compaction.cutTokens",
                         &mut runtime,
-                        1000.0,
+                        1.0,
                         64000.0,
-                        1000.0,
+                        1.0,
+                        " Token",
                     );
                     ui.add_space(12.0);
-                    runtime_number_row(
+                    runtime_slider_row(
                         ui,
                         theme,
-                        t!("工具结果截断阈值"),
-                        "compaction.toolTruncate",
+                        t!("摘要输出上限"),
+                        "compaction.maxSummaryTokens",
                         &mut runtime,
-                        1024.0,
+                        1.0,
                         32768.0,
-                        1024.0,
+                        1.0,
+                        " Token",
                     );
-                    ui.add_space(12.0);
-                    runtime_number_row(
-                        ui,
-                        theme,
-                        t!("保留最近工具批次"),
-                        "compaction.keepRecentToolSteps",
-                        &mut runtime,
-                        1.0,
-                        20.0,
-                        1.0,
-                    );
-                    ui.add_space(12.0);
-                    runtime_number_row(
-                        ui,
-                        theme,
-                        t!("会话压缩间隔（Turn）"),
-                        "compaction.turnInterval",
-                        &mut runtime,
-                        1.0,
-                        50.0,
-                        1.0,
-                    );
-                    ui.add_space(12.0);
-                    runtime_number_row(
-                        ui,
-                        theme,
-                        t!("子 Turn 压缩间隔"),
-                        "compaction.subInterval",
-                        &mut runtime,
-                        1.0,
-                        50.0,
-                        1.0,
-                    );
+                    ui.label(t!("摘要输出还受可用输入预算的 10% 限制。达到 92% 或模型报上下文溢出时，允许应急删除完整的旧历史块。"));
                 }
             },
         );
@@ -12200,6 +12330,27 @@ impl NativeApp {
         });
         self.turn_busy = false;
         self.refresh_sessions();
+    }
+
+    fn fork_turn(&mut self, turn_id: String, cursor: Option<String>) {
+        let Some(source) = self.selected.clone() else {
+            return;
+        };
+        if self.turn_busy || !self.network {
+            return;
+        }
+        self.turn_busy = true;
+        let (api, tx, ctx) = (self.api.clone(), self.tx.clone(), self.ctx.clone());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let command = format!("native-fork-{turn_id}-{nanos}");
+        std::thread::spawn(move || {
+            let result = api.fork_turn(&source, &turn_id, &command, cursor);
+            let _ = tx.send(Loaded::Forked { source, result });
+            ctx.request_repaint();
+        });
     }
 
     fn resume_turn(&mut self, turn_id: String) {
@@ -19129,39 +19280,88 @@ fn runtime_number_row(
     runtime_slider_row(ui, theme, label, path, runtime, min, max, step, "");
 }
 
+struct CompactionWatermarks {
+    in_turn: f64,
+    light_target: f64,
+    after_turn: f64,
+    summary_target: f64,
+}
+
+impl CompactionWatermarks {
+    fn from_runtime(runtime: &serde_json::Value) -> Self {
+        let in_turn = rt_f64(runtime, "compaction.triggerRatio", 0.80);
+        let in_turn = if in_turn > 0.0 && in_turn <= 1.0 {
+            in_turn
+        } else {
+            0.80
+        };
+        let light_target = rt_f64(runtime, "compaction.lowWaterRatio", 0.50);
+        let light_target = if light_target > 0.0 && light_target < in_turn {
+            light_target
+        } else {
+            0.50_f64.min(in_turn * 0.75)
+        };
+        let ratio = |path, default| {
+            let value = rt_f64(runtime, path, default);
+            if value > 0.0 && value < 1.0 {
+                value
+            } else {
+                default
+            }
+        };
+        let after_turn = ratio("compaction.afterTurnRatio", 0.65).min(in_turn);
+        let summary_target = ratio("compaction.targetRatio", 0.30).min(after_turn * 0.9);
+        Self {
+            in_turn,
+            light_target,
+            after_turn,
+            summary_target,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn runtime_ratio_row(
     ui: &mut egui::Ui,
     theme: &Theme,
     label: &str,
+    description: &str,
     path: &str,
     runtime: &mut serde_json::Value,
-    min: f64,
+    effective: f64,
     max: f64,
 ) {
-    let mut value = rt_f64(runtime, path, min) as f32;
+    // Whole-percent steps keep the persisted values and related bounds predictable.
+    let max_percent = (max * 100.0 + 1e-8).floor().max(1.0) as f32;
+    let mut percent = (effective * 100.0) as f32;
     let mut changed = false;
-    crate::modules::setting_row(ui, theme, label, "", |ui| {
+    crate::modules::setting_row(ui, theme, label, description, |ui| {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 60.0).max(80.0);
-            if Slider::new(&mut value)
-                .range(min as f32, max as f32)
-                .step(0.05)
+            changed = Slider::new(&mut percent)
+                .range(1.0, max_percent)
+                .step(1.0)
                 .show_value(false)
                 .width(width)
                 .show(ui)
-                .changed()
-            {
-                changed = true;
-            }
+                .changed();
             ui.label(
-                RichText::new(format!("{value:.2}"))
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::MonoSmall))
-                    .color(theme.palette.label_secondary),
+                RichText::new(if changed {
+                    format!("{percent:.0}%")
+                } else {
+                    format!("{}%", (effective * 1000.0).round() / 10.0)
+                })
+                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::MonoSmall))
+                .color(theme.palette.label_secondary),
             );
         });
     });
     if changed {
-        rt_set(runtime, path, serde_json::json!(value as f64));
+        rt_set(
+            runtime,
+            path,
+            serde_json::json!(f64::from(percent.round()) / 100.0),
+        );
     }
 }
 
@@ -19278,24 +19478,25 @@ fn demo_runtime() -> serde_json::Value {
         "browser": {"enabled": true, "executablePath": "", "cdpUrl": ""},
         "computer": {"enabled": false, "target": "auto", "display": ""},
         "turn": {
-            "doomLoopThreshold": 8,
+            "doomLoopThreshold": 10,
             "maxStepsDefault": 200,
             "maxLLMFailures": 3,
             "llmHttpTimeoutSec": 600
         },
         "team": {"maxDelegationDepth": 3},
-        "tools": {"maxOutputChars": 50000},
-        "memory": {"readTopK": 6},
-        "knowledge": {"searchTopK": 6, "chapterMaxTokens": 512, "vectorHybrid": false},
+        "tools": {"maxOutputChars": 32768},
+        "memory": {"readTopK": 10},
+        "knowledge": {"searchTopK": 3, "chapterMaxTokens": 512, "vectorHybrid": false},
         "compaction": {
             "enabled": true,
             "model": "",
-            "triggerRatio": 0.85,
-            "lowWaterRatio": 0.5,
-            "cutTokens": 16000,
-            "turnInterval": 6,
-            "subInterval": 4,
-            "toolTruncate": 8192,
+            "triggerRatio": 0.80,
+            "lowWaterRatio": 0.50,
+            "cutTokens": 20000,
+            "afterTurnRatio": 0.65,
+            "targetRatio": 0.30,
+            "maxSummaryTokens": 6000,
+            "toolTruncate": 4096,
             "keepRecentToolSteps": 3
         },
         "table": {
@@ -19581,6 +19782,22 @@ mod app_tests {
     }
 
     #[test]
+    fn compaction_watermarks_match_runtime_defaults_and_effective_limits() {
+        let defaults = CompactionWatermarks::from_runtime(&demo_runtime());
+        assert_eq!((defaults.in_turn, defaults.light_target), (0.80, 0.50));
+        assert_eq!((defaults.after_turn, defaults.summary_target), (0.65, 0.30));
+        let configured = serde_json::json!({"compaction":{
+            "triggerRatio":0.40, "lowWaterRatio":0.50, "afterTurnRatio":0.65, "targetRatio":0.70
+        }});
+        let effective = CompactionWatermarks::from_runtime(&configured);
+        assert_eq!(effective.in_turn, 0.40);
+        assert_eq!(effective.light_target, 0.40 * 0.75);
+        assert_eq!(effective.after_turn, 0.40);
+        assert_eq!(effective.summary_target, 0.40 * 0.90);
+        assert_eq!(configured["compaction"]["targetRatio"], 0.70);
+    }
+
+    #[test]
     fn split_model_effort_handles_provider_slashes_and_unknown_tails() {
         assert_eq!(
             split_model_effort("anthropic/claude-sonnet-4.6/high"),
@@ -19649,6 +19866,7 @@ mod app_tests {
         };
         app.tx
             .send(Loaded::Sessions {
+                archived: false,
                 sessions: app.sessions.clone(),
                 projects: app.projects.clone(),
                 activity: Vec::new(),
@@ -19662,6 +19880,7 @@ mod app_tests {
 
         app.tx
             .send(Loaded::Sessions {
+                archived: false,
                 sessions: app.sessions.clone(),
                 projects: app.projects.clone(),
                 activity: Vec::new(),

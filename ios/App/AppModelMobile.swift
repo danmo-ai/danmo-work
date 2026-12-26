@@ -114,10 +114,10 @@ extension AppModel {
         }
     }
 
-    func archiveSession(_ session: HubSession) async {
+    func setSessionArchived(_ session: HubSession, archived: Bool) async {
         guard let client else { return }
         do {
-            _ = try await client.archiveSession(sessionId: session.id)
+            _ = try await client.setSessionArchived(sessionId: session.id, archived: archived)
             sessions.removeAll { $0.id == session.id }
             if selectedSessionID == session.id {
                 selectedSessionID = nil

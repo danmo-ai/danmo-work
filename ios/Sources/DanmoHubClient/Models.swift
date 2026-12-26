@@ -76,6 +76,7 @@ public struct HubSession: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct HubTurn: Codable, Equatable, Identifiable, Sendable {
+    public var nested: Bool?
     public var id: String
     public var sessionId: String?
     public var status: String?

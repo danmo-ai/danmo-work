@@ -64,9 +64,10 @@ public struct HubClient: Sendable {
         )
     }
 
-    public func sessions(projectId: String) async throws -> [HubSession] {
-        try await send(
-            path: "/api/v1/projects/\(Self.pathSegment(projectId))/sessions",
+    public func sessions(projectId: String, archived: Bool = false) async throws -> [HubSession] {
+        let query = archived ? "?archived=true" : ""
+        return try await send(
+            path: "/api/v1/projects/\(Self.pathSegment(projectId))/sessions\(query)",
             method: "GET"
         )
     }
@@ -128,7 +129,11 @@ public struct HubClient: Sendable {
     }
 
     public func archiveSession(sessionId: String) async throws -> HubSession {
-        try await updateSession(sessionId: sessionId, request: HubUpdateSessionRequest(status: "archived"))
+        try await setSessionArchived(sessionId: sessionId, archived: true)
+    }
+
+    public func setSessionArchived(sessionId: String, archived: Bool) async throws -> HubSession {
+        try await updateSession(sessionId: sessionId, request: HubUpdateSessionRequest(archived: archived))
     }
 
     public func deleteSession(sessionId: String) async throws {
@@ -297,6 +302,23 @@ public struct HubClient: Sendable {
             path += "?project_id=\(Self.queryValue(projectId))"
         }
         return try await send(path: path, method: "GET")
+    }
+
+    public enum TurnAction: String, Sendable {
+        case pause, resume, retry
+    }
+
+    public func controlTurn(sessionId: String, turnId: String, action: TurnAction) async throws {
+        struct Reply: Decodable { var requested: Bool? }
+        let reply: Reply = try await send(
+            path: "/api/v1/sessions/\(Self.pathSegment(sessionId))/turns/\(Self.pathSegment(turnId))/\(action.rawValue)",
+            method: "POST"
+        )
+        if reply.requested == false {
+            throw NSError(domain: "DanmoHubClient", code: 409, userInfo: [
+                NSLocalizedDescriptionKey: "任务状态已变化，请刷新会话。"
+            ])
+        }
     }
 
     public func cancelTurn(sessionId: String, turnId: String) async throws {

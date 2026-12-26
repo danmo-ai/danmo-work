@@ -406,11 +406,15 @@ fn fields(schema: &str) -> &'static [Field] {
             kind: Kind::Int,
         },
         Field {
-            name: "turnInterval",
-            kind: Kind::Int,
+            name: "afterTurnRatio",
+            kind: Kind::Float,
         },
         Field {
-            name: "subInterval",
+            name: "targetRatio",
+            kind: Kind::Float,
+        },
+        Field {
+            name: "maxSummaryTokens",
             kind: Kind::Int,
         },
         Field {

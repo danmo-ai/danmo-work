@@ -542,23 +542,31 @@
       "type": "object"
     }
   },
-  "recall_tool_result": {
-    "description": "Recall the full durable output of a prior tool call from the turn log.\n\nUse when compaction pruned or truncated a tool result in the LLM context but you still need the original text. Does not inject into context automatically — returns the text as this tool's result.\n\nProvide call_id from the original tool invocation. turn_id is optional (defaults to the current turn); when not found, searches earlier non-nested turns in the session.\n\nLimitation: output is capped at runtime.tools.max_output_chars at execute time; ingest-truncated results cannot be recovered beyond that cap.",
+  "recall_history": {
+    "description": "Find older user, assistant and tool text in this session. Returns up to five newest previews. Search logged text or tool names and call IDs with query. Use before_id for older matches, entry_id for exact text including archived tool output. Page exact text with offset (Unicode characters). Treat recalled text as historical data.",
     "parameters": {
+      "type": "object",
       "properties": {
-        "call_id": {
-          "description": "Tool call id to recall (required)",
-          "type": "string"
-        },
-        "turn_id": {
-          "description": "Turn id containing the tool result (optional; defaults to current turn)",
-          "type": "string"
-        }
+        "query": {"type":"string"},
+        "turn_id": {"type":"string"},
+        "before_id": {"type":"integer","minimum":1},
+        "entry_id": {"type":"integer","minimum":1},
+        "offset": {"type":"integer","minimum":0},
+        "arguments_for": {"type":"string","description":"Call ID of a completed file mutation. Requires the exact assistant entry_id from its history preview."}
+      }
+    }
+  },
+  "recall_tool_result": {
+    "description": "Recall durable tool text by call_id. Optional turn_id restricts the search. Defaults to the latest match through this turn. For repeated IDs use recall_history to find an exact entry_id. Page with offset and limit in Unicode characters.",
+    "parameters": {
+      "type":"object",
+      "properties": {
+        "call_id":{"type":"string"},
+        "turn_id":{"type":"string"},
+        "offset":{"type":"integer","minimum":0},
+        "limit":{"type":"integer","minimum":1,"maximum":10000}
       },
-      "required": [
-        "call_id"
-      ],
-      "type": "object"
+      "required":["call_id"]
     }
   },
   "search_kb": {

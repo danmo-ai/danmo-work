@@ -240,6 +240,58 @@ impl AIReviewManager {
         }
     }
 
+    pub fn delete_session_snapshots(&self, session: &str) -> std::io::Result<()> {
+        use std::{fs, io};
+        // A session can move projects. Scan the managed project roots only,
+        // including the default project and directories of removed projects.
+        let mut components = std::path::Path::new(session).components();
+        if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+            || components.next().is_some()
+            || session.contains(['/', '\\'])
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid snapshot session identifier",
+            ));
+        }
+        let entries = match fs::read_dir(self.projects.data_dir.as_ref()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for project in entries {
+            let project = project?;
+            if !project.file_type()?.is_dir() {
+                continue;
+            }
+            let mut directory = project.path();
+            let mut exists = true;
+            for child in ["sessions", session, "snapshots"] {
+                directory.push(child);
+                match fs::symlink_metadata(&directory) {
+                    Ok(metadata) if metadata.is_dir() => (),
+                    Ok(_) => {
+                        exists = false;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        exists = false;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if exists {
+                match fs::remove_dir_all(directory) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn snapshot_paths(
         &self,
         project_id: &str,
@@ -703,7 +755,12 @@ pub(crate) async fn create_turn_snapshots(
     body: Result<Json<SnapshotPathsRequest>, crate::ApiError>,
 ) -> Result<Json<Value>, crate::ApiError> {
     let manager = crate::ai_review_manager(&state)?;
-    let project_id = session_project(&state, &session_id)?;
+    let products = crate::product_manager(&state)?;
+    let _lifecycle = products
+        .lifecycle_io
+        .lock()
+        .expect("session lifecycle lock");
+    let project_id = products.require_open_session(&session_id)?.project_id;
     let body = match body {
         Ok(Json(body)) => body,
         Err(_) => {

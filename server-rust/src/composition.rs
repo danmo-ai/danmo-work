@@ -21,6 +21,9 @@ pub struct CompositionConfig {
     pub store_db_path: PathBuf,
 }
 impl CompositionConfig {
+    pub fn runtime_path(&self) -> PathBuf {
+        self.data_dir.join("agent.db")
+    }
     pub fn from_env() -> Self {
         let data_dir = std::env::var("WORK_DATA_DIR")
             .or_else(|_| std::env::var("AGENT_DATA_DIR"))
@@ -88,7 +91,10 @@ pub fn build_embedded_composition(
         settings.clone(),
         secrets.clone(),
     ));
-    let store = Arc::new(SqliteRunStore::open(config.data_dir.join("agent.db"))?);
+    let store = Arc::new(SqliteRunStore::open(config.runtime_path())?);
+    if let Err(error) = store.collect_unreferenced() {
+        tracing::warn!(%error,"deferred cleanup of unreferenced session files");
+    }
     let skills = Arc::new(WorkSkillProvider::new(&config.data_dir));
     Ok(EmbeddedComposition {
         agent: EmbeddedAgent::with_config(
