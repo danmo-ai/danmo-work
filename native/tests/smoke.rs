@@ -2101,13 +2101,20 @@ fn markdown_preview_and_source_are_separate_from_editing() {
     open_panel(&mut harness, "文件");
     harness.get_by_label("README.md").click_accesskit();
     harness.run_steps(3);
+    assert!(harness.query_all_by_label("编辑").next().is_some());
+    // The source/preview toggle lives in the overflow menu.
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("查看源码").next().is_some());
-    assert!(harness.query_all_by_label("编辑文件").next().is_some());
-    harness.get_by_label("查看源码").click_accesskit();
+    harness.get_by_label("查看源码").click();
     harness.run_steps(3);
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("查看预览").next().is_some());
-    harness.get_by_label("查看预览").click_accesskit();
+    harness.get_by_label("查看预览").click();
     harness.run_steps(3);
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("查看源码").next().is_some());
 }
 
@@ -2120,6 +2127,8 @@ fn html_source_can_open_in_browser_panel() {
     harness.run_steps(3);
     harness.get_by_label("preview.html").click_accesskit();
     harness.run_steps(3);
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
     assert!(harness
         .query_all_by_label("在浏览器中打开")
         .next()
@@ -2168,9 +2177,13 @@ fn document_files_use_dedicated_read_only_viewers() {
     ] {
         harness.get_by_label(name).click_accesskit();
         harness.run_steps(8);
-        assert!(harness.query_all_by_label(kind).next().is_some());
         assert!(harness.query_all_by_label("无法预览文件").next().is_none());
-        assert!(harness.query_all_by_label("编辑文件").next().is_none());
+        // The document kind is reported in the file-info popover.
+        harness.get_by_label("文件信息").click_accesskit();
+        harness.run_steps(2);
+        assert!(harness.query_all_by_label_contains(kind).next().is_some());
+        harness.get_by_label("文件信息").click_accesskit();
+        harness.run_steps(2);
     }
 }
 
@@ -2182,9 +2195,8 @@ fn file_edit_saves_in_demo() {
     harness.get_by_label("notes.txt").click();
     harness.run_steps(3);
 
-    harness.get_by_label("编辑文件").click();
+    harness.get_by_label("编辑").click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("编辑中").next().is_some());
     let editor = harness
         .get_all_by_role(egui::Role::TextInput)
         .find(|node| node.value().as_deref() == Some("notes from demo"))
@@ -2987,9 +2999,11 @@ fn office_file_preview_toggles_editing_and_copies_content() {
     harness.run_steps(3);
     harness.get_by_label("sample.docx").click_accesskit();
     harness.run_steps(4);
-    assert!(harness.query_all_by_label("只读模式").next().is_some());
+    assert!(harness.query_all_by_label("预览").next().is_some());
+    assert!(harness.query_all_by_label("撤销").next().is_none());
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("复制内容").next().is_some());
-    assert!(harness.query_all_by_label("加粗").next().is_none());
     harness.get_by_label("复制内容").click();
     let mut copied = None;
     for _ in 0..4 {
@@ -3013,12 +3027,10 @@ fn office_file_preview_toggles_editing_and_copies_content() {
         .is_some());
     let copied = copied.expect("document content copied");
     assert!(copied.contains("Danmo UI"), "copied: {copied:?}");
-    harness.get_by_label("只读模式").click();
+    harness.get_by_label("编辑").click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("可编辑").next().is_some());
-    assert!(harness.query_all_by_label("加粗").next().is_some());
-    harness.get_by_label("可编辑").click();
+    assert!(harness.query_all_by_label("撤销").next().is_some());
+    harness.get_by_label("预览").click();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("只读模式").next().is_some());
-    assert!(harness.query_all_by_label("加粗").next().is_none());
+    assert!(harness.query_all_by_label("撤销").next().is_none());
 }

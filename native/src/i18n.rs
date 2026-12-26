@@ -1701,6 +1701,13 @@ const EN: &[(&str, &str)] = &[
     ("授权地址为空", "Authorization URL is empty"),
     ("授权已完成", "Authorization complete"),
     ("请先填写令牌地址", "Enter the token URL first"),
+    ("预览", "Preview"),
+    ("文件信息", "File info"),
+    ("更多操作", "More actions"),
+    ("未保存的修改", "Unsaved changes"),
+    ("当前文档有未保存的修改，退出前要保存吗？", "This document has unsaved changes. Save before exiting?"),
+    ("保存并退出", "Save and exit"),
+    ("放弃修改", "Discard changes"),
 ];
 
 /// Replace named or positional placeholders in a translated template.

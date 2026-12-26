@@ -1285,19 +1285,61 @@ fn preview_file_modes() {
         .unwrap()
         .save("../out/run/file-markdown-preview.png")
         .unwrap();
-    harness.get_by_label("查看源码").click_accesskit();
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("查看源码").click();
     harness.run_steps(6);
     harness
         .render()
         .unwrap()
         .save("../out/run/file-markdown-source.png")
         .unwrap();
-    harness.get_by_label("编辑文件").click_accesskit();
+    harness.get_by_label("编辑").click();
     harness.run_steps(6);
     harness
         .render()
         .unwrap()
         .save("../out/run/file-edit.png")
+        .unwrap();
+}
+
+#[test]
+#[ignore = "renders the Word editing ribbon (responsive overflow) for visual review"]
+fn preview_office_edit_ribbon() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .allow_missing_glyphs()
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(4);
+    harness.get_by_label("sample.docx").click_accesskit();
+    harness.run_steps(12);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/office-word-readonly.png")
+        .unwrap();
+    harness.get_by_label("编辑").click();
+    harness.run_steps(12);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/office-word-edit.png")
+        .unwrap();
+    harness.get_by_label("更多").click_accesskit();
+    harness.run_steps(4);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/office-word-overflow.png")
         .unwrap();
 }
 

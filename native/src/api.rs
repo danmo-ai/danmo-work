@@ -913,6 +913,9 @@ pub struct FileContentDto {
     pub path: String,
     #[serde(default)]
     pub size: i64,
+    /// Last modification time, milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub modified: i64,
     #[serde(default)]
     pub content_type: String,
     #[serde(default)]

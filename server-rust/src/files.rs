@@ -28,6 +28,8 @@ pub struct FileContent {
     pub name: String,
     pub path: String,
     pub size: u64,
+    /// Last modification time, milliseconds since the Unix epoch (0 if unknown).
+    pub modified: u64,
     pub content_type: String,
     pub content: String,
     pub binary: bool,
@@ -152,6 +154,12 @@ impl ProjectManager {
                 .into_owned(),
             path: sub_path.into(),
             size: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0),
             content_type,
             content,
             binary,

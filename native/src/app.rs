@@ -195,6 +195,22 @@ const ZOOM_OPTIONS: [(u32, &str); 11] = [
     (200, "200%"),
 ];
 
+/// File metadata shown in the document header (size + modification time).
+#[derive(Clone, Copy, Default)]
+struct FileMeta {
+    size: i64,
+    modified: i64,
+}
+
+/// A pending exit from a dirty document, awaiting the user's choice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileExitAction {
+    /// Switch the mode segment back to preview.
+    ToPreview,
+    /// Close the file pane.
+    Close,
+}
+
 enum FilePreview {
     Markdown {
         preview: Box<MarkdownView>,
@@ -229,6 +245,17 @@ impl FilePreview {
             Self::Sheet(_) => DocumentKind::Sheet,
             Self::Slides(_) => DocumentKind::Slides,
             Self::Error(_) | Self::Binary => DocumentKind::Other,
+        }
+    }
+
+    /// A short document-scale caption for the header (pages / sheets / slides).
+    fn scale_label(&self) -> Option<String> {
+        match self {
+            Self::Pdf(view) => Some(format!("{} 页", view.page_count())),
+            Self::Word(view) => Some(format!("{} 页", view.page_count())),
+            Self::Sheet(view) => Some(format!("{} 个工作表", view.workbook().sheet_count())),
+            Self::Slides(view) => Some(format!("{} 页幻灯片", view.presentation().slide_count())),
+            _ => None,
         }
     }
 
@@ -756,6 +783,8 @@ pub struct NativeApp {
     files_error: Option<String>,
     file_selected: Option<String>,
     file_preview: Option<FilePreview>,
+    file_meta: FileMeta,
+    file_exit_confirm: Option<FileExitAction>,
     files_tree_width: f32,
     file_raw: String,
     changes: Option<GitChangesDto>,
@@ -1028,6 +1057,8 @@ impl NativeApp {
             files_error: None,
             file_selected: None,
             file_preview: None,
+            file_meta: FileMeta::default(),
+            file_exit_confirm: None,
             files_tree_width: 150.0,
             file_raw: String::new(),
             changes: None,
@@ -1923,6 +1954,8 @@ impl NativeApp {
         self.files_error = None;
         self.file_selected = None;
         self.file_preview = None;
+        self.file_meta = FileMeta::default();
+        self.file_exit_confirm = None;
         self.changes = None;
         self.changes_loading = false;
         self.changes_error = None;
@@ -2001,6 +2034,8 @@ impl NativeApp {
         self.files_error = None;
         self.file_selected = None;
         self.file_preview = None;
+        self.file_meta = FileMeta::default();
+        self.file_exit_confirm = None;
         if !self.network {
             self.files = demo_files(&path);
             self.files_loading = false;
@@ -2030,11 +2065,16 @@ impl NativeApp {
         };
         self.file_selected = Some(path.clone());
         self.file_preview = None;
+        self.file_exit_confirm = None;
         self.file_raw.clear();
         if !self.network {
             if let Some(content) = demo_file_content(&path) {
                 self.file_preview = Some(file_preview(&self.ctx, &content));
                 self.file_raw = content.content.clone();
+                self.file_meta = FileMeta {
+                    size: content.size,
+                    modified: content.modified,
+                };
             }
             return;
         }
@@ -3260,6 +3300,10 @@ impl NativeApp {
                         // Keep the raw source for text editing; without this the
                         // network-loaded editor opens blank (demo path already set it).
                         self.file_raw = content.content.clone();
+                        self.file_meta = FileMeta {
+                            size: content.size,
+                            modified: content.modified,
+                        };
                         self.files_loading = false;
                     }
                 }
@@ -6427,8 +6471,7 @@ impl NativeApp {
                                                 model_changed = true;
                                             }
                                         }
-                                        if IconButton::new(Icon::Sliders, t!("详情"))
-                                            .size(ControlSize::Small)
+                                        if crate::widgets::row_action(Icon::Sliders, t!("详情"))
                                             .selected(self.composer_details_open)
                                             .show(ui)
                                             .clicked()
@@ -15196,52 +15239,105 @@ impl NativeApp {
             && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S));
         let mut close = false;
         let mut open_browser = false;
-        let mut begin_edit = false;
-        let mut toggle_office_read_only = false;
         let mut save_office = false;
         let mut copy_content = false;
+        let mut copy_path = false;
+        let mut toggle_source = false;
+        let mut mode_change: Option<bool> = None;
         let html = selected.to_ascii_lowercase().ends_with(".html")
             || selected.to_ascii_lowercase().ends_with(".htm");
+        let editable_text = self
+            .file_preview
+            .as_ref()
+            .is_some_and(FilePreview::editable_text);
+        let has_mode = is_office || editable_text;
+        let mut edit_mode = if is_office {
+            !office_read_only
+        } else {
+            editing
+        };
+        let scale = self
+            .file_preview
+            .as_ref()
+            .and_then(FilePreview::scale_label);
+        let file_name = selected
+            .rsplit('/')
+            .next()
+            .unwrap_or(selected.as_str())
+            .to_owned();
+        let is_markdown = matches!(self.file_preview, Some(FilePreview::Markdown { .. }));
+        let markdown_source = match &self.file_preview {
+            Some(FilePreview::Markdown { show_source, .. }) => *show_source,
+            _ => false,
+        };
+        let mut meta_parts = vec![human_size(self.file_meta.size)];
+        if let Some(scale) = &scale {
+            meta_parts.push(scale.clone());
+        }
+        if self.file_meta.modified > 0 {
+            meta_parts.push(file_modified_label(self.file_meta.modified));
+        }
+        let meta = meta_parts.join(" · ");
         ui.horizontal(|ui| {
             if let Some(preview) = &self.file_preview {
-                Badge::new(preview.kind().label()).bordered(false).show(ui);
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+                preview.kind().icon().paint(
+                    ui.painter(),
+                    rect.shrink(1.0),
+                    theme.palette.label_secondary,
+                );
             }
-            if editing {
-                Badge::new(t!("编辑中"))
-                    .tone(Tone::Warning)
-                    .bordered(false)
-                    .show(ui);
-            }
-            if office_dirty {
-                Badge::new(t!("未保存"))
-                    .tone(Tone::Warning)
-                    .bordered(false)
-                    .show(ui);
-            }
-            let reserved = 200.0
-                + if is_office {
-                    280.0
-                } else if can_copy {
-                    34.0
-                } else {
-                    0.0
-                };
-            let path_max = (ui.available_width() - reserved).max(80.0);
-            let shown_path = clamp_text_width(
-                ui,
-                selected.as_str(),
-                &theme.font_id(TextRole::Caption),
-                path_max,
-            );
+            let meta_font = theme.font_id(TextRole::Caption);
+            let meta_w = ui
+                .painter()
+                .layout_no_wrap(
+                    meta.clone(),
+                    meta_font.clone(),
+                    theme.palette.label_tertiary,
+                )
+                .size()
+                .x;
+            let name_max = (ui.available_width() - 260.0 - meta_w - 48.0).max(60.0);
+            let shown = clamp_text_width(ui, &file_name, &theme.font_id(TextRole::Body), name_max);
             ui.add(
                 egui::Label::new(
-                    RichText::new(shown_path)
-                        .font(theme.font_id(TextRole::Caption))
-                        .color(theme.palette.label_secondary),
+                    RichText::new(shown)
+                        .font(theme.font_id(TextRole::Body))
+                        .color(theme.palette.label_primary),
                 )
                 .truncate(),
             )
             .on_hover_text(selected.as_str());
+            let info = crate::widgets::row_action(Icon::Info, t!("文件信息")).show(ui);
+            egui::Popup::menu(&info).show(|ui| {
+                ui.set_min_width(240.0);
+                ui.label(
+                    RichText::new(selected.as_str())
+                        .font(theme.font_id(TextRole::Caption))
+                        .color(theme.palette.label_secondary),
+                );
+                ui.add_space(6.0);
+                let kind_label = self
+                    .file_preview
+                    .as_ref()
+                    .map(|preview| preview.kind().label().to_owned())
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!("{} · {}", kind_label, meta))
+                        .font(theme.font_id(TextRole::Caption))
+                        .color(theme.palette.label_tertiary),
+                );
+                ui.add_space(6.0);
+                if menu_item(ui, t!("复制路径"), None, None, false).clicked() {
+                    copy_path = true;
+                }
+            });
+            ui.label(
+                RichText::new(meta)
+                    .font(meta_font)
+                    .color(theme.palette.label_tertiary),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if crate::widgets::row_action(Icon::Close, t!("关闭文件"))
                     .show(ui)
@@ -15249,89 +15345,96 @@ impl NativeApp {
                 {
                     close = true;
                 }
-                if crate::widgets::row_action(Icon::Copy, t!("复制路径"))
-                    .show(ui)
-                    .clicked()
-                {
-                    self.ctx.copy_text(selected.clone());
-                    self.toasts.success(&self.ctx, t!("已复制路径"));
-                }
-                if !editing
-                    && can_copy
-                    && crate::widgets::row_action(Icon::Copy, t!("复制内容"))
-                        .show(ui)
-                        .clicked()
-                {
-                    copy_content = true;
-                }
-                if !editing && is_office {
+                MenuButton::new(t!("更多操作"))
+                    .icon(Icon::MoreHorizontal)
+                    .icon_only(true)
+                    .show(ui, |ui| {
+                        if menu_item(ui, t!("复制路径"), None, None, false).clicked() {
+                            copy_path = true;
+                        }
+                        if can_copy && menu_item(ui, t!("复制内容"), None, None, false).clicked()
+                        {
+                            copy_content = true;
+                        }
+                        if html && menu_item(ui, t!("在浏览器中打开"), None, None, false).clicked()
+                        {
+                            open_browser = true;
+                        }
+                        if is_markdown {
+                            let label = if markdown_source {
+                                t!("查看预览")
+                            } else {
+                                t!("查看源码")
+                            };
+                            if menu_item(ui, label, None, None, false).clicked() {
+                                toggle_source = true;
+                            }
+                        }
+                    });
+                if is_office && office_dirty {
+                    Badge::new(t!("未保存"))
+                        .tone(Tone::Warning)
+                        .bordered(false)
+                        .show(ui);
                     if !office_read_only
-                        && office_dirty
-                        && Button::primary(t!("保存文档"))
+                        && Button::primary(t!("保存"))
                             .size(ControlSize::Small)
                             .show(ui)
                             .clicked()
                     {
                         save_office = true;
                     }
-                    let label = if office_read_only {
-                        t!("只读模式")
-                    } else {
-                        t!("可编辑")
-                    };
-                    if Button::ghost(label)
-                        .icon(Icon::Lock)
-                        .size(ControlSize::Small)
-                        .selected(office_read_only)
+                }
+                if has_mode {
+                    let options = [(false, t!("预览")), (true, t!("编辑"))];
+                    if Segmented::new("native-file-mode", &mut edit_mode, &options)
                         .show(ui)
-                        .clicked()
+                        .changed()
                     {
-                        toggle_office_read_only = true;
+                        mode_change = Some(edit_mode);
                     }
-                }
-                if !editing
-                    && html
-                    && crate::widgets::row_action(Icon::ExternalLink, t!("在浏览器中打开"))
-                        .show(ui)
-                        .clicked()
-                {
-                    open_browser = true;
-                }
-                if !editing {
-                    if let Some(FilePreview::Markdown { show_source, .. }) = &mut self.file_preview
-                    {
-                        let (icon, label) = if *show_source {
-                            (Icon::FileText, t!("查看预览"))
-                        } else {
-                            (Icon::Code, t!("查看源码"))
-                        };
-                        if crate::widgets::row_action(icon, label).show(ui).clicked() {
-                            *show_source = !*show_source;
-                        }
-                    }
-                }
-                if !editing
-                    && self
-                        .file_preview
-                        .as_ref()
-                        .is_some_and(|preview| preview.editable_text())
-                    && crate::widgets::row_action(Icon::Edit, t!("编辑文件"))
-                        .show(ui)
-                        .clicked()
-                {
-                    begin_edit = true;
                 }
             });
         });
         ui.add_space(8.0);
+        if let Some(to_edit) = mode_change {
+            if is_office {
+                if to_edit {
+                    if let Some(preview) = &mut self.file_preview {
+                        preview.set_office_read_only(false);
+                    }
+                } else if office_dirty {
+                    self.file_exit_confirm = Some(FileExitAction::ToPreview);
+                } else if let Some(preview) = &mut self.file_preview {
+                    preview.set_office_read_only(true);
+                }
+            } else if editable_text {
+                if let Some(preview) = &mut self.file_preview {
+                    if to_edit {
+                        preview.begin_edit();
+                    } else {
+                        preview.cancel_edit();
+                    }
+                }
+            }
+        }
         if close {
-            self.file_selected = None;
-            self.file_preview = None;
-            return;
+            if office_dirty {
+                self.file_exit_confirm = Some(FileExitAction::Close);
+            } else {
+                self.file_selected = None;
+                self.file_preview = None;
+                self.file_meta = FileMeta::default();
+                return;
+            }
         }
         if open_browser {
             self.open_file_in_browser(&selected);
             return;
+        }
+        if copy_path {
+            self.ctx.copy_text(selected.clone());
+            self.toasts.success(&self.ctx, t!("已复制路径"));
         }
         if copy_content {
             if let Some(text) = self
@@ -15347,21 +15450,15 @@ impl NativeApp {
                 }
             }
         }
-        if toggle_office_read_only {
-            if !office_read_only && office_dirty {
-                self.toasts.warning(&self.ctx, t!("请先保存修改再切换只读"));
-            } else if let Some(preview) = &mut self.file_preview {
-                preview.set_office_read_only(!office_read_only);
+        if toggle_source {
+            if let Some(FilePreview::Markdown { show_source, .. }) = &mut self.file_preview {
+                *show_source = !*show_source;
             }
         }
         if save_office || office_save_shortcut {
             self.save_office_preview(&selected);
         }
-        if begin_edit {
-            if let Some(preview) = &mut self.file_preview {
-                preview.begin_edit();
-            }
-        }
+        self.render_file_exit_confirm(&selected);
         ui.add_space(8.0);
         if self.files_loading {
             Skeleton::new(ui.available_width(), 14.0).show(ui);
@@ -15405,6 +15502,74 @@ impl NativeApp {
             return;
         }
         self.show_file_preview_body(ui);
+    }
+
+    /// Ask the user what to do with unsaved office edits before leaving.
+    fn render_file_exit_confirm(&mut self, selected: &str) {
+        let Some(action) = self.file_exit_confirm else {
+            return;
+        };
+        let mut open = true;
+        let mut choice: Option<u8> = None;
+        danmo_ui::widgets::Dialog::new("native-file-exit", t!("未保存的修改"))
+            .width(380.0)
+            .close_on_backdrop(false)
+            .show(&self.ctx, &mut open, |ui| {
+                ui.label(t!("当前文档有未保存的修改，退出前要保存吗？"));
+                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if Button::primary(t!("保存并退出")).show(ui).clicked() {
+                            choice = Some(1);
+                        }
+                        ui.add_space(8.0);
+                        if Button::danger(t!("放弃修改")).show(ui).clicked() {
+                            choice = Some(2);
+                        }
+                        ui.add_space(8.0);
+                        if Button::new(t!("取消")).show(ui).clicked() {
+                            choice = Some(0);
+                        }
+                    });
+                });
+            });
+        if !open {
+            self.file_exit_confirm = None;
+            return;
+        }
+        match choice {
+            Some(1) => {
+                self.save_office_preview(selected);
+                self.apply_file_exit(action);
+                self.file_exit_confirm = None;
+            }
+            Some(2) => {
+                if let Some(preview) = &mut self.file_preview {
+                    preview.mark_office_clean();
+                }
+                self.apply_file_exit(action);
+                self.file_exit_confirm = None;
+            }
+            Some(0) => {
+                self.file_exit_confirm = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_file_exit(&mut self, action: FileExitAction) {
+        match action {
+            FileExitAction::ToPreview => {
+                if let Some(preview) = &mut self.file_preview {
+                    preview.set_office_read_only(true);
+                }
+            }
+            FileExitAction::Close => {
+                self.file_selected = None;
+                self.file_preview = None;
+                self.file_meta = FileMeta::default();
+            }
+        }
     }
 
     fn show_file_preview_body(&mut self, ui: &mut egui::Ui) {
@@ -17240,6 +17405,20 @@ fn session_groups<'a>(
     groups
 }
 
+/// A short UTC modification stamp: "12-19 14:30".
+fn file_modified_label(millis: i64) -> String {
+    let Ok(dt) = time::OffsetDateTime::from_unix_timestamp(millis / 1000) else {
+        return String::new();
+    };
+    format!(
+        "{:02}-{:02} {:02}:{:02}",
+        dt.month() as u8,
+        dt.day(),
+        dt.hour(),
+        dt.minute()
+    )
+}
+
 fn human_size(size: i64) -> String {
     if size < 1024 {
         format!("{size} B")
@@ -17396,13 +17575,16 @@ fn file_preview(ctx: &egui::Context, content: &FileContentDto) -> FilePreview {
         DocumentKind::Pdf => PdfView::from_bytes(bytes)
             .map(|mut view| {
                 view.set_show_thumbnails(false);
+                view.set_host_chrome(true);
                 FilePreview::Pdf(Box::new(view))
             })
             .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
         DocumentKind::Word => WordView::from_bytes(bytes)
             .map(|view| {
                 FilePreview::Word(Box::new(
-                    view.with_image_picker(pick_preview_image).read_only(),
+                    view.with_image_picker(pick_preview_image)
+                        .read_only()
+                        .host_chrome(true),
                 ))
             })
             .unwrap_or_else(|error| FilePreview::Error(error.to_string())),
@@ -17572,6 +17754,7 @@ fn demo_file_content(path: &str) -> Option<FileContentDto> {
             name: name.to_owned(),
             path: path.to_owned(),
             size: bytes.len() as i64,
+            modified: 0,
             content_type: mime.to_owned(),
             content: format!("data:{mime};base64,{}", crate::attach::encode_base64(bytes)),
             binary: true,
@@ -17598,6 +17781,7 @@ fn demo_file_content(path: &str) -> Option<FileContentDto> {
         name: name.to_owned(),
         path: path.to_owned(),
         size: content.len() as i64,
+        modified: 0,
         content_type: "text/plain".to_owned(),
         content: content.to_owned(),
         binary: false,
