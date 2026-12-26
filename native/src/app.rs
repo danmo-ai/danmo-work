@@ -84,11 +84,89 @@ fn right_panel_widths(available: f32, tab: usize) -> (f32, f32, f32) {
     (default, panel_min, max)
 }
 
+/// Right-panel width that leaves `centre` for the middle column.
+///
+/// The desired centre is remembered even when the current row cannot hold it:
+/// the displayed split clamps to the tab floors, and a later widen restores
+/// the centre instead of freezing a squeezed layout.
+fn right_panel_width_for_centre(available: f32, tab: usize, centre: f32) -> f32 {
+    let (default, min, max) = right_panel_widths(available, tab);
+    if !available.is_finite() || available <= 0.0 || !centre.is_finite() || centre <= 0.0 {
+        return default;
+    }
+    (available - centre).clamp(min, max)
+}
+
+fn set_right_panel_width(ctx: &egui::Context, id: egui::Id, width: f32) {
+    let Some(state) = egui::PanelState::load(ctx, id) else {
+        return;
+    };
+    if (state.outer_rect.width() - width).abs() <= 0.5 {
+        return;
+    }
+    let mut rect = state.outer_rect;
+    rect.set_width(width);
+    ctx.data_mut(|data| {
+        data.insert_persisted(id, egui::PanelState { outer_rect: rect });
+    });
+}
+
 fn panel_floor(tab: usize) -> f32 {
     match tab {
         TAB_BROWSER | TAB_FILES | TAB_TRAJECTORY => RIGHT_PANEL_WIDE_MIN_W,
         _ => RIGHT_PANEL_MIN_W,
     }
+}
+
+/// Sidebar create action: same 30pt row, icon and hover wash as a project header.
+fn rail_action_row(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::Vec2::new(ui.available_width(), 30.0),
+        egui::Sense::click(),
+    );
+    let hovered = response.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(theme.radius.button),
+            theme.palette.surface_inset_hover,
+        );
+    }
+    let icon_color = if hovered {
+        theme.palette.label_primary
+    } else {
+        theme.palette.label_tertiary
+    };
+    let text_color = if hovered {
+        theme.palette.label_primary
+    } else {
+        theme.palette.label_secondary
+    };
+    icon.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::Pos2::new(rect.left() + 12.0, rect.center().y),
+            egui::Vec2::splat(14.0),
+        ),
+        icon_color,
+    );
+    let name = crate::modules::ellipsized(
+        ui,
+        label,
+        theme.font_id(TextRole::Nav),
+        text_color,
+        (rect.width() - 32.0).max(0.0),
+    );
+    ui.painter().galley(
+        egui::Pos2::new(rect.left() + 24.0, rect.center().y - name.size().y / 2.0),
+        name,
+        text_color,
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.to_owned())
+    });
+    response
 }
 
 /// Stable popup id for Settings › 外观 › 主题.
@@ -586,7 +664,6 @@ pub struct NativeApp {
     traj_zoom: f32,
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
-    session_view: usize,
     rail_collapsed: bool,
     /// Collapse clicks land after the rail is drawn, so the toggle applies
     /// before the next layout instead of fighting this frame's rail state.
@@ -650,8 +727,10 @@ pub struct NativeApp {
     tabs: Vec<String>,
     effort: String,
     plan_mode: bool,
-    /// Composer status chips and footer metadata stay collapsed until opened.
+    /// Composer status chips and the whole footer stay collapsed until opened.
     composer_details_open: bool,
+    /// Details visibility to restore when leaving a new-session compose.
+    composer_details_restore: Option<bool>,
     show_experts: bool,
     show_skills: bool,
     skill_query: String,
@@ -736,11 +815,9 @@ pub struct NativeApp {
     right_maximized: bool,
     right_tab: usize,
     right_tabs: Vec<usize>,
-    /// Previous frame's centre+right row width. A change (window resize, rail
-    /// drag, zoom) shifts the right panel so the centre keeps its width.
-    last_row_width: Option<f32>,
-    /// Dragged right-panel width per tab, persisted in `native-ui.json`.
-    right_widths: HashMap<usize, f32>,
+    /// Dragged centre-column width per tab, persisted in `native-ui.json`.
+    /// Tabs without an entry keep the 764pt reading target.
+    centre_widths: HashMap<usize, f32>,
     web: Option<danmo_webview::WebViewPanel>,
     embedded_views: Option<eframe::EmbeddedViews>,
     palette: CommandPaletteState,
@@ -874,7 +951,6 @@ impl NativeApp {
             traj_zoom: 1.0,
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
-            session_view: 0,
             rail_collapsed: false,
             rail_toggle_requested: false,
             rail_keep_open: false,
@@ -935,6 +1011,7 @@ impl NativeApp {
             effort: "off".to_owned(),
             plan_mode: false,
             composer_details_open: false,
+            composer_details_restore: None,
             show_experts: false,
             show_skills: false,
             skill_query: String::new(),
@@ -1012,8 +1089,7 @@ impl NativeApp {
             right_maximized: false,
             right_tab: TAB_PLAN,
             right_tabs: vec![TAB_PLAN],
-            last_row_width: None,
-            right_widths: HashMap::new(),
+            centre_widths: HashMap::new(),
             web: None,
             embedded_views: None,
             palette: CommandPaletteState::new(),
@@ -1881,6 +1957,7 @@ impl NativeApp {
             self.compose_open = false;
             self.compose_project = None;
             self.compose_busy = false;
+            self.restore_composer_details_after_compose();
         }
         if self.selected.as_deref() == Some(id.as_str()) {
             return;
@@ -2678,6 +2755,19 @@ impl NativeApp {
         });
     }
 
+    fn reveal_composer_details_for_compose(&mut self) {
+        if self.composer_details_restore.is_none() {
+            self.composer_details_restore = Some(self.composer_details_open);
+        }
+        self.composer_details_open = true;
+    }
+
+    fn restore_composer_details_after_compose(&mut self) {
+        if let Some(open) = self.composer_details_restore.take() {
+            self.composer_details_open = open;
+        }
+    }
+
     fn new_session(&mut self, project_id: Option<String>) {
         self.ensure_compose_defaults();
         let project_id = project_id
@@ -2692,6 +2782,7 @@ impl NativeApp {
         self.sending = false;
         self.error = None;
         self.draft.clear();
+        self.reveal_composer_details_for_compose();
         if let Some(project_id) = project_id {
             self.expanded_projects.insert(project_id);
         }
@@ -2701,6 +2792,7 @@ impl NativeApp {
         self.compose_open = false;
         self.compose_project = None;
         self.compose_busy = false;
+        self.restore_composer_details_after_compose();
         if self.selected.is_none() {
             if let Some(first) = self.sessions.first().map(|session| session.id.clone()) {
                 self.select_session(first);
@@ -2731,6 +2823,7 @@ impl NativeApp {
             self.sending = false;
             self.compose_busy = false;
             self.compose_open = false;
+            self.restore_composer_details_after_compose();
             let id = format!("demo-session-{}", self.sessions.len() + 1);
             let title: String = text.chars().take(24).collect();
             self.sessions.insert(
@@ -2872,6 +2965,7 @@ impl NativeApp {
                     self.compose_busy = false;
                     self.compose_open = false;
                     self.compose_project = None;
+                    self.restore_composer_details_after_compose();
                     let id = session.id.clone();
                     if !self
                         .sessions
@@ -4472,12 +4566,13 @@ impl NativeApp {
             self.reduce_motion = prefs.reduce_motion;
             self.apply_zoom(&ctx);
             self.apply_reduce_motion(&ctx);
-            self.session_view = prefs.session_view;
             self.traj_fold_tools = prefs.fold_tools;
-            self.right_widths = prefs
-                .right_widths
+            self.centre_widths = prefs
+                .centre_widths
                 .iter()
-                .filter(|(tab, width)| **tab <= TAB_BROWSER && width.is_finite() && **width > 0.0)
+                .filter(|(tab, width)| {
+                    **tab <= TAB_BROWSER && width.is_finite() && **width >= CENTER_PANEL_MIN_W
+                })
                 .map(|(tab, width)| (*tab, *width))
                 .collect();
             self.prefs_saved = prefs;
@@ -4692,25 +4787,13 @@ impl NativeApp {
                             .id;
                         self.sidebar_search_id = Some(search_id);
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let mut mode = self.session_view;
-                            let options = [(0usize, t!("列表")), (1usize, t!("看板"))];
-                            if Segmented::new("native-session-view", &mut mode, &options)
-                                .quiet(true)
-                                .show(ui)
-                                .changed()
-                            {
-                                self.session_view = mode;
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if crate::widgets::row_action(Icon::Plus, t!("新建项目"))
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    new_project_click = true;
-                                }
-                            });
-                        });
+                        if rail_action_row(ui, &theme, Icon::Plus, t!("新建会话")).clicked() {
+                            new_session_request = Some(None);
+                        }
+                        ui.add_space(2.0);
+                        if rail_action_row(ui, &theme, Icon::Folder, t!("新建项目")).clicked() {
+                            new_project_click = true;
+                        }
                         if new_project_click {
                             new_project_request = true;
                         }
@@ -4729,8 +4812,6 @@ impl NativeApp {
                                         Skeleton::text().show(ui);
                                         ui.add_space(8.0);
                                     }
-                                } else if self.session_view == 1 {
-                                    self.session_board(ui);
                                 } else if self.sessions.is_empty() {
                                     Notice::warning(t!("还没有会话"))
                                         .body(t!("先创建一个会话。"))
@@ -5168,9 +5249,6 @@ impl NativeApp {
                                             self.expanded_sessions.insert(id);
                                         }
                                     }
-                                    if let Some(project) = new_session_request.take() {
-                                        self.new_session(project);
-                                    }
                                     if let Some((id, name)) = rename_request {
                                         self.rename_target = Some(id);
                                         self.rename_name = name;
@@ -5198,6 +5276,9 @@ impl NativeApp {
                                     }
                                 }
                             });
+                        if let Some(project) = new_session_request.take() {
+                            self.new_session(project);
+                        }
                         ui.add_space(4.0);
                         let (separator, _) = ui.allocate_exact_size(
                             egui::Vec2::new(ui.available_width(), 1.0),
@@ -5291,14 +5372,13 @@ impl NativeApp {
             // centre keeps its reading width and the right panel takes the rest.
             let available_width = root.available_rect_before_wrap().width();
             let panel_maximized = self.right_maximized && self.inspector_open;
-            let (default_width, normal_min, normal_max) =
+            let (_default_width, normal_min, normal_max) =
                 right_panel_widths(available_width, self.right_tab);
             // egui's Panel prefers its stored PanelState over default_size on
-            // every frame after the first, so a window/rail/zoom resize would
-            // otherwise freeze the right panel and let the centre column
-            // absorb the whole change. Shift the stored width by the row-width
-            // delta so the centre keeps its reading width (764pt default, or
-            // the user's dragged width) and the right panel takes the rest.
+            // every frame after the first. Recompute the split from the desired
+            // centre width so a narrow first frame, window restore, rail drag,
+            // or zoom cannot freeze a squeezed centre. Skip the write while the
+            // splitter is moving so the drag itself stays in control.
             // Panel::right below receives an already-persistent id as its salt,
             // so the stored PanelState lives under the doubly-scoped id.
             let normal_id = root.make_persistent_id(root.make_persistent_id((
@@ -5306,31 +5386,25 @@ impl NativeApp {
                 self.right_tab,
                 false,
             )));
-            if let Some(prev) = self.last_row_width {
-                let delta = available_width - prev;
-                if delta.abs() > 0.01 {
-                    if let Some(state) = egui::PanelState::load(&ctx, normal_id) {
-                        let width =
-                            (state.outer_rect.width() + delta).clamp(normal_min, normal_max);
-                        let mut rect = state.outer_rect;
-                        rect.set_width(width);
-                        ctx.data_mut(|d| {
-                            d.insert_persisted(normal_id, egui::PanelState { outer_rect: rect });
-                        });
-                    }
-                }
+            let resize_id = normal_id.with("__resize");
+            let splitter_busy = ctx
+                .read_response(resize_id)
+                .is_some_and(|response| response.dragged() || response.drag_stopped());
+            let desired_centre = self
+                .centre_widths
+                .get(&self.right_tab)
+                .copied()
+                .filter(|width| width.is_finite() && *width >= CENTER_PANEL_MIN_W)
+                .unwrap_or(CENTER_PANEL_TARGET_W);
+            let fitted_width =
+                right_panel_width_for_centre(available_width, self.right_tab, desired_centre);
+            if !panel_maximized && !splitter_busy {
+                set_right_panel_width(&ctx, normal_id, fitted_width);
             }
-            self.last_row_width = Some(available_width);
             let (panel_width, panel_min, panel_max) = if panel_maximized {
                 (available_width, available_width, available_width)
             } else {
-                let width = self
-                    .right_widths
-                    .get(&self.right_tab)
-                    .copied()
-                    .filter(|width| width.is_finite() && *width > 0.0)
-                    .unwrap_or(default_width);
-                (width, normal_min, normal_max)
+                (fitted_width, normal_min, normal_max)
             };
             let mut panel_open = self.inspector_open && panel_fits;
             // Per-tab panel ids keep each tab's dragged width and default separate.
@@ -5498,21 +5572,15 @@ impl NativeApp {
                 self.inspector_open = true;
                 self.panel_keep_open = true;
             }
-            // Remember user-dragged widths per tab so they survive restarts.
-            // Only drags count: defaults and resize corrections must stay
-            // recomputed from the window size on the next launch. The release
-            // frame stores the final dragged width into PanelState.
-            if self.inspector_open && !panel_maximized {
-                let resize_id = normal_id.with("__resize");
-                let dragged = ctx
-                    .read_response(resize_id)
-                    .is_some_and(|response| response.dragged() || response.drag_stopped());
-                if dragged {
-                    if let Some(state) = egui::PanelState::load(&ctx, normal_id) {
-                        let width = state.outer_rect.width();
-                        if width.is_finite() && width > 0.0 {
-                            self.right_widths.insert(self.right_tab, width);
-                        }
+            // Remember the centre width the user dragged to. Defaults stay
+            // unrecorded so the next launch still opens on the 764pt target.
+            // The release frame stores the final dragged split into PanelState.
+            if self.inspector_open && !panel_maximized && splitter_busy {
+                if let Some(state) = egui::PanelState::load(&ctx, normal_id) {
+                    let width = state.outer_rect.width();
+                    let centre = available_width - width;
+                    if centre.is_finite() && centre >= CENTER_PANEL_MIN_W {
+                        self.centre_widths.insert(self.right_tab, centre);
                     }
                 }
             }
@@ -6057,6 +6125,7 @@ impl NativeApp {
                             // Status strip above the composer card: compact
                             // content-hugging chips, never a full-width banner.
                             if self.composer_details_open
+                                && !self.compose_open
                                 && (turn_running || browser_active || pending_count > 0)
                             {
                                 // Keep the strip inside the composer width: a plain
@@ -6207,8 +6276,7 @@ impl NativeApp {
                                 crate::modules::format_compact(context_window),
                                 context_pct
                             );
-                            let show_composer_footer = self.composer_details_open
-                                || (self.compose_open && !self.projects.is_empty());
+                            let show_composer_footer = self.composer_details_open;
                             let mut toggle_composer_details = false;
                             let mut composer =
                                 Composer::new("native-composer-input", &mut self.draft)
@@ -6518,9 +6586,7 @@ impl NativeApp {
                                                 .iter()
                                                 .position(|(id, _)| id == &agent)
                                                 .unwrap_or(0);
-                                            let changed = if !self.composer_details_open {
-                                                false
-                                            } else if primaries.len() == 1 {
+                                            let changed = if primaries.len() == 1 {
                                                 // One primary agent: nothing to choose, so a
                                                 // quiet label instead of a boxed control inside
                                                 // the footer frame (nested double outline).
@@ -6587,9 +6653,7 @@ impl NativeApp {
                                             }
                                         }
                                         let mut plan = self.plan_mode;
-                                        if self.composer_details_open
-                                            && Switch::new(&mut plan, t!("计划")).show(ui).changed()
-                                        {
+                                        if Switch::new(&mut plan, t!("计划")).show(ui).changed() {
                                             self.plan_mode = plan;
                                             if let Some(id) = self.selected.clone() {
                                                 if self.network {
@@ -6618,9 +6682,8 @@ impl NativeApp {
                                                     .map(|changes| changes.branch.clone())
                                             })
                                             .unwrap_or_default();
-                                        let show_context = self.composer_details_open
-                                            && composer_width >= 420.0
-                                            && context_prompt > 0;
+                                        let show_context =
+                                            composer_width >= 420.0 && context_prompt > 0;
                                         let context_width = if show_context {
                                             ui.painter()
                                                 .layout_no_wrap(
@@ -6633,10 +6696,7 @@ impl NativeApp {
                                         } else {
                                             0.0
                                         };
-                                        if self.composer_details_open
-                                            && composer_width >= 420.0
-                                            && !branch.is_empty()
-                                        {
+                                        if composer_width >= 420.0 && !branch.is_empty() {
                                             let branch_font = danmo_ui::theme(ui.ctx())
                                                 .font_id(TextRole::Caption);
                                             let reserved = if show_context {
@@ -7173,12 +7233,12 @@ impl NativeApp {
             right_tab: self.right_tab,
             right_tabs: self.right_tabs.clone(),
             panel_open: self.inspector_open,
-            session_view: self.session_view,
+            session_view: 0,
             fold_tools: self.traj_fold_tools,
             theme_id: self.theme_id.to_owned(),
             theme_scheme: Some(self.theme_scheme.name().to_owned()),
             theme_dark: self.theme_dark,
-            right_widths: self.right_widths.clone(),
+            centre_widths: self.centre_widths.clone(),
             zoom_percent: self.zoom_percent,
             reduce_motion: self.reduce_motion,
         };
@@ -7716,120 +7776,6 @@ impl NativeApp {
                 "completed" => (Tone::Success, ""),
                 _ => (Tone::Neutral, ""),
             },
-        }
-    }
-
-    fn session_board(&mut self, ui: &mut egui::Ui) {
-        let filter = self.sidebar_filter.trim().to_lowercase();
-        let mut waiting: Vec<&SessionDto> = Vec::new();
-        let mut running: Vec<&SessionDto> = Vec::new();
-        let mut idle: Vec<&SessionDto> = Vec::new();
-        for session in &self.sessions {
-            if session.status == "archived" {
-                continue;
-            }
-            if !filter.is_empty() {
-                let title = Self::session_title(session).to_lowercase();
-                let project_name = session
-                    .project_id
-                    .as_deref()
-                    .and_then(|id| self.projects.iter().find(|project| project.id == id))
-                    .map(project_display_name)
-                    .unwrap_or_default()
-                    .to_lowercase();
-                if !title.contains(&filter) && !project_name.contains(&filter) {
-                    continue;
-                }
-            }
-            match self.activity_state_for(session) {
-                "awaiting_approval" | "awaiting_ask" => waiting.push(session),
-                "running" => running.push(session),
-                _ => {
-                    if session.status == "active" || session.status.is_empty() {
-                        idle.push(session);
-                    }
-                }
-            }
-        }
-        let by_updated = |a: &&SessionDto, b: &&SessionDto| {
-            let ta = a
-                .updated_at
-                .as_deref()
-                .unwrap_or(a.created_at.as_deref().unwrap_or(""));
-            let tb = b
-                .updated_at
-                .as_deref()
-                .unwrap_or(b.created_at.as_deref().unwrap_or(""));
-            tb.cmp(ta)
-        };
-        waiting.sort_by(by_updated);
-        running.sort_by(by_updated);
-        idle.sort_by(by_updated);
-        idle.truncate(40);
-        let groups = [
-            (t!("等待中"), waiting),
-            (t!("运行中"), running),
-            (t!("空闲"), idle),
-        ];
-        let mut clicked = None;
-        let mut any = false;
-        for (label, items) in groups {
-            if items.is_empty() {
-                continue;
-            }
-            any = true;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(label)
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(ui.danmo_theme().palette.label_tertiary),
-                );
-                Badge::new(items.len().to_string()).bordered(false).show(ui);
-            });
-            ui.add_space(4.0);
-            for session in items {
-                let selected = self.selected.as_deref() == Some(session.id.as_str());
-                let time = short_time(session.updated_at.as_deref());
-                let (tone, state_label) = self.session_state_for(session);
-                let mut row = ListRow::new(Self::session_title(session))
-                    .dot(tone)
-                    .live(tone == Tone::Accent)
-                    .trailing(time.as_str())
-                    .selected(selected);
-                if !state_label.is_empty() {
-                    row = row.badge(state_label, tone);
-                }
-                if row.show(ui).clicked() {
-                    clicked = Some(session.id.clone());
-                }
-            }
-            ui.add_space(8.0);
-        }
-        if !any {
-            ui.add_space(16.0);
-            let mut clear_search = false;
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(t!("暂无匹配会话"))
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(ui.danmo_theme().palette.label_tertiary),
-                );
-                if !self.sidebar_filter.trim().is_empty() {
-                    ui.add_space(6.0);
-                    clear_search = Button::new(t!("清除搜索"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked();
-                }
-            });
-            if clear_search {
-                self.sidebar_filter.clear();
-            }
-        }
-        if let Some(id) = clicked {
-            self.select_session(id);
-            self.open_module(Module::Sessions);
         }
     }
 
@@ -20209,6 +20155,27 @@ mod app_tests {
     }
 
     #[test]
+    fn squeezed_centre_restores_when_the_row_widens() {
+        // 1040pt cannot hold the 764pt reading column beside the 420pt floor,
+        // so the centre yields. The desired 764pt split comes back on a wide row.
+        let narrow = right_panel_width_for_centre(1040.0, TAB_PLAN, CENTER_PANEL_TARGET_W);
+        assert_eq!(narrow, RIGHT_PANEL_MIN_W);
+        assert!((1040.0 - narrow) < CENTER_PANEL_TARGET_W);
+
+        let wide = right_panel_width_for_centre(1488.0, TAB_PLAN, CENTER_PANEL_TARGET_W);
+        assert!((wide - (1488.0 - CENTER_PANEL_TARGET_W)).abs() < 0.01);
+        assert!(((1488.0 - wide) - CENTER_PANEL_TARGET_W).abs() < 0.01);
+
+        // A dragged centre is restored the same way after a temporary clamp.
+        // Files keep a 480pt floor, so a 628pt centre yields on the narrow row
+        // and returns once the row is wide enough.
+        let dragged = right_panel_width_for_centre(1040.0, TAB_FILES, 628.0);
+        assert_eq!(dragged, RIGHT_PANEL_WIDE_MIN_W);
+        let restored = right_panel_width_for_centre(1488.0, TAB_FILES, 628.0);
+        assert!((restored - (1488.0 - 628.0)).abs() < 0.01);
+    }
+
+    #[test]
     fn header_resume_only_targets_latest_root_turn() {
         let ctx = Context::default();
         let mut app = NativeApp::demo(&ctx);
@@ -20392,6 +20359,66 @@ fn window_resize_keeps_centre_reading_width() {
 }
 
 #[test]
+fn widening_from_a_narrow_window_restores_the_reading_column() {
+    use egui_kittest::Harness;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let app: Rc<RefCell<Option<NativeApp>>> = Rc::new(RefCell::new(None));
+    let handle = app.clone();
+    let ids: Rc<RefCell<Option<(egui::Id, egui::Id)>>> = Rc::new(RefCell::new(None));
+    let id_cell = ids.clone();
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .build_ui(move |ui| {
+            let mut guard = handle.borrow_mut();
+            let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            *id_cell.borrow_mut() = Some((
+                ui.make_persistent_id(ui.make_persistent_id((
+                    "native-right-panel",
+                    app.right_tab,
+                    false,
+                ))),
+                ui.make_persistent_id("native-sessions"),
+            ));
+            app.show_ui(ui);
+        });
+    harness.run_steps(6);
+    let (panel_id, rail_id) = ids.borrow().expect("panel ids");
+    let centre = |harness: &Harness<'_>| {
+        let rail_right = egui::PanelState::load(&harness.ctx, rail_id)
+            .expect("rail state")
+            .outer_rect
+            .right();
+        let panel_left = egui::PanelState::load(&harness.ctx, panel_id)
+            .expect("right panel state")
+            .outer_rect
+            .left();
+        panel_left - rail_right
+    };
+    let narrow = centre(&harness);
+    assert!(
+        narrow + 2.0 < CENTER_PANEL_TARGET_W,
+        "1280pt window cannot keep the 764pt reading column: {narrow}"
+    );
+    assert!(
+        narrow + 0.5 >= CENTER_PANEL_MIN_W,
+        "centre must stay above its floor on the default window: {narrow}"
+    );
+
+    // A restored or manually widened window must give the centre its 764pt
+    // reading target instead of freezing the squeezed first-frame split.
+    harness.set_size(egui::Vec2::new(1728.0, 1084.0));
+    harness.run_steps(4);
+    let restored = centre(&harness);
+    assert!(
+        (restored - CENTER_PANEL_TARGET_W).abs() < 2.0,
+        "widening must restore the 764pt reading column: {restored}"
+    );
+}
+
+#[test]
 fn dragged_right_width_persists_per_tab() {
     use egui_kittest::Harness;
     use std::cell::RefCell;
@@ -20441,19 +20468,24 @@ fn dragged_right_width_persists_per_tab() {
         (after - before - 100.0).abs() < 3.0,
         "splitter drag must resize the panel: before={before} after={after}"
     );
+    let rail_right = egui::PanelState::load(&harness.ctx, rail_id)
+        .expect("rail state")
+        .outer_rect
+        .right();
+    let centre = state(&harness).outer_rect.left() - rail_right;
     let guard = app.borrow();
     let a = guard.as_ref().expect("app");
-    let recorded = a.right_widths.get(&a.right_tab).copied();
+    let recorded = a.centre_widths.get(&a.right_tab).copied();
     assert!(
-        recorded.is_some_and(|width| (width - after).abs() < 3.0),
-        "dragged width must be recorded for persistence: {recorded:?} after={after}"
+        recorded.is_some_and(|width| (width - centre).abs() < 3.0),
+        "dragged centre must be recorded for persistence: {recorded:?} centre={centre}"
     );
     assert!(
         a.prefs_saved
-            .right_widths
+            .centre_widths
             .get(&a.right_tab)
-            .is_some_and(|width| (width - after).abs() < 3.0),
-        "dragged width must reach the prefs snapshot"
+            .is_some_and(|width| (width - centre).abs() < 3.0),
+        "dragged centre must reach the prefs snapshot"
     );
 }
 #[cfg(test)]

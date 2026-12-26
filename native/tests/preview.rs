@@ -265,11 +265,7 @@ fn preview_session_board() {
     for _ in 0..6 {
         harness.step();
     }
-    harness.get_by_label("看板").click();
-    for _ in 0..4 {
-        harness.step();
-    }
-    let image = harness.render().expect("render session board");
+    let image = harness.render().expect("render session rail");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../out/run/preview-native-board.png");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1496,6 +1492,10 @@ fn preview_composer_footer() {
         });
     harness.run_steps(6);
     harness
+        .get_by_role_and_label(egui::Role::Button, "新建会话")
+        .click();
+    harness.run_steps(3);
+    harness
         .render()
         .unwrap()
         .save("../out/run/composer-footer.png")
@@ -1935,14 +1935,10 @@ fn preview_readme_gallery() {
         save_readme_shot(&mut harness, name);
     }
 
-    // Light theme hero and board view.
+    // Light theme hero.
     {
         let mut harness = readme_harness(1440.0, 900.0, false);
         save_readme_shot(&mut harness, "workspace-light");
-        if click_label(&mut harness, "看板") {
-            harness.run_steps(4);
-        }
-        save_readme_shot(&mut harness, "board");
     }
 
     // Approval dock and ask_user dock.

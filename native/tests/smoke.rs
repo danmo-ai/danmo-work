@@ -1178,6 +1178,7 @@ fn new_session_defaults_to_primary_agent_and_project_scope() {
 
     harness.get_by_label("Danmo Novel").click_secondary();
     harness.run_steps(3);
+    // The rail also has a 新建会话 row; the context-menu item is the later one.
     harness
         .get_all_by_role_and_label(egui::Role::Button, "新建会话")
         .last()
@@ -1250,6 +1251,61 @@ fn trajectory_tab_lists_events_and_folds_tools() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("回复").next().is_none());
     assert!(harness.query_all_by_label("还没有轨迹").next().is_none());
+}
+
+#[test]
+fn rail_create_rows_replace_the_list_board_switch() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+
+    assert!(harness.query_all_by_label("列表").next().is_none());
+    assert!(harness.query_all_by_label("看板").next().is_none());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "新建会话")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::Button, "新建项目")
+        .next()
+        .is_some());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "新建会话")
+        .click();
+    harness.run_steps(3);
+    assert!(app.borrow().as_ref().unwrap().compose_open());
+}
+
+#[test]
+fn new_session_shows_the_whole_composer_footer() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("计划").next().is_none());
+    assert!(harness.query_all_by_label("danmo-work").next().is_some());
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "新建会话")
+        .click();
+    harness.run_steps(3);
+    assert!(
+        harness.query_all_by_label("浏览器活动中").next().is_none(),
+        "new session should not carry the previous session status strip"
+    );
+    assert!(
+        harness.query_all_by_label("计划").next().is_some(),
+        "new session should show the whole footer, including plan"
+    );
+    assert!(
+        harness.query_all_by_label("Team Lead").next().is_some(),
+        "new session should show the agent with the project picker"
+    );
+
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
+    assert!(
+        harness.query_all_by_label("计划").next().is_none(),
+        "details toggle hides the whole footer together"
+    );
 }
 
 #[test]
