@@ -61,7 +61,10 @@ pub fn pending_queue(
             for (index, item) in items.iter().enumerate() {
                 let item_busy = busy.contains(&item.id);
                 let is_editing = editing.as_ref().is_some_and(|(id, _)| id == &item.id);
-                egui::Frame::new()
+                let row_id = ui.scope_id().with(("queue-row", item.id.as_str()));
+                let row_rect = ui.ctx().data(|data| data.get_temp::<egui::Rect>(row_id));
+                let revealed = row_rect.is_some_and(|rect| ui.rect_contains_pointer(rect));
+                let row = egui::Frame::new()
                     .fill(if index == 0 {
                         palette.accent_tint
                     } else {
@@ -180,67 +183,74 @@ pub fn pending_queue(
                                 }
                             });
                         });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if queue_icon(
-                                    ui,
-                                    Icon::Close,
-                                    crate::i18n::tr("删除队列消息"),
-                                    !item_busy,
-                                    index,
-                                )
-                                .clicked()
-                                {
-                                    action = Some(PendingUiAction::Delete {
-                                        id: item.id.clone(),
-                                    });
-                                }
-                                if queue_icon(
-                                    ui,
-                                    Icon::TextBox,
-                                    crate::i18n::tr("编辑队列消息"),
-                                    !item_busy && item.status != "steering",
-                                    index,
-                                )
-                                .clicked()
-                                {
-                                    *editing = Some((item.id.clone(), item.content.clone()));
-                                }
-                                if queue_icon(
-                                    ui,
-                                    Icon::ArrowDown,
-                                    crate::i18n::tr("下移"),
-                                    !item_busy && index + 1 < items.len(),
-                                    index,
-                                )
-                                .clicked()
-                                {
-                                    action = Some(PendingUiAction::Move {
-                                        id: item.id.clone(),
-                                        delta: 1,
-                                    });
-                                }
-                                if queue_icon(
-                                    ui,
-                                    Icon::ArrowUp,
-                                    crate::i18n::tr("上移"),
-                                    !item_busy && index > 0,
-                                    index,
-                                )
-                                .clicked()
-                                {
-                                    action = Some(PendingUiAction::Move {
-                                        id: item.id.clone(),
-                                        delta: -1,
-                                    });
-                                }
-                                if item_busy {
-                                    Spinner::new().show(ui);
-                                }
+                        if revealed {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if queue_icon(
+                                        ui,
+                                        Icon::Close,
+                                        crate::i18n::tr("删除队列消息"),
+                                        !item_busy,
+                                        revealed,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(PendingUiAction::Delete {
+                                            id: item.id.clone(),
+                                        });
+                                    }
+                                    if queue_icon(
+                                        ui,
+                                        Icon::TextBox,
+                                        crate::i18n::tr("编辑队列消息"),
+                                        !item_busy && item.status != "steering",
+                                        revealed,
+                                    )
+                                    .clicked()
+                                    {
+                                        *editing = Some((item.id.clone(), item.content.clone()));
+                                    }
+                                    if queue_icon(
+                                        ui,
+                                        Icon::ArrowDown,
+                                        crate::i18n::tr("下移"),
+                                        !item_busy && index + 1 < items.len(),
+                                        revealed,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(PendingUiAction::Move {
+                                            id: item.id.clone(),
+                                            delta: 1,
+                                        });
+                                    }
+                                    if queue_icon(
+                                        ui,
+                                        Icon::ArrowUp,
+                                        crate::i18n::tr("上移"),
+                                        !item_busy && index > 0,
+                                        revealed,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(PendingUiAction::Move {
+                                            id: item.id.clone(),
+                                            delta: -1,
+                                        });
+                                    }
+                                    if item_busy {
+                                        Spinner::new().show(ui);
+                                    }
+                                });
                             });
-                        });
+                        }
                     });
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(row_id, row.response.rect));
+                if revealed {
+                    ui.ctx().request_repaint();
+                }
                 ui.add_space(6.0);
             }
         });
@@ -281,9 +291,19 @@ fn queue_icon(
     icon: Icon,
     label: &str,
     enabled: bool,
-    _index: usize,
+    revealed: bool,
 ) -> egui::Response {
-    crate::widgets::row_action(icon, label)
-        .enabled(enabled)
-        .show(ui)
+    if revealed {
+        return crate::widgets::row_action(icon, label)
+            .enabled(enabled)
+            .show(ui);
+    }
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (_rect, response) = ui.allocate_exact_size(egui::Vec2::splat(24.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response
 }

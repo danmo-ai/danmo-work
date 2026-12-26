@@ -650,6 +650,8 @@ pub struct NativeApp {
     tabs: Vec<String>,
     effort: String,
     plan_mode: bool,
+    /// Composer status chips and footer metadata stay collapsed until opened.
+    composer_details_open: bool,
     show_experts: bool,
     show_skills: bool,
     skill_query: String,
@@ -932,6 +934,7 @@ impl NativeApp {
             tabs: Vec::new(),
             effort: "off".to_owned(),
             plan_mode: false,
+            composer_details_open: false,
             show_experts: false,
             show_skills: false,
             skill_query: String::new(),
@@ -5000,8 +5003,7 @@ impl NativeApp {
                                                         .dot(tone)
                                                         .live(tone == Tone::Accent)
                                                         .trailing(time.as_str())
-                                                        .selected(selected)
-                                                        .source_selected(true);
+                                                        .selected(selected);
                                                         let response = row.show(ui).on_hover_text(
                                                             Self::session_title(session),
                                                         );
@@ -6041,7 +6043,9 @@ impl NativeApp {
                             let plan_doc = self.plan_doc_resolved();
                             // Status strip above the composer card: compact
                             // content-hugging chips, never a full-width banner.
-                            if turn_running || browser_active || pending_count > 0 {
+                            if self.composer_details_open
+                                && (turn_running || browser_active || pending_count > 0)
+                            {
                                 // Keep the strip inside the composer width: a plain
                                 // horizontal row expands the whole Area and the
                                 // card beyond composer_width. Scroll horizontally
@@ -6489,7 +6493,9 @@ impl NativeApp {
                                                     .iter()
                                                     .position(|(id, _)| id == &agent)
                                                     .unwrap_or(0);
-                                                let changed = if primaries.len() == 1 {
+                                                let changed = if !self.composer_details_open {
+                                                    false
+                                                } else if primaries.len() == 1 {
                                                     // One primary agent: nothing to choose, so a
                                                     // quiet label instead of a boxed control inside
                                                     // the footer frame (nested double outline).
@@ -6558,7 +6564,10 @@ impl NativeApp {
                                                 }
                                             }
                                             let mut plan = self.plan_mode;
-                                            if Switch::new(&mut plan, t!("计划")).show(ui).changed()
+                                            if self.composer_details_open
+                                                && Switch::new(&mut plan, t!("计划"))
+                                                    .show(ui)
+                                                    .changed()
                                             {
                                                 self.plan_mode = plan;
                                                 if let Some(id) = self.selected.clone() {
@@ -6588,8 +6597,18 @@ impl NativeApp {
                                                         .map(|changes| changes.branch.clone())
                                                 })
                                                 .unwrap_or_default();
-                                            let show_context =
-                                                composer_width >= 420.0 && context_prompt > 0;
+                                            if Button::new(t!("详情"))
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.composer_details_open =
+                                                    !self.composer_details_open;
+                                            }
+                                            let show_context = self.composer_details_open
+                                                && composer_width >= 420.0
+                                                && context_prompt > 0;
                                             let context_width = if show_context {
                                                 ui.painter()
                                                     .layout_no_wrap(
@@ -6602,7 +6621,10 @@ impl NativeApp {
                                             } else {
                                                 0.0
                                             };
-                                            if composer_width >= 420.0 && !branch.is_empty() {
+                                            if self.composer_details_open
+                                                && composer_width >= 420.0
+                                                && !branch.is_empty()
+                                            {
                                                 let branch_font = danmo_ui::theme(ui.ctx())
                                                     .font_id(TextRole::Caption);
                                                 let reserved = if show_context {
@@ -7761,8 +7783,7 @@ impl NativeApp {
                     .dot(tone)
                     .live(tone == Tone::Accent)
                     .trailing(time.as_str())
-                    .selected(selected)
-                    .source_selected(true);
+                    .selected(selected);
                 if !state_label.is_empty() {
                     row = row.badge(state_label, tone);
                 }
@@ -8060,32 +8081,10 @@ impl NativeApp {
             });
         let resumable = self.resumable_turn_id();
         let mut resume = None;
-        // One compact header row like the Web original: title + status on the
-        // left, the turn action and session actions on the right. Model / agent
-        // / raw ID live in the inspector and composer tray, not here.
+        // The session title lives on the tab. This row keeps status and actions.
         ui.horizontal(|ui| {
-            let full_title = Self::session_title(&session);
             let compact = ui.available_width() < 560.0;
             let show_resume = running_turn.is_none() && resumable.is_some();
-            let reserved = if compact {
-                if show_resume {
-                    210.0
-                } else {
-                    100.0
-                }
-            } else {
-                440.0
-            };
-            let title_max = (ui.available_width() - reserved).max(72.0);
-            let shown_title =
-                clamp_text_width(ui, full_title, &theme.font_id(TextRole::Title), title_max);
-            ui.add(egui::Label::new(
-                RichText::new(shown_title)
-                    .font(theme.font_id(TextRole::Title))
-                    .strong()
-                    .color(theme.palette.label_primary),
-            ))
-            .on_hover_text(full_title);
             let header_status = if running_turn.is_some() {
                 "running"
             } else {
@@ -20274,6 +20273,8 @@ fn composer_footer_stays_within_composer_card() {
             app.show_ui(ui);
         });
     harness.run_steps(6);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
 
     let card = app.borrow().as_ref().expect("app").composer_card_rect;
     // At 1600 wide the composer is clamped to 720 logical points, with

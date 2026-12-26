@@ -611,6 +611,8 @@ fn pending_queue_move_edit_and_steer() {
     harness.run_steps(4);
     let before = app.borrow().as_ref().unwrap().pending_contents();
     assert!(before.len() >= 2);
+    harness.get_by_label(before[1].as_str()).hover();
+    harness.run_steps(2);
     harness
         .get_all_by_label("上移")
         .last()
@@ -622,6 +624,8 @@ fn pending_queue_move_edit_and_steer() {
         before[1]
     );
 
+    harness.get_by_label(before[1].as_str()).hover();
+    harness.run_steps(2);
     harness
         .get_all_by_label("编辑队列消息")
         .next()
@@ -675,6 +679,8 @@ fn composer_todo_pill_opens_plan_panel() {
         .query_all_by_label("Native 迁移计划")
         .next()
         .is_none());
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     harness
         .get_all_by_label_contains("当前步骤")
         .next()
@@ -693,6 +699,8 @@ fn files_panel_splitter_resizes_centre() {
     harness.run_steps(4);
     open_panel(&mut harness, "文件");
     harness.run_steps(4);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("main").next().is_some());
     let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
         pos,
@@ -718,6 +726,8 @@ fn files_panel_splitter_resizes_centre() {
 fn browser_activity_banner_opens_live_window() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("浏览器活动中").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("浏览器预览").next().is_some());
@@ -732,6 +742,8 @@ fn browser_activity_banner_opens_live_window() {
 fn composer_single_agent_is_a_quiet_label() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("Team Lead").next().is_some());
     assert!(harness
         .query_all_by_role_and_label(egui::Role::RadioButton, "Team Lead")
@@ -2330,6 +2342,8 @@ fn composer_popovers_share_geometry() {
 fn computer_activity_chip_opens_desktop_window() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("Computer 活动中").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_all_by_label("桌面预览").next().is_some());

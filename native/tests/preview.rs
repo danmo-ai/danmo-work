@@ -1704,6 +1704,8 @@ fn preview_browser_live() {
             app.show_ui(ui);
         });
     harness.run_steps(6);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("浏览器活动中").click_accesskit();
     harness.run_steps(4);
     harness
@@ -1726,6 +1728,8 @@ fn preview_computer_window() {
             app.show_ui(ui);
         });
     harness.run_steps(6);
+    harness.get_by_label("详情").click_accesskit();
+    harness.run_steps(2);
     harness.get_by_label("Computer 活动中").click_accesskit();
     harness.run_steps(4);
     harness
@@ -2059,6 +2063,8 @@ fn preview_readme_gallery() {
         ("Computer 活动中", "computer-window"),
     ] {
         let mut harness = readme_harness(1440.0, 900.0, true);
+        let _ = click_label(&mut harness, "详情");
+        harness.run_steps(2);
         if click_label(&mut harness, label) {
             harness.run_steps(4);
             save_readme_shot(&mut harness, name);
