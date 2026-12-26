@@ -446,6 +446,34 @@ const PAGE_PAD: f32 = 16.0;
 const LIST_WIDTH: f32 = 276.0;
 /// Gap between the list pane and the detail pane.
 const SPLIT_GAP: f32 = 16.0;
+/// Page-header icon tile. The title is centred on this tile.
+const PAGE_ICON: f32 = 32.0;
+/// Gap between the page icon tile and the title.
+const PAGE_ICON_GAP: f32 = 8.0;
+/// Detail-header avatar (`AvatarSize::Large`). The title is centred on it.
+const DETAIL_AVATAR: f32 = 28.0;
+/// Gap between the detail avatar and the title.
+const DETAIL_AVATAR_GAP: f32 = 12.0;
+
+/// Width-capped block for a horizontal row.
+///
+/// `allocate_ui_with_layout` centres the *desired* height. A height of 0 is
+/// placed on the row centre, then the contents paint downward, so an icon or
+/// title beside that block no longer shares its centre line. Callers pass the
+/// height the block should occupy; wrapping content may still grow past it.
+fn sized_slot<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    layout: egui::Layout,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
+        ui.set_max_width(width);
+        add_contents(ui)
+    })
+    .inner
+}
 
 /// Page shell for every module: padding, header (icon tile, title,
 /// description, actions), then the page content.
@@ -469,7 +497,7 @@ pub fn page_shell(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (tile, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::Vec2::splat(PAGE_ICON), egui::Sense::hover());
                 ui.painter().rect_filled(
                     tile,
                     egui::CornerRadius::same(8),
@@ -480,14 +508,15 @@ pub fn page_shell(
                     egui::Rect::from_center_size(tile.center(), egui::Vec2::splat(16.0)),
                     theme.palette.accent,
                 );
-                ui.add_space(8.0);
-                // Keep the title column from running under 返回 / 刷新.
+                ui.add_space(PAGE_ICON_GAP);
+                // Keep the title from running under 返回 / 刷新.
                 let title_width = (ui.available_width() - 220.0).max(120.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(title_width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
+                sized_slot(
+                    ui,
+                    title_width,
+                    PAGE_ICON,
+                    egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.set_max_width(title_width);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(title)
@@ -496,6 +525,21 @@ pub fn page_shell(
                             )
                             .truncate(),
                         );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+            });
+            if !description.is_empty() {
+                ui.add_space(2.0);
+                // Match the title's left edge: icon, the row gap after it,
+                // then the explicit gap before the title.
+                let indent = PAGE_ICON + ui.spacing().item_spacing.x + PAGE_ICON_GAP;
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    let desc_width = (ui.available_width() - 220.0).max(120.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(desc_width);
+                        ui.set_width(desc_width);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(description)
@@ -504,10 +548,9 @@ pub fn page_shell(
                             )
                             .wrap(),
                         );
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
-            });
+                    });
+                });
+            }
             ui.add_space(12.0);
             content(ui);
         });
@@ -676,13 +719,14 @@ pub fn detail_header(
 ) {
     ui.horizontal(|ui| {
         avatar_tile(ui, theme, avatar);
-        ui.add_space(12.0);
+        ui.add_space(DETAIL_AVATAR_GAP);
         let title_width = (ui.available_width() - 160.0).max(96.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(title_width, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
+        sized_slot(
+            ui,
+            title_width,
+            DETAIL_AVATAR,
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_max_width(title_width);
                 ui.add(
                     egui::Label::new(
                         RichText::new(title)
@@ -691,14 +735,16 @@ pub fn detail_header(
                     )
                     .truncate(),
                 );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    meta(ui);
-                });
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+    ui.add_space(4.0);
+    let indent = DETAIL_AVATAR + ui.spacing().item_spacing.x + DETAIL_AVATAR_GAP;
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        meta(ui);
     });
     ui.add_space(16.0);
 }
@@ -850,11 +896,13 @@ pub fn pane_title_action(
 ) {
     ui.horizontal(|ui| {
         let title_width = (ui.available_width() - 220.0).max(96.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(title_width, 0.0),
+        let title_height = theme.text_style(TextRole::Title).line_height;
+        sized_slot(
+            ui,
+            title_width,
+            title_height,
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_max_width(title_width);
                 ui.add(
                     egui::Label::new(
                         RichText::new(title)
@@ -892,32 +940,49 @@ pub fn setting_toggle(
     let mut changed = false;
     ui.horizontal(|ui| {
         let label_width = (ui.available_width() - 56.0).max(96.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(label_width, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(label_width);
+        // A single-line label shares the switch centre. A described label
+        // keeps its natural height so the switch centres on the whole block.
+        let label_height = if description.is_empty() {
+            ui.spacing().interact_size.y
+        } else {
+            0.0
+        };
+        let paint_label = |ui: &mut egui::Ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(label)
+                        .font(theme.medium_font(13.0))
+                        .color(theme.palette.label_primary),
+                )
+                .wrap(),
+            );
+            if !description.is_empty() {
+                ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(label)
-                            .font(theme.medium_font(13.0))
-                            .color(theme.palette.label_primary),
+                        RichText::new(description)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
                     )
                     .wrap(),
                 );
-                if !description.is_empty() {
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(description)
-                                .font(theme.font_id(TextRole::Caption))
-                                .color(theme.palette.label_secondary),
-                        )
-                        .wrap(),
-                    );
-                }
-            },
-        );
+            }
+        };
+        if label_height > 0.0 {
+            sized_slot(
+                ui,
+                label_width,
+                label_height,
+                egui::Layout::left_to_right(egui::Align::Center),
+                paint_label,
+            );
+        } else {
+            ui.vertical(|ui| {
+                ui.set_max_width(label_width);
+                ui.set_width(label_width);
+                paint_label(ui);
+            });
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut current = *value;
             // The switch carries the row's label: the text beside it is the

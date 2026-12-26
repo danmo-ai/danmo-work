@@ -172,69 +172,65 @@ impl UsageModule {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.allocate_ui_with_layout(
-                egui::Vec2::new(filter_width, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    field(ui, theme, crate::i18n::tr("周期"), "", |ui| {
-                        let options = [
-                            (0usize, crate::i18n::tr("按日")),
-                            (1, crate::i18n::tr("按周")),
-                            (2, crate::i18n::tr("按月")),
-                        ];
-                        Segmented::new("native-usage-period", &mut period, &options)
-                            .full_width(true)
-                            .show(ui);
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::Vec2::new(if narrow { ui.available_width() } else { 240.0 }, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    field(ui, theme, crate::i18n::tr("项目"), "", |ui| {
-                        let mut options: Vec<(String, String)> =
-                            vec![(String::new(), crate::i18n::tr("全部项目").to_owned())];
-                        options.extend(
-                            projects
-                                .iter()
-                                .map(|project| (project.id.clone(), project.name.clone())),
-                        );
-                        let refs: Vec<(String, &str)> = options
+            // Size each filter from its contents. A zero-height allocation is
+            // centred on the row, then the field paints downward and the
+            // columns drift apart.
+            ui.vertical(|ui| {
+                ui.set_width(filter_width);
+                field(ui, theme, crate::i18n::tr("周期"), "", |ui| {
+                    let options = [
+                        (0usize, crate::i18n::tr("按日")),
+                        (1, crate::i18n::tr("按周")),
+                        (2, crate::i18n::tr("按月")),
+                    ];
+                    Segmented::new("native-usage-period", &mut period, &options)
+                        .full_width(true)
+                        .show(ui);
+                });
+            });
+            let select_width = if narrow { ui.available_width() } else { 240.0 };
+            ui.vertical(|ui| {
+                ui.set_width(select_width);
+                field(ui, theme, crate::i18n::tr("项目"), "", |ui| {
+                    let mut options: Vec<(String, String)> =
+                        vec![(String::new(), crate::i18n::tr("全部项目").to_owned())];
+                    options.extend(
+                        projects
                             .iter()
-                            .map(|(id, name)| (id.clone(), name.as_str()))
-                            .collect();
-                        Select::new("native-usage-project", &mut project, &refs)
-                            .width(ui.available_width())
-                            .show(ui);
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::Vec2::new(if narrow { ui.available_width() } else { 240.0 }, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    field(ui, theme, crate::i18n::tr("模型"), "", |ui| {
-                        let mut options: Vec<(String, String)> =
-                            vec![(String::new(), crate::i18n::tr("全部模型").to_owned())];
-                        options.extend(models.iter().map(|row| {
-                            let label = if row.model.is_empty() {
-                                row.ref_id.clone()
-                            } else {
-                                row.model.clone()
-                            };
-                            (label.clone(), label)
-                        }));
-                        let refs: Vec<(String, &str)> = options
-                            .iter()
-                            .map(|(id, name)| (id.clone(), name.as_str()))
-                            .collect();
-                        Select::new("native-usage-model", &mut model, &refs)
-                            .width(ui.available_width())
-                            .show(ui);
-                    });
-                },
-            );
+                            .map(|project| (project.id.clone(), project.name.clone())),
+                    );
+                    let refs: Vec<(String, &str)> = options
+                        .iter()
+                        .map(|(id, name)| (id.clone(), name.as_str()))
+                        .collect();
+                    Select::new("native-usage-project", &mut project, &refs)
+                        .width(ui.available_width())
+                        .show(ui);
+                });
+            });
+            let select_width = if narrow { ui.available_width() } else { 240.0 };
+            ui.vertical(|ui| {
+                ui.set_width(select_width);
+                field(ui, theme, crate::i18n::tr("模型"), "", |ui| {
+                    let mut options: Vec<(String, String)> =
+                        vec![(String::new(), crate::i18n::tr("全部模型").to_owned())];
+                    options.extend(models.iter().map(|row| {
+                        let label = if row.model.is_empty() {
+                            row.ref_id.clone()
+                        } else {
+                            row.model.clone()
+                        };
+                        (label.clone(), label)
+                    }));
+                    let refs: Vec<(String, &str)> = options
+                        .iter()
+                        .map(|(id, name)| (id.clone(), name.as_str()))
+                        .collect();
+                    Select::new("native-usage-model", &mut model, &refs)
+                        .width(ui.available_width())
+                        .show(ui);
+                });
+            });
         });
         self.period = period;
         self.project = project;
