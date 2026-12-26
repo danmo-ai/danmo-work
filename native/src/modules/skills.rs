@@ -5,8 +5,8 @@ use danmo_ui::prelude::*;
 
 use super::dto::{Skill, SkillFile};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, group_label, list_empty, list_row, page_shell,
-    section, split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, group_label, list_empty, list_row,
+    page_shell_split, section, split_page, Module, ModuleCtx, Remote,
 };
 
 /// The file editor dialog: create a resource file or edit an existing one.
@@ -146,7 +146,7 @@ impl SkillsModule {
         let mut filter_input = self.filter.clone();
         let back = std::cell::Cell::new(false);
         let theme = ctx.theme;
-        page_shell(
+        page_shell_split(
             ui,
             theme,
             Module::Skills.icon(),

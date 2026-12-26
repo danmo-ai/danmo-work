@@ -6,8 +6,8 @@ use danmo_ui::prelude::*;
 use super::dto::Automation;
 use super::{
     bottom_bar, detail_empty, detail_header, field, format_timestamp, list_empty, list_header,
-    list_row, page_shell, section, setting_row, setting_toggle, split_page, Module, ModuleCtx,
-    Remote,
+    list_row, page_shell_split, section, setting_row, setting_toggle, split_page, Module,
+    ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -60,7 +60,7 @@ impl AutomationsModule {
         let mut filter = self.filter;
         let back = std::cell::Cell::new(false);
         let theme = ctx.theme;
-        page_shell(
+        page_shell_split(
             ui,
             theme,
             Module::Automations.icon(),

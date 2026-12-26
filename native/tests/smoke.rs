@@ -2532,7 +2532,7 @@ fn english_locale_buttons_are_translated() {
 }
 
 #[test]
-fn theme_picker_supports_keyboard() {
+fn appearance_keeps_scheme_without_theme_catalog() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
     app.borrow_mut()
@@ -2542,61 +2542,12 @@ fn theme_picker_supports_keyboard() {
     harness.run_steps(4);
     harness.get_by_label("外观").click_accesskit();
     harness.run_steps(3);
-    harness
-        .get_by_role_and_label(egui::Role::ComboBox, "主题")
-        .focus();
-    harness.run_steps(1);
-    harness.key_press(egui::Key::Enter);
-    harness.run_steps(2);
-    assert!(harness.query_all_by_label("搜索主题").next().is_some());
-    harness.key_press(egui::Key::Escape);
-    harness.run_steps(2);
+    assert!(harness.query_all_by_label("配色方案").next().is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ComboBox, "主题")
+        .next()
+        .is_none());
     assert!(harness.query_all_by_label("搜索主题").next().is_none());
-}
-
-#[test]
-fn theme_picker_layout_remains_stable() {
-    let (mut harness, app) = harness_with_size([2000.0, 1255.0]);
-    harness.run_steps(4);
-    app.borrow_mut()
-        .as_mut()
-        .unwrap()
-        .open_module(danmo_work_native::modules::Module::Settings);
-    harness.run_steps(4);
-    harness.get_by_label("外观").click_accesskit();
-    harness.run_steps(3);
-    harness
-        .get_by_role_and_label(egui::Role::ComboBox, "主题")
-        .click_accesskit();
-    harness.run_steps(3);
-
-    let search_rect = harness.get_by_label("搜索主题").rect();
-    let first_theme = danmo_ui::all_themes()
-        .first()
-        .map(|info| info.name)
-        .expect("bundled themes");
-    let first_row_rect = harness
-        .get_by_role_and_label(egui::Role::RadioButton, first_theme)
-        .rect();
-    assert!(
-        first_row_rect.top() - search_rect.bottom() < 20.0,
-        "theme list should start directly below search: search={search_rect:?}, first row={first_row_rect:?}"
-    );
-    for step in 0..12 {
-        harness.step();
-        assert_eq!(
-            harness.get_by_label("搜索主题").rect(),
-            search_rect,
-            "theme popup moved at step {step}"
-        );
-        assert_eq!(
-            harness
-                .get_by_role_and_label(egui::Role::RadioButton, first_theme)
-                .rect(),
-            first_row_rect,
-            "theme option moved at step {step}"
-        );
-    }
 }
 
 #[test]

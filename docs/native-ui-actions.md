@@ -45,6 +45,6 @@
   - 24px 图标按钮必须使用 `row_action`/`row_danger`；
   - `bottom_bar` 内不得出现 `ControlSize::Small`；
   - 所有 UI 使用的 `t!/tr` 键必须在 `i18n.rs` 有英文条目。
-- `cargo test --manifest-path native/Cargo.toml`：含英文 locale 按钮断言、主题选择器键盘断言、提供商删除确认断言。
+- `cargo test --manifest-path native/Cargo.toml`：含英文 locale 按钮断言、外观页只保留配色方案断言、提供商删除确认断言。
 - 视觉：渲染 `native/tests/preview.rs` 的非 live 预览并检查；本轮已核对主界面、设置、审批与模块预览。
 - 改 `danmo-ui` 后另跑其 fmt/clippy/tests、a11y golden、`kit_diff`（ignored）与 wasm check。

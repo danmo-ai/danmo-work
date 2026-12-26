@@ -6,8 +6,8 @@ use danmo_ui::prelude::*;
 
 use super::dto::{KnowledgeBase, KnowledgeDoc};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, list_empty, list_header, list_row, page_shell,
-    section, split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, list_empty, list_header, list_row,
+    page_shell_split, section, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -99,7 +99,7 @@ impl KnowledgeModule {
         let mut kb_select = kb.clone().unwrap_or_default();
         let back = std::cell::Cell::new(false);
         let theme = ctx.theme;
-        page_shell(
+        page_shell_split(
             ui,
             theme,
             Module::Knowledge.icon(),

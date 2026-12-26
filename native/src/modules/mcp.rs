@@ -5,8 +5,8 @@ use danmo_ui::prelude::*;
 
 use super::dto::{McpServer, McpTool};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell, section,
-    setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell_split,
+    section, setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -113,7 +113,7 @@ impl McpModule {
         let mut refresh_list = false;
         let mut market = self.market_tab;
         let theme = ctx.theme;
-        page_shell(
+        page_shell_split(
             ui,
             theme,
             Module::Mcp.icon(),

@@ -525,16 +525,6 @@ fn preview_settings() {
         .join("../out/run/preview-native-settings-appearance.png");
     image.save(&path).expect("save appearance preview");
     println!("wrote {}", path.display());
-
-    harness
-        .get_by_role_and_label(egui::Role::ComboBox, "主题")
-        .click_accesskit();
-    harness.run_steps(3);
-    let image = harness.render().expect("render theme picker");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../out/run/preview-native-theme-picker.png");
-    image.save(&path).expect("save theme picker preview");
-    println!("wrote {}", path.display());
 }
 
 #[test]

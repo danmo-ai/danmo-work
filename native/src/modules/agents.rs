@@ -6,8 +6,8 @@ use danmo_ui::widgets::Spinner;
 
 use super::dto::{KnowledgeBase, Skill};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, group_label, list_header, list_row, page_shell,
-    section, setting_toggle, split_page, truncate, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, group_label, list_header, list_row,
+    page_shell_split, section, setting_toggle, split_page, truncate, Module, ModuleCtx, Remote,
 };
 use crate::api::{AgentDto, ToolBinding};
 
@@ -78,7 +78,7 @@ impl AgentsModule {
         let selected_id = self.selected.clone();
         let back = std::cell::Cell::new(false);
         let theme = ctx.theme;
-        page_shell(
+        page_shell_split(
             ui,
             theme,
             Module::Workers.icon(),
