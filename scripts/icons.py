@@ -2,11 +2,16 @@
 """Build native desktop icons from scripts/icon_master.png.
 
 Usage (from repo root):
-  python3 scripts/icons.py              # slice master → native/packaging/icons
+  python3 scripts/icons.py              # slice master -> native/packaging/icons
   python3 scripts/icons.py --regenerate # redraw master, then slice
 
 PNG and ICO are written on every platform. macOS .icns needs `iconutil`
 and is skipped with a warning when that tool is missing. Pillow is required.
+
+Design (modern productivity-tool style): a single geometric "D" monogram
+(Danmo) with a four-point spark in its counter (the AI agent), on a macOS
+continuous-curvature squircle with a soft drop shadow. Palette is the app's
+system blue (light #007AFF / dark #0A84FF), not the old indigo network motif.
 """
 from __future__ import annotations
 
@@ -25,81 +30,127 @@ MASTER = os.path.join(SCRIPT_DIR, "icon_master.png")
 ICON_DIR = os.path.join(SCRIPT_DIR, "..", "native", "packaging", "icons")
 SIZE = 1024
 
+# Squircle / glyph tuning.
+SQUIRCLE_HALF = 412          # 824px artwork centred in the 1024 canvas
+SQUIRCLE_N = 5.0             # superellipse exponent (Apple-like curvature)
+GLYPH_SCALE = 1.18
+GRAD_TOP = (61, 139, 255)
+GRAD_BOTTOM = (10, 108, 255)
+D_COLOR = (255, 255, 255, 255)
+SPARK_COLOR = (18, 112, 255, 255)
+
+
+def _squircle_mask(size: int = SIZE) -> Image.Image:
+    cx = cy = size / 2
+    a = SQUIRCLE_HALF
+    n = SQUIRCLE_N
+    pts = []
+    for i in range(720):
+        t = 2 * math.pi * i / 720
+        c, s = math.cos(t), math.sin(t)
+        pts.append(
+            (
+                cx + a * math.copysign(abs(c) ** (2.0 / n), c),
+                cy + a * math.copysign(abs(s) ** (2.0 / n), s),
+            )
+        )
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).polygon(pts, fill=255)
+    return mask
+
+
+def _vertical_gradient(size: int, top: tuple, bottom: tuple) -> Image.Image:
+    grad = Image.new("RGB", (size, size))
+    d = ImageDraw.Draw(grad)
+    for y in range(size):
+        t = y / size
+        d.line(
+            [(0, y), (size - 1, y)],
+            fill=tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)),
+        )
+    return grad.convert("RGBA")
+
+
+def _d_geometry() -> tuple:
+    cx = cy = SIZE / 2
+    height = 480 * GLYPH_SCALE
+    radius = height / 2
+    thick = 96 * GLYPH_SCALE
+    straight = 150 * GLYPH_SCALE
+    width = straight + radius
+    x0 = cx - width / 2
+    xc = x0 + straight
+    y0 = cy - radius
+    y1 = cy + radius
+    return radius, thick, x0, xc, y0, y1
+
+
+def _d_mask() -> Image.Image:
+    radius, thick, x0, xc, y0, y1 = _d_geometry()
+    cy = SIZE / 2
+    solid = Image.new("L", (SIZE, SIZE), 0)
+    sd = ImageDraw.Draw(solid)
+    sd.rounded_rectangle([x0, y0, xc + 44 * GLYPH_SCALE, y1], radius=44 * GLYPH_SCALE, fill=255)
+    sd.pieslice([xc - radius, cy - radius, xc + radius, cy + radius], -90, 90, fill=255)
+    hole = Image.new("L", (SIZE, SIZE), 0)
+    hd = ImageDraw.Draw(hole)
+    hd.rounded_rectangle(
+        [x0 + thick, y0 + thick, xc + 20 * GLYPH_SCALE, y1 - thick],
+        radius=20 * GLYPH_SCALE,
+        fill=255,
+    )
+    r2 = radius - thick
+    hd.pieslice([xc - r2, cy - r2, xc + r2, cy + r2], -90, 90, fill=255)
+    return Image.composite(solid, Image.new("L", (SIZE, SIZE), 0), hole)
+
+
+def _draw_spark(layer: Image.Image) -> None:
+    radius, thick, x0, xc, _y0, _y1 = _d_geometry()
+    cy = SIZE / 2
+    scx = ((x0 + thick) + (xc + radius - thick)) / 2
+    ro = 64 * GLYPH_SCALE
+    ri = 17 * GLYPH_SCALE
+    pts = []
+    for k in range(8):
+        ang = -math.pi / 2 + k * math.pi / 4
+        rr = ro if k % 2 == 0 else ri
+        pts.append((scx + rr * math.cos(ang), cy + rr * math.sin(ang)))
+    ImageDraw.Draw(layer).polygon(pts, fill=SPARK_COLOR)
+
 
 def generate_master(path: str) -> None:
-    bg = Image.new("RGBA", (SIZE, SIZE))
-    bd = ImageDraw.Draw(bg)
-    for y in range(SIZE):
-        t = y / SIZE
-        bd.line(
-            [(0, y), (SIZE - 1, y)],
-            fill=(int(30 + 30 * t), int(18 + 15 * t), int(110 + 70 * t), 255),
-        )
+    cx = cy = SIZE // 2
+    mask = _squircle_mask()
+    img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
 
-    warm = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    wd = ImageDraw.Draw(warm)
-    for x in range(0, SIZE, 2):
-        s = x / SIZE
-        wd.line([(x, 0), (x, SIZE - 1)], fill=(int(50 * s), int(20 * s), int(40 * (1 - s)), 55))
-    bg = Image.alpha_composite(bg, warm)
+    # Soft drop shadow so the icon sits naturally in the Dock / taskbar.
+    shadow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    shadow.paste((8, 12, 28, 80), (0, 0), mask)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(24))
+    shifted = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    shifted.paste(shadow, (0, 16), shadow)
+    img = Image.alpha_composite(img, shifted)
 
-    glow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    c1 = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
-    ImageDraw.Draw(c1).ellipse([0, 0, 599, 599], fill=(255, 130, 60, 22))
-    c1 = c1.filter(ImageFilter.GaussianBlur(80))
-    glow.paste(c1, (SIZE - 400, -150), c1)
-    c2 = Image.new("RGBA", (500, 500), (0, 0, 0, 0))
-    ImageDraw.Draw(c2).ellipse([0, 0, 499, 499], fill=(60, 190, 255, 18))
-    c2 = c2.filter(ImageFilter.GaussianBlur(70))
-    glow.paste(c2, (-80, SIZE - 350), c2)
-    img = Image.alpha_composite(bg, glow)
+    # Blue gradient body clipped to the squircle.
+    img.paste(_vertical_gradient(SIZE, GRAD_TOP, GRAD_BOTTOM), (0, 0), mask)
 
-    cx, cy = SIZE // 2, SIZE // 2
-    main_r = 130
-    orbit_r = 68
-    orbit_dist = 245
+    # Gentle top inner highlight for a touch of depth.
+    hl = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    ImageDraw.Draw(hl).ellipse([cx - 560, cy - 760, cx + 560, cy - 180], fill=(255, 255, 255, 26))
+    hl = hl.filter(ImageFilter.GaussianBlur(60))
+    hl_clip = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    hl_clip.paste(hl, (0, 0), mask)
+    img = Image.alpha_composite(img, hl_clip)
 
-    lines = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(lines)
-    for angle_deg in [90, 210, 330]:
-        a = math.radians(angle_deg)
-        ox = cx + int(orbit_dist * math.cos(a))
-        oy = cy - int(orbit_dist * math.sin(a))
-        ld.line([(cx, cy), (ox, oy)], fill=(255, 255, 255, 35), width=14)
-    lines = lines.filter(ImageFilter.GaussianBlur(4))
-    img = Image.alpha_composite(img, lines)
+    # White "D" monogram.
+    d_layer = Image.new("RGBA", (SIZE, SIZE), D_COLOR)
+    img.paste(d_layer, (0, 0), _d_mask())
 
-    def draw_node(base: Image.Image, bx: int, by: int, radius: int, color: tuple[int, int, int, int]) -> None:
-        d = ImageDraw.Draw(base)
-        for ring in range(radius + 40, radius, -3):
-            t = (ring - radius) / 40
-            alpha = int(30 * (1 - t) ** 2)
-            d.ellipse([bx - ring, by - ring, bx + ring, by + ring], fill=color[:3] + (alpha,))
-        d.ellipse([bx - radius, by - radius, bx + radius, by + radius], fill=color)
-        hl_r = int(radius * 0.3)
-        hlx = bx - int(radius * 0.25)
-        hly = by - int(radius * 0.3)
-        d.ellipse([hlx - hl_r, hly - hl_r, hlx + hl_r, hly + hl_r], fill=(255, 255, 255, 55))
-        d.ellipse(
-            [hlx - hl_r - 5, hly - hl_r - 5, hlx + hl_r + 5, hly + hl_r + 5],
-            fill=(255, 255, 255, 15),
-        )
+    # Blue spark punched into the counter.
+    spark_layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    _draw_spark(spark_layer)
+    img = Image.alpha_composite(img, spark_layer)
 
-    draw_node(img, cx, cy, main_r, (225, 235, 255, 255))
-    node_colors = [
-        (255, 155, 85, 255),
-        (90, 215, 195, 255),
-        (195, 135, 255, 255),
-    ]
-    for i, angle_deg in enumerate([90, 210, 330]):
-        a = math.radians(angle_deg)
-        ox = cx + int(orbit_dist * math.cos(a))
-        oy = cy - int(orbit_dist * math.sin(a))
-        draw_node(img, ox, oy, orbit_r, node_colors[i])
-
-    mask = Image.new("L", (SIZE, SIZE), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, SIZE - 1, SIZE - 1], radius=int(SIZE * 0.22), fill=255)
-    img.putalpha(mask)
     img.save(path, "PNG")
     print(f"Saved {path}")
 
