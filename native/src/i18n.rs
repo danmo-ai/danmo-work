@@ -1480,6 +1480,8 @@ const EN: &[(&str, &str)] = &[
     ("一句话说明它什么时候该用。", "One sentence describing when to use it."),
     ("不可用", "Unavailable"),
     ("主题：夜蓝", "Theme: Night Blue"),
+    ("主题：{name} · 浅色", "Theme: {name} · Light"),
+    ("主题：{name} · 深色", "Theme: {name} · Dark"),
     ("主题：石墨蓝 · 浅色", "Theme: Graphite Blue · Light"),
     ("主题：石墨蓝 · 深色", "Theme: Graphite Blue · Dark"),
     ("主题：雾灰青", "Theme: Fog Teal"),

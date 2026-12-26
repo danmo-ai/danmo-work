@@ -1249,10 +1249,36 @@ impl NativeApp {
             .register(Command::new("native.inspector", t!("切换检查器")).category(t!("视图")))
             .register(Command::new("theme.toggle", t!("切换深色 / 浅色主题")).category(t!("外观")))
             .register(
-                Command::new("theme.default-dark", t!("主题：石墨蓝 · 深色")).category(t!("外观")),
+                Command::new(
+                    "theme.default-dark",
+                    crate::i18n::fill(
+                        t!("主题：{name} · 深色"),
+                        &[(
+                            "name",
+                            theme_info(DEFAULT_THEME)
+                                .map(|info| info.name)
+                                .unwrap_or(DEFAULT_THEME)
+                                .to_owned(),
+                        )],
+                    ),
+                )
+                .category(t!("外观")),
             )
             .register(
-                Command::new("theme.default-light", t!("主题：石墨蓝 · 浅色")).category(t!("外观")),
+                Command::new(
+                    "theme.default-light",
+                    crate::i18n::fill(
+                        t!("主题：{name} · 浅色"),
+                        &[(
+                            "name",
+                            theme_info(DEFAULT_THEME)
+                                .map(|info| info.name)
+                                .unwrap_or(DEFAULT_THEME)
+                                .to_owned(),
+                        )],
+                    ),
+                )
+                .category(t!("外观")),
             )
             .register(Command::new("theme.fog-teal", t!("主题：雾灰青")).category(t!("外观")))
             .register(Command::new("theme.night-blue", t!("主题：夜蓝")).category(t!("外观")))
@@ -5248,7 +5274,7 @@ impl NativeApp {
             .default_size(panel_width)
             .min_size(panel_min)
             .max_size(panel_max)
-            .frame(shell_column(palette.bg_base));
+            .frame(shell_column(palette.bg_elevated));
             right_panel.show_collapsible(root, &mut panel_open, |ui| {
                 let mut activate = None;
                 let mut close = None;
@@ -5984,6 +6010,7 @@ impl NativeApp {
                                                         self.browser_live.status.title.clone()
                                                     };
                                                 if StatusChip::new(t!("浏览器活动中"))
+                                                    .tone(Tone::Neutral)
                                                     .pulse(true)
                                                     .meta(&page)
                                                     .actionable(true)
@@ -6007,6 +6034,7 @@ impl NativeApp {
                                                     })
                                                     .unwrap_or_default();
                                                 if StatusChip::new(t!("Computer 活动中"))
+                                                    .tone(Tone::Neutral)
                                                     .pulse(true)
                                                     .meta(&geometry)
                                                     .actionable(true)
@@ -6036,6 +6064,7 @@ impl NativeApp {
                                                             current.content
                                                         );
                                                         if StatusChip::new(t!("当前步骤"))
+                                                            .tone(Tone::Neutral)
                                                             .meta(&meta)
                                                             .actionable(true)
                                                             .show(ui)
@@ -8002,7 +8031,7 @@ impl NativeApp {
                 }
                 if running_turn.is_none() {
                     if let Some(turn) = resumable.clone() {
-                        if Button::primary(t!("继续运行"))
+                        if Button::new(t!("继续运行"))
                             .icon(Icon::Play)
                             .size(ControlSize::Small)
                             .enabled(!self.turn_busy)
@@ -9125,7 +9154,7 @@ impl NativeApp {
                 .is_some_and(|latest| latest.id == turn_id)
                 && matches!(status, "failed" | "error" | "cancelled" | "canceled");
             if resumable
-                && Button::primary(t!("继续运行"))
+                && Button::new(t!("继续运行"))
                     .icon(Icon::Play)
                     .size(ControlSize::Small)
                     .enabled(!self.turn_busy)
@@ -15930,7 +15959,7 @@ impl NativeApp {
                 let preview_max = (full.height() * 0.3).clamp(160.0, 260.0);
                 egui::Frame::new()
                     .fill(theme.palette.bg_base)
-                    .stroke(Stroke::new(1.0, theme.palette.border_hairline))
+                    .stroke(Stroke::new(1.0, theme.palette.border))
                     .corner_radius(egui::CornerRadius::same(theme.radius.card))
                     .inner_margin(Margin::symmetric(14, 12))
                     .show(ui, |ui| {
