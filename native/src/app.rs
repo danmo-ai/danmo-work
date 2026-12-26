@@ -4219,11 +4219,6 @@ impl NativeApp {
                 }
             });
         });
-        header.painter().hline(
-            rect.x_range(),
-            rect.bottom(),
-            Stroke::new(1.0, theme.palette.border_hairline),
-        );
         if let Some(command) = window_action {
             ui.ctx().send_viewport_cmd(command);
         }
@@ -5401,109 +5396,119 @@ impl NativeApp {
             .default_size(panel_width)
             .min_size(panel_min)
             .max_size(panel_max)
-            .frame(shell_column(palette.bg_elevated));
+            .frame(
+                WorkspacePane::new()
+                    .column(true)
+                    .fill(palette.bg_elevated)
+                    .padding(8, 0)
+                    .frame(&theme),
+            );
             right_panel.show_collapsible(root, &mut panel_open, |ui| {
                 let mut activate = None;
                 let mut close = None;
                 let mut add = None;
                 let mut toggle_maximize = false;
-                ui.horizontal(|ui| {
-                    let open = self.right_tabs.clone();
-                    // Scrolls only when the open tabs exceed the strip; + and
-                    // maximize stay pinned right.
-                    let tabs_max = (ui.available_width() - 112.0).max(120.0);
-                    ScrollArea::horizontal()
-                        .id_salt("native-right-tabs")
-                        .max_width(tabs_max)
-                        .max_height(30.0)
-                        .auto_shrink([true, false])
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for tab in &open {
-                                    let label = right_tab_label(*tab);
-                                    let active = self.right_tab == *tab;
-                                    let count = self.right_tab_count(*tab);
-                                    let trailing = if count > 0 {
-                                        Some(count.to_string())
-                                    } else {
-                                        None
-                                    };
-                                    let chip = tab_chip(
-                                        ui,
-                                        &theme,
-                                        active,
-                                        label,
-                                        TabMark::Icon(right_tab_icon(*tab)),
-                                        trailing,
-                                        t!("关闭面板"),
-                                        true,
-                                        TabStyle::Panel,
-                                    );
-                                    if chip.clicked {
-                                        activate = Some(*tab);
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(ui.available_width(), Self::titlebar_height()),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let open = self.right_tabs.clone();
+                        // Scrolls only when the open tabs exceed the strip; + and
+                        // maximize stay pinned right.
+                        let tabs_max = (ui.available_width() - 112.0).max(120.0);
+                        ScrollArea::horizontal()
+                            .id_salt("native-right-tabs")
+                            .max_width(tabs_max)
+                            .max_height(30.0)
+                            .auto_shrink([true, false])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for tab in &open {
+                                        let label = right_tab_label(*tab);
+                                        let active = self.right_tab == *tab;
+                                        let count = self.right_tab_count(*tab);
+                                        let trailing = if count > 0 {
+                                            Some(count.to_string())
+                                        } else {
+                                            None
+                                        };
+                                        let chip = tab_chip(
+                                            ui,
+                                            &theme,
+                                            active,
+                                            label,
+                                            TabMark::Icon(right_tab_icon(*tab)),
+                                            trailing,
+                                            t!("关闭面板"),
+                                            true,
+                                            TabStyle::Panel,
+                                        );
+                                        if chip.clicked {
+                                            activate = Some(*tab);
+                                        }
+                                        if chip.closed {
+                                            close = Some(*tab);
+                                        }
                                     }
-                                    if chip.closed {
-                                        close = Some(*tab);
+                                });
+                            });
+                        MenuButton::new(t!("打开面板"))
+                            .icon(Icon::Plus)
+                            .icon_only(true)
+                            .width(196.0)
+                            .show(ui, |ui| {
+                                for tab in [
+                                    TAB_PLAN,
+                                    TAB_FILES,
+                                    TAB_MEMORY,
+                                    TAB_TABLES,
+                                    TAB_CHANGES,
+                                    TAB_TERMINAL,
+                                    TAB_BROWSER,
+                                    TAB_TRAJECTORY,
+                                    TAB_INSPECTOR,
+                                ] {
+                                    let label = right_tab_label(tab);
+                                    let text = if self.right_tabs.contains(&tab) {
+                                        format!("{label} ·")
+                                    } else {
+                                        label.to_owned()
+                                    };
+                                    if menu_item(
+                                        ui,
+                                        text.as_str(),
+                                        Some(right_tab_icon(tab)),
+                                        None,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        add = Some(tab);
                                     }
                                 }
                             });
-                        });
-                    MenuButton::new(t!("打开面板"))
-                        .icon(Icon::Plus)
-                        .icon_only(true)
-                        .width(196.0)
-                        .show(ui, |ui| {
-                            for tab in [
-                                TAB_PLAN,
-                                TAB_FILES,
-                                TAB_MEMORY,
-                                TAB_TABLES,
-                                TAB_CHANGES,
-                                TAB_TERMINAL,
-                                TAB_BROWSER,
-                                TAB_TRAJECTORY,
-                                TAB_INSPECTOR,
-                            ] {
-                                let label = right_tab_label(tab);
-                                let text = if self.right_tabs.contains(&tab) {
-                                    format!("{label} ·")
-                                } else {
-                                    label.to_owned()
-                                };
-                                if menu_item(
-                                    ui,
-                                    text.as_str(),
-                                    Some(right_tab_icon(tab)),
-                                    None,
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    add = Some(tab);
-                                }
-                            }
-                        });
-                    if IconButton::new(
-                        if self.right_maximized {
-                            Icon::FitWindow
-                        } else {
-                            Icon::ActualSize
-                        },
-                        if self.right_maximized {
-                            t!("还原面板")
-                        } else {
-                            t!("最大化面板")
-                        },
-                    )
-                    .size(ControlSize::Medium)
-                    .selected(self.right_maximized)
-                    .shortcut(Keybinding::key(egui::Key::M).command().shift())
-                    .show(ui)
-                    .clicked()
-                    {
-                        toggle_maximize = true;
-                    }
-                });
+                        if IconButton::new(
+                            if self.right_maximized {
+                                Icon::FitWindow
+                            } else {
+                                Icon::ActualSize
+                            },
+                            if self.right_maximized {
+                                t!("还原面板")
+                            } else {
+                                t!("最大化面板")
+                            },
+                        )
+                        .size(ControlSize::Medium)
+                        .selected(self.right_maximized)
+                        .shortcut(Keybinding::key(egui::Key::M).command().shift())
+                        .show(ui)
+                        .clicked()
+                        {
+                            toggle_maximize = true;
+                        }
+                    },
+                );
                 if let Some(tab) = activate {
                     self.open_right_tab(tab);
                 }
@@ -5516,35 +5521,37 @@ impl NativeApp {
                 if toggle_maximize {
                     self.right_maximized = !self.right_maximized;
                 }
-                ui.add_space(6.0);
                 horizontal_hairline(ui, palette.border_hairline);
-                ui.add_space(8.0);
-                if !self.right_tabs.contains(&self.right_tab) {
-                    EmptyState::new(Icon::PanelRight, t!("还没有打开的面板"))
-                        .description(t!("点击 + 添加面板"))
-                        .show(ui);
-                    return;
-                }
-                let plan_doc = self.plan_doc_resolved();
-                if self.right_tab == TAB_PLAN {
-                    plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
-                } else if self.right_tab == TAB_FILES {
-                    file_action = self.file_panel(ui, &theme);
-                } else if self.right_tab == TAB_MEMORY {
-                    self.memory_panel(ui, &theme);
-                } else if self.right_tab == TAB_TABLES {
-                    self.tables_panel(ui, &theme);
-                } else if self.right_tab == TAB_CHANGES {
-                    changes_action = self.changes_panel(ui, &theme);
-                } else if self.right_tab == TAB_TERMINAL {
-                    self.terminal_panel(ui, &theme);
-                } else if self.right_tab == TAB_TRAJECTORY {
-                    self.trajectory_panel(ui, &theme);
-                } else if self.right_tab == TAB_BROWSER {
-                    self.web_panel(ui);
-                } else {
-                    pending_action = self.inspector_panel(ui, &theme);
-                }
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(0, 8))
+                    .show(ui, |ui| {
+                        if !self.right_tabs.contains(&self.right_tab) {
+                            EmptyState::new(Icon::PanelRight, t!("还没有打开的面板"))
+                                .description(t!("点击 + 添加面板"))
+                                .show(ui);
+                            return;
+                        }
+                        let plan_doc = self.plan_doc_resolved();
+                        if self.right_tab == TAB_PLAN {
+                            plan_prefill = self.plan_panel(ui, &theme, plan_doc.as_ref());
+                        } else if self.right_tab == TAB_FILES {
+                            file_action = self.file_panel(ui, &theme);
+                        } else if self.right_tab == TAB_MEMORY {
+                            self.memory_panel(ui, &theme);
+                        } else if self.right_tab == TAB_TABLES {
+                            self.tables_panel(ui, &theme);
+                        } else if self.right_tab == TAB_CHANGES {
+                            changes_action = self.changes_panel(ui, &theme);
+                        } else if self.right_tab == TAB_TERMINAL {
+                            self.terminal_panel(ui, &theme);
+                        } else if self.right_tab == TAB_TRAJECTORY {
+                            self.trajectory_panel(ui, &theme);
+                        } else if self.right_tab == TAB_BROWSER {
+                            self.web_panel(ui);
+                        } else {
+                            pending_action = self.inspector_panel(ui, &theme);
+                        }
+                    });
             });
             if panel_fits {
                 self.inspector_open = panel_open;
