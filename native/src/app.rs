@@ -119,25 +119,31 @@ fn panel_floor(tab: usize) -> f32 {
 }
 
 /// Sidebar create action: same 30pt row, icon and hover wash as a project header.
-fn rail_action_row(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> egui::Response {
+fn rail_action_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: Icon,
+    label: &str,
+    active: bool,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::Vec2::new(ui.available_width(), 30.0),
         egui::Sense::click(),
     );
     let hovered = response.hovered();
-    if hovered {
+    if hovered || active {
         ui.painter().rect_filled(
             rect,
             egui::CornerRadius::same(theme.radius.button),
             theme.palette.surface_inset_hover,
         );
     }
-    let icon_color = if hovered {
+    let icon_color = if hovered || active {
         theme.palette.label_primary
     } else {
         theme.palette.label_tertiary
     };
-    let text_color = if hovered {
+    let text_color = if hovered || active {
         theme.palette.label_primary
     } else {
         theme.palette.label_secondary
@@ -4831,27 +4837,36 @@ impl NativeApp {
                             .id;
                         self.sidebar_search_id = Some(search_id);
                         ui.add_space(8.0);
-                        if rail_action_row(ui, &theme, Icon::Plus, t!("新建会话")).clicked() {
+                        if rail_action_row(ui, &theme, Icon::Plus, t!("新建会话"), false).clicked()
+                        {
                             new_session_request = Some(None);
                         }
                         ui.add_space(2.0);
-                        if rail_action_row(ui, &theme, Icon::Folder, t!("新建项目")).clicked() {
+                        if rail_action_row(ui, &theme, Icon::Folder, t!("新建项目"), false)
+                            .clicked()
+                        {
                             new_project_click = true;
                         }
                         if new_project_click {
                             new_project_request = true;
                         }
-                        if self.network && !self.loading_sessions {
-                            let label = if self.show_archived_sessions {
-                                t!("返回会话")
-                            } else {
-                                t!("已归档会话")
-                            };
-                            if rail_action_row(ui, &theme, Icon::Folder, label).clicked() {
-                                self.show_archived_sessions = !self.show_archived_sessions;
-                                self.sessions.clear();
-                                self.refresh_sessions();
-                            }
+                        if self.network
+                            && !self.loading_sessions
+                            && rail_action_row(
+                                ui,
+                                &theme,
+                                Icon::Folder,
+                                t!("已归档会话"),
+                                self.show_archived_sessions,
+                            )
+                            .clicked()
+                        {
+                            self.show_archived_sessions = !self.show_archived_sessions;
+                            self.sessions.clear();
+                            self.compose_open = false;
+                            self.selected = None;
+                            self.open_module(Module::Sessions);
+                            self.refresh_sessions();
                         }
                         ui.add_space(6.0);
 
@@ -4870,14 +4885,36 @@ impl NativeApp {
                                     }
                                 } else if self.sessions.is_empty() {
                                     if self.show_archived_sessions {
-                                        Notice::warning(t!("没有已归档的会话")).show(ui);
+                                        ui.add_space(28.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new(t!("没有已归档的会话"))
+                                                    .font(theme.font_id(TextRole::Nav))
+                                                    .color(palette.label_secondary),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                RichText::new(t!("归档的会话会显示在这里"))
+                                                    .font(theme.font_id(TextRole::Caption))
+                                                    .color(palette.label_tertiary),
+                                            );
+                                            ui.add_space(8.0);
+                                            if Button::new(t!("刷新"))
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ControlSize::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                self.refresh_sessions();
+                                            }
+                                        });
                                     } else {
                                         Notice::warning(t!("还没有会话"))
                                             .body(t!("先创建一个会话。"))
                                             .show(ui);
-                                    }
-                                    if Button::primary(t!("刷新")).show(ui).clicked() {
-                                        self.refresh_sessions();
+                                        if Button::primary(t!("刷新")).show(ui).clicked() {
+                                            self.refresh_sessions();
+                                        }
                                     }
                                 } else {
                                     let filter = self.sidebar_filter.trim().to_lowercase();
@@ -5342,6 +5379,7 @@ impl NativeApp {
                             });
                         if let Some(project) = new_session_request.take() {
                             self.new_session(project);
+                            self.open_module(Module::Sessions);
                         }
                         let footer_rect = ui.available_rect_before_wrap();
                         ui.painter().hline(

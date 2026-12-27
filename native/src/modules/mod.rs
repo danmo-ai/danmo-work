@@ -674,11 +674,21 @@ pub fn split_page(
                 egui::Frame::new()
                     .inner_margin(egui::Margin {
                         left: PAGE_PAD as i8,
-                        right: PAGE_PAD as i8,
+                        right: 8,
                         top: 12,
                         bottom: 12,
                     })
                     .show(ui, |ui| {
+                        // Keep the floating scrollbar in the outer right margin
+                        // strip instead of drawing it over trailing buttons and
+                        // sliders; scrolled content reserves content_margin.right.
+                        ui.spacing_mut().scroll.content_margin = egui::Margin {
+                            left: 0,
+                            right: 16,
+                            top: 0,
+                            bottom: 0,
+                        };
+                        ui.spacing_mut().scroll.bar_outer_margin = 0.0;
                         ui.set_width(ui.available_width().max(0.0));
                         ui.set_min_height((height - 24.0).max(0.0));
                         right(ui);

@@ -1522,6 +1522,7 @@ const EN: &[(&str, &str)] = &[
     ("已归档会话", "Archived sessions"),
     ("返回会话", "Back to sessions"),
     ("没有已归档的会话", "No archived sessions"),
+    ("归档的会话会显示在这里", "Archived sessions will appear here"),
     ("取消归档", "Restore session"),
     ("已取消归档", "Session restored"),
     ("会话已归档", "Session archived"),
