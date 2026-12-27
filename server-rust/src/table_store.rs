@@ -24,6 +24,7 @@ pub struct TableRow {
     pub data: Map<String, Value>,
     pub created_at: String,
     pub updated_at: String,
+    pub revision: u64,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -49,10 +50,18 @@ pub enum TableStoreError {
     NotFound(String, String),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Conflict(String),
     #[error("table sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("table JSON error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TableWriteOptions {
+    pub merge: bool,
+    pub base_revision: Option<u64>,
 }
 
 pub struct TableStore {
@@ -73,8 +82,19 @@ impl TableStore {
     }
     fn init(conn: Connection) -> Result<Self, TableStoreError> {
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS store_rows (scope TEXT NOT NULL, scope_id TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(scope, scope_id, table_name, row_key));",
+            "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS store_rows (scope TEXT NOT NULL, scope_id TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope, scope_id, table_name, row_key));",
         )?;
+        let has_revision = conn
+            .prepare("PRAGMA table_info(store_rows)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == "revision");
+        if !has_revision {
+            conn.execute_batch(
+                "ALTER TABLE store_rows ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
+            )?;
+        }
         // Early Rust builds used a private table_rows/data_json schema. Move
         // those rows into Go's store_rows schema so both engines share one DB.
         let legacy_exists: bool = conn.query_row(
@@ -100,10 +120,53 @@ impl TableStore {
         data: Map<String, Value>,
         merge: bool,
     ) -> Result<TableRow, TableStoreError> {
+        self.upsert_cas(
+            scope,
+            scope_id,
+            table,
+            key,
+            data,
+            TableWriteOptions {
+                merge,
+                base_revision: None,
+            },
+        )
+    }
+
+    pub fn upsert_cas(
+        &self,
+        scope: &str,
+        scope_id: &str,
+        table: &str,
+        key: &str,
+        data: Map<String, Value>,
+        options: TableWriteOptions,
+    ) -> Result<TableRow, TableStoreError> {
+        let TableWriteOptions {
+            merge,
+            base_revision,
+        } = options;
         validate_scope(scope, scope_id)?;
         validate_table(table)?;
         validate_row_key(key)?;
-        let existing = self.get(scope, scope_id, table, key).ok();
+        let conn = self.conn.lock().expect("table store lock");
+        let existing = conn
+            .query_row(
+                "SELECT scope, scope_id, table_name, row_key, data, created_at, updated_at, revision FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3 AND row_key = ?4",
+                params![scope, scope_id, table, key],
+                row_from_sql,
+            )
+            .optional()?;
+        if let Some(expected) = base_revision {
+            let current = existing.as_ref().ok_or_else(|| {
+                TableStoreError::Conflict(format!("row changed or was deleted: {table}/{key}"))
+            })?;
+            if current.revision != expected {
+                return Err(TableStoreError::Conflict(format!(
+                    "row revision conflict: {table}/{key}"
+                )));
+            }
+        }
         let data = if merge {
             let mut merged = existing
                 .as_ref()
@@ -122,12 +185,14 @@ impl TableStore {
         }
         let timestamp = crate::product::now();
         let created_at = existing
-            .map(|row| row.created_at)
+            .as_ref()
+            .map(|row| row.created_at.clone())
             .unwrap_or_else(|| timestamp.clone());
-        self.conn.lock().expect("table store lock").execute(
-            "INSERT INTO store_rows(scope, scope_id, table_name, row_key, data, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(scope, scope_id, table_name, row_key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+        conn.execute(
+            "INSERT INTO store_rows(scope, scope_id, table_name, row_key, data, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1) ON CONFLICT(scope, scope_id, table_name, row_key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, revision = store_rows.revision + 1",
             params![scope, scope_id, table, key, serde_json::to_string(&data)?, created_at, timestamp],
         )?;
+        drop(conn);
         self.get(scope, scope_id, table, key)
     }
     pub fn get(
@@ -140,7 +205,7 @@ impl TableStore {
         validate_identity(scope, scope_id, table, key)?;
         let conn = self.conn.lock().expect("table store lock");
         conn.query_row(
-            "SELECT scope, scope_id, table_name, row_key, data, created_at, updated_at FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3 AND row_key = ?4",
+            "SELECT scope, scope_id, table_name, row_key, data, created_at, updated_at, revision FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3 AND row_key = ?4",
             params![scope, scope_id, table, key],
             row_from_sql,
         )
@@ -152,7 +217,7 @@ impl TableStore {
         validate_table(&query.table)?;
         let conn = self.conn.lock().expect("table store lock");
         let mut statement = conn.prepare(
-            "SELECT scope, scope_id, table_name, row_key, data, created_at, updated_at FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3",
+            "SELECT scope, scope_id, table_name, row_key, data, created_at, updated_at, revision FROM store_rows WHERE scope = ?1 AND scope_id = ?2 AND table_name = ?3",
         )?;
         let rows = statement.query_map(
             params![query.scope, query.scope_id, query.table],
@@ -266,7 +331,8 @@ impl ToolHandler for TableToolHandler {
                 vec!["scope", "table", "key", "data"],
                 json!({
                     "scope":{"type":"string","enum":["user","project","agent"]},"table":{"type":"string"},"key":{"type":"string"},
-                    "data":{"type":"object","additionalProperties":true},"mode":{"type":"string","enum":["replace","merge"]}
+                    "data":{"type":"object","additionalProperties":true},"mode":{"type":"string","enum":["replace","merge"]},
+                "baseRevision":{"type":"integer","minimum":1,"description":"Revision returned by table_get/table_query; required by revision-safe workflows before overwriting an existing row."}
                 }),
             ),
             TableOperation::Get | TableOperation::Delete => (
@@ -324,7 +390,17 @@ impl ToolHandler for TableToolHandler {
                 }
                 let row = self
                     .store
-                    .upsert(&scope, &scope_id, &table, &key, data, merge)
+                    .upsert_cas(
+                        &scope,
+                        &scope_id,
+                        &table,
+                        &key,
+                        data,
+                        TableWriteOptions {
+                            merge,
+                            base_revision: arguments.get("baseRevision").and_then(Value::as_u64),
+                        },
+                    )
                     .map_err(tool_error)?;
                 Value::Object(
                     [
@@ -337,6 +413,7 @@ impl ToolHandler for TableToolHandler {
                             json!(serde_json::to_vec(&row.data).unwrap_or_default().len()),
                         ),
                         ("mode".to_string(), json!(mode)),
+                        ("revision".to_string(), json!(row.revision)),
                     ]
                     .into_iter()
                     .collect(),
@@ -517,6 +594,7 @@ fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<TableRow> {
         })?,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
+        revision: row.get(7)?,
     })
 }
 fn format_table_updated_at(value: &str) -> String {
@@ -539,6 +617,7 @@ fn encode_tool_row(row: TableRow) -> Value {
         "key": row.key,
         "data": canonicalize(&Value::Object(row.data)),
         "updated_at": format_table_updated_at(&row.updated_at),
+        "revision": row.revision,
     })
 }
 fn canonicalize(value: &Value) -> Value {
@@ -631,10 +710,12 @@ fn validate_table(table: &str) -> Result<(), TableStoreError> {
     }
     let mut bytes = table.bytes();
     if !bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
+        || table.contains("..")
+        || table.ends_with('.')
     {
         return Err(TableStoreError::Invalid(
-            "table must match [a-z][a-z0-9_]{0,63}".into(),
+            "table must match [a-z][a-z0-9_.]{0,63} without empty segments".into(),
         ));
     }
     Ok(())
@@ -724,6 +805,51 @@ mod tests {
         );
         store.delete("project", "p1", "notes", "k1").unwrap();
         assert!(store.get("project", "p1", "notes", "k1").is_err());
+    }
+
+    #[test]
+    fn revisioned_plugin_rows_reject_stale_updates() {
+        let store = TableStore::in_memory().unwrap();
+        let created = store
+            .upsert_cas(
+                "project",
+                "p1",
+                "novel.chapters",
+                "chapter-1",
+                Map::from_iter([("title".into(), json!("One"))]),
+                TableWriteOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(created.revision, 1);
+        let stale = store
+            .upsert_cas(
+                "project",
+                "p1",
+                "novel.chapters",
+                "chapter-1",
+                Map::from_iter([("title".into(), json!("Stale"))]),
+                TableWriteOptions {
+                    base_revision: Some(99),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(stale, TableStoreError::Conflict(_)));
+        let updated = store
+            .upsert_cas(
+                "project",
+                "p1",
+                "novel.chapters",
+                "chapter-1",
+                Map::from_iter([("title".into(), json!("Two"))]),
+                TableWriteOptions {
+                    base_revision: Some(created.revision),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.data["title"], "Two");
     }
 
     #[test]

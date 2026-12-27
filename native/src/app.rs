@@ -2745,6 +2745,28 @@ impl NativeApp {
         }
     }
 
+    fn insert_workbench_message(&mut self, request: crate::modules::workbench::ComposerInsert) {
+        let same_project = self
+            .current()
+            .and_then(|session| session.project_id.as_deref())
+            == Some(request.project_id.as_str());
+        if !same_project {
+            self.new_session(Some(request.project_id));
+        }
+        if !self.draft.trim().is_empty() {
+            self.draft.push_str("\n\n");
+        }
+        self.draft.push_str(request.text.trim());
+        for skill in request.skills {
+            if !self.summon_skills.contains(&skill) {
+                self.summon_skills.push(skill);
+            }
+        }
+        self.open_module(Module::Sessions);
+        self.refocus_composer = true;
+        self.toasts.success(&self.ctx, t!("已添加到 Composer"));
+    }
+
     fn new_session(&mut self, project_id: Option<String>) {
         self.ensure_compose_defaults();
         let project_id = project_id
@@ -5321,72 +5343,81 @@ impl NativeApp {
                         if let Some(project) = new_session_request.take() {
                             self.new_session(project);
                         }
-                        ui.add_space(4.0);
-                        let (separator, _) = ui.allocate_exact_size(
-                            egui::Vec2::new(ui.available_width(), 1.0),
-                            egui::Sense::hover(),
-                        );
+                        let footer_rect = ui.available_rect_before_wrap();
                         ui.painter().hline(
-                            separator.x_range(),
-                            separator.center().y,
+                            footer_rect.x_range(),
+                            footer_rect.top(),
                             egui::Stroke::new(1.0, palette.border_hairline),
                         );
-                        ui.add_space(6.0);
                         let mut module_request: Option<Module> = None;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (avatar, _) = ui
-                                .allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
-                            ui.painter().rect_filled(
-                                avatar,
-                                egui::CornerRadius::same(6),
-                                palette.fill_muted,
-                            );
-                            let initial = ui.painter().layout_no_wrap(
-                                "N".to_owned(),
-                                theme.font_id(TextRole::Nav),
-                                palette.label_secondary,
-                            );
-                            ui.painter().galley(
-                                avatar.center() - initial.size() / 2.0,
-                                initial,
-                                palette.label_secondary,
-                            );
-                            Badge::new(format!("v{}", crate::updater::APP_VERSION))
-                                .bordered(false)
-                                .show(ui)
-                                .on_hover_text(format!(
-                                    "{}: v{}",
-                                    t!("当前版本"),
-                                    crate::updater::APP_VERSION
-                                ));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                // One entry point for every module; Settings sits
-                                // beside them, not apart.
-                                MenuButton::new(t!("模块与设置"))
-                                    .icon(Icon::Grid)
-                                    .icon_only(true)
-                                    .width(200.0)
-                                    .show(ui, |ui| {
-                                        for module in Module::ALL {
-                                            if module == Module::Sessions {
-                                                continue;
+                        ui.allocate_ui_with_layout(
+                            footer_rect.size(),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (avatar, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(22.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    avatar,
+                                    egui::CornerRadius::same(6),
+                                    palette.fill_muted,
+                                );
+                                let initial = ui.painter().layout_no_wrap(
+                                    "N".to_owned(),
+                                    theme.font_id(TextRole::Nav),
+                                    palette.label_secondary,
+                                );
+                                ui.painter().galley(
+                                    avatar.center() - initial.size() / 2.0,
+                                    initial,
+                                    palette.label_secondary,
+                                );
+                                Badge::new(format!("v{}", crate::updater::APP_VERSION))
+                                    .bordered(false)
+                                    .show(ui)
+                                    .on_hover_text(format!(
+                                        "{}: v{}",
+                                        t!("当前版本"),
+                                        crate::updater::APP_VERSION
+                                    ));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    // Workbench is a first-class launcher beside the
+                                    // module menu, not an item hidden inside it.
+                                    MenuButton::new(t!("模块与设置"))
+                                        .icon(Icon::Grid)
+                                        .icon_only(true)
+                                        .width(200.0)
+                                        .show(ui, |ui| {
+                                            for module in Module::ALL {
+                                                if module == Module::Sessions {
+                                                    continue;
+                                                }
+                                                if menu_item(
+                                                    ui,
+                                                    module.label(),
+                                                    Some(module.icon()),
+                                                    None,
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    module_request = Some(module);
+                                                }
                                             }
-                                            if menu_item(
-                                                ui,
-                                                module.label(),
-                                                Some(module.icon()),
-                                                None,
-                                                true,
-                                            )
-                                            .clicked()
-                                            {
-                                                module_request = Some(module);
-                                            }
-                                        }
-                                    });
-                            });
-                        });
+                                        });
+                                    if IconButton::new(Module::Workbench.icon(), t!("工作台"))
+                                        .selected(self.module == Module::Workbench)
+                                        .tooltip_above()
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        module_request = Some(Module::Workbench);
+                                    }
+                                });
+                            },
+                        );
                         if let Some(module) = module_request {
                             self.open_module(module);
                         }
@@ -5482,12 +5513,21 @@ impl NativeApp {
                         // Scrolls only when the open tabs exceed the strip; + and
                         // maximize stay pinned right.
                         let tabs_max = (ui.available_width() - 112.0).max(120.0);
+                        let centre_y = ui.max_rect().center().y;
+                        // ScrollArea places its horizontal content four points below
+                        // the supplied lane's centre; compensate at the viewport
+                        // boundary instead of moving each tab or action button.
+                        let mut tabs_ui = centred_lane(ui, centre_y - 4.0, tabs_max, 28.0);
                         ScrollArea::horizontal()
                             .id_salt("native-right-tabs")
                             .max_width(tabs_max)
-                            .max_height(30.0)
-                            .auto_shrink([true, false])
-                            .show(ui, |ui| {
+                            .max_height(28.0)
+                            .content_margin(egui::Margin::ZERO)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .auto_shrink([true, true])
+                            .show(&mut tabs_ui, |ui| {
                                 ui.horizontal(|ui| {
                                     for tab in &open {
                                         let label = right_tab_label(*tab);
@@ -5518,11 +5558,12 @@ impl NativeApp {
                                     }
                                 });
                             });
+                        let mut add_ui = centred_lane(ui, centre_y, 32.0, 32.0);
                         MenuButton::new(t!("打开面板"))
                             .icon(Icon::Plus)
                             .icon_only(true)
                             .width(196.0)
-                            .show(ui, |ui| {
+                            .show(&mut add_ui, |ui| {
                                 for tab in [
                                     TAB_PLAN,
                                     TAB_FILES,
@@ -5553,6 +5594,7 @@ impl NativeApp {
                                     }
                                 }
                             });
+                        let mut maximize_ui = centred_lane(ui, centre_y, 32.0, 32.0);
                         if IconButton::new(
                             if self.right_maximized {
                                 Icon::FitWindow
@@ -5568,7 +5610,7 @@ impl NativeApp {
                         .size(ControlSize::Medium)
                         .selected(self.right_maximized)
                         .shortcut(Keybinding::key(egui::Key::M).command().shift())
-                        .show(ui)
+                        .show(&mut maximize_ui)
                         .clicked()
                         {
                             toggle_maximize = true;
@@ -9627,6 +9669,9 @@ impl NativeApp {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
+                let workbench_project = self
+                    .current_project()
+                    .or_else(|| self.projects.first().map(|project| project.id.clone()));
                 let mut ctx = ModuleCtx {
                     api: &self.api,
                     ctx: &self.ctx,
@@ -9643,6 +9688,7 @@ impl NativeApp {
                     Module::Knowledge => self.modules.knowledge.ui(ui, &mut ctx),
                     Module::Skills => self.modules.skills.ui(ui, &mut ctx),
                     Module::Plugins => self.modules.plugins.ui(ui, &mut ctx),
+                    Module::Workbench => self.modules.workbench.ui(ui, &mut ctx, workbench_project),
                     Module::Mcp => self.modules.mcp.ui(ui, &mut ctx),
                     Module::Automations => self.modules.automations.ui(ui, &mut ctx),
                     Module::Usage => {
@@ -9657,6 +9703,9 @@ impl NativeApp {
                 };
                 if back {
                     self.module = Module::Sessions;
+                }
+                for request in self.modules.workbench.take_composer_requests() {
+                    self.insert_workbench_message(request);
                 }
             });
         });
@@ -16497,6 +16546,11 @@ impl eframe::App for NativeApp {
         if let (Some(embedded), Some(web)) = (&self.embedded_views, &mut self.web) {
             web.sync(embedded, ctx, &output.platform_output);
         }
+        if let Some(embedded) = &self.embedded_views {
+            self.modules
+                .workbench
+                .sync(embedded, ctx, &output.platform_output);
+        }
     }
 }
 
@@ -18104,6 +18158,7 @@ fn demo_file_content(path: &str) -> Option<FileContentDto> {
             content_type: mime.to_owned(),
             content: format!("data:{mime};base64,{}", crate::attach::encode_base64(bytes)),
             binary: true,
+            revision: String::new(),
         });
     }
     let (name, content) = match path {
@@ -18131,6 +18186,7 @@ fn demo_file_content(path: &str) -> Option<FileContentDto> {
         content_type: "text/plain".to_owned(),
         content: content.to_owned(),
         binary: false,
+        revision: String::new(),
     })
 }
 
@@ -18603,6 +18659,7 @@ fn demo_table_rows(table: &str) -> Vec<TableRowDto> {
             key: "native-shell".to_owned(),
             data: serde_json::json!({ "status": "in_progress", "owner": "team" }),
             updated_at: "2026-12-08T11:30:00Z".to_owned(),
+            revision: 1,
         },
         TableRowDto {
             scope: "project".to_owned(),
@@ -18611,6 +18668,7 @@ fn demo_table_rows(table: &str) -> Vec<TableRowDto> {
             key: "charts".to_owned(),
             data: serde_json::json!({ "status": "done", "owner": "team" }),
             updated_at: "2026-12-08T11:40:00Z".to_owned(),
+            revision: 1,
         },
     ]
 }
@@ -18798,10 +18856,23 @@ fn window_resize_handles(ctx: &egui::Context) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// One tab, shared by the session strip and the right-panel strip. Session tabs
 /// use a quiet selected fill; panel tabs stay flat. The close control is
 /// reserved in the width and painted on hover or focus.
+fn centred_lane(ui: &mut egui::Ui, centre_y: f32, width: f32, height: f32) -> egui::Ui {
+    let (allocated, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(allocated.center().x, centre_y),
+        egui::vec2(width, height),
+    );
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tab_chip(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -19830,6 +19901,25 @@ mod app_tests {
             model_picker_label(&model),
             "K3.2 Flash · Kimi 工作账号 (team@example.com)"
         );
+    }
+
+    #[test]
+    fn workbench_messages_append_to_composer_without_overwriting_or_auto_sending() {
+        let ctx = egui::Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        let project_id = app.current_project().unwrap();
+        app.draft = "existing draft".into();
+        let request = crate::modules::workbench::ComposerInsert {
+            project_id,
+            text: "续写当前章节".into(),
+            skills: vec!["novel-workbench".into()],
+        };
+        app.insert_workbench_message(request.clone());
+        app.insert_workbench_message(request);
+        assert_eq!(app.draft, "existing draft\n\n续写当前章节\n\n续写当前章节");
+        assert_eq!(app.summon_skills, vec!["novel-workbench"]);
+        assert_eq!(app.current_module(), Module::Sessions);
+        assert!(!app.sending);
     }
 
     #[test]

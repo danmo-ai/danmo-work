@@ -50,6 +50,13 @@ const EN: &[(&str, &str)] = &[
     ("已重试","Retry started"),
     ("导出会话 JSONL","Export session JSONL"),
 
+    ("工作台", "Workbench"),
+    ("插件提供的业务工作台；查看和编辑共用项目文件与宽表。", "Plugin-provided business workbenches sharing project files and tables."),
+    ("暂无工作台", "No workbenches"),
+    ("安装包含工作台的插件后，会在这里显示。", "Install a plugin with a workbench to see it here."),
+    ("返回工作台", "Back to workbench"),
+    ("已添加到 Composer", "Added to Composer"),
+    ("包含工作台", "Includes workbench"),
     ("专家团", "Experts"),
     ("技能库", "Skills"),
     ("连接器", "Connectors"),

@@ -276,6 +276,8 @@ pub struct TableRowDto {
     pub data: serde_json::Value,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub revision: u64,
 }
 
 /// Inline image attachment accepted by `POST /sessions` and `POST /turns`.
@@ -939,6 +941,8 @@ pub struct FileContentDto {
     pub content: String,
     #[serde(default)]
     pub binary: bool,
+    #[serde(default)]
+    pub revision: String,
 }
 
 /// Blocking client. Requests run on worker threads from the UI.
@@ -2083,6 +2087,37 @@ impl Api {
             .collect::<Vec<_>>()
             .join("/");
         format!("{}/projects/{project_id}/raw/{encoded}", self.base)
+    }
+
+    pub fn workbench_url(&self, plugin_id: &str, workbench_id: &str, entry: &str) -> String {
+        let entry = entry
+            .split('/')
+            .map(encode_query)
+            .collect::<Vec<_>>()
+            .join("/");
+        format!(
+            "{}/plugins/{}/workbenches/{workbench_id}/{entry}",
+            self.base,
+            encode_query(plugin_id),
+        )
+    }
+
+    pub fn workbench_asset_bytes(
+        &self,
+        plugin_id: &str,
+        workbench_id: &str,
+        path: &str,
+    ) -> Result<Vec<u8>, String> {
+        let path = path
+            .split('/')
+            .map(encode_query)
+            .collect::<Vec<_>>()
+            .join("/");
+        self.download_bytes(&format!(
+            "{}/plugins/{}/workbenches/{workbench_id}/{path}",
+            self.base,
+            encode_query(plugin_id),
+        ))
     }
 
     pub fn read_file(&self, project_id: &str, path: &str) -> Result<FileContentDto, String> {

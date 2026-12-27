@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,6 +24,19 @@ pub struct PluginComponents {
     pub mcp: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub knowledge: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workbenches: Vec<PluginWorkbench>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginWorkbench {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub entry: String,
+    pub default_skills: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -65,6 +79,20 @@ struct Manifest {
     repository: String,
     license: String,
     keywords: Vec<String>,
+    extensions: WorkPluginExtensions,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct WorkPluginExtensions {
+    #[serde(rename = "ai.danmo.work")]
+    work: WorkPluginExtension,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct WorkPluginExtension {
+    workbenches: Vec<PluginWorkbench>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -361,6 +389,20 @@ fn scan_components(plugin: &mut PluginInstalled) {
     }
     let root = Path::new(&plugin.root_path);
     let mut components = PluginComponents::default();
+    if let Some(manifest) = load_manifest(root) {
+        components.workbenches = manifest
+            .extensions
+            .work
+            .workbenches
+            .into_iter()
+            .filter(|workbench| {
+                validate_plugin_name(&workbench.id).is_ok()
+                    && safe_plugin_relative(root, &workbench.entry).is_some()
+                    && (workbench.icon.is_empty()
+                        || safe_plugin_relative(root, &workbench.icon).is_some())
+            })
+            .collect();
+    }
     if let Ok(entries) = std::fs::read_dir(root.join("skills")) {
         let mut names: Vec<String> = entries
             .filter_map(Result::ok)
@@ -413,6 +455,95 @@ fn scan_components(plugin: &mut PluginInstalled) {
     plugin.components = components;
 }
 
+fn safe_plugin_relative(root: &Path, relative: &str) -> Option<PathBuf> {
+    let relative = Path::new(relative);
+    if relative.is_absolute()
+        || relative.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    let target = root.join(relative);
+    let root = root.canonicalize().ok()?;
+    let target = target.canonicalize().ok()?;
+    (target.starts_with(root) && target.is_file()).then_some(target)
+}
+
+impl PluginManager {
+    pub fn workbench_asset(
+        &self,
+        plugin_id: &str,
+        workbench_id: &str,
+        requested_path: &str,
+    ) -> Result<(Vec<u8>, String), String> {
+        let plugin = self
+            .list_installed()
+            .into_iter()
+            .find(|plugin| plugin.name == plugin_id)
+            .ok_or_else(|| "plugin not found".to_string())?;
+        let workbench = plugin
+            .components
+            .workbenches
+            .iter()
+            .find(|workbench| workbench.id == workbench_id)
+            .ok_or_else(|| "workbench not found".to_string())?;
+        let relative = if requested_path.is_empty() {
+            workbench.entry.as_str()
+        } else {
+            requested_path
+        };
+        let target = safe_plugin_relative(Path::new(&plugin.root_path), relative)
+            .ok_or_else(|| "invalid workbench asset path".to_string())?;
+        let content_type = match target.extension().and_then(|ext| ext.to_str()) {
+            Some("html") => "text/html; charset=utf-8",
+            Some("js") => "application/javascript; charset=utf-8",
+            Some("css") => "text/css; charset=utf-8",
+            Some("json") => "application/json; charset=utf-8",
+            Some("svg") => "image/svg+xml",
+            Some("png") => "image/png",
+            Some("woff2") => "font/woff2",
+            _ => "application/octet-stream",
+        };
+        Ok((
+            std::fs::read(target).map_err(|error| error.to_string())?,
+            content_type.into(),
+        ))
+    }
+}
+
+pub(crate) async fn serve_workbench_asset(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path((plugin_id, workbench_id, asset_path)): axum::extract::Path<(
+        String,
+        String,
+        String,
+    )>,
+) -> Result<axum::response::Response, crate::ApiError> {
+    let manager = state.plugin_manager().ok_or_else(|| {
+        crate::ApiError::new(axum::http::StatusCode::NOT_FOUND, "plugin not found".into())
+    })?;
+    let (bytes, content_type) = manager
+        .workbench_asset(&plugin_id, &workbench_id, &asset_path)
+        .map_err(|error| crate::ApiError::new(axum::http::StatusCode::NOT_FOUND, error))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, content_type),
+            (
+                axum::http::header::CONTENT_SECURITY_POLICY,
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'".into(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 pub(crate) async fn list_plugins(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
 ) -> Result<crate::json::Json<Vec<PluginInstalled>>, crate::ApiError> {
@@ -439,6 +570,12 @@ mod tests {
         std::fs::create_dir_all(plugin_root.join("skills/chartgen")).unwrap();
         std::fs::create_dir_all(plugin_root.join("ai.danmo.work/experts")).unwrap();
         std::fs::create_dir_all(plugin_root.join("ai.danmo.work/knowledge")).unwrap();
+        std::fs::create_dir_all(plugin_root.join("workbench/dist")).unwrap();
+        std::fs::write(
+            plugin_root.join("workbench/dist/index.html"),
+            "<h1>Workbench</h1>",
+        )
+        .unwrap();
         std::fs::write(
             plugin_root.join("plugin.json"),
             json!({
@@ -449,7 +586,17 @@ mod tests {
                 "homepage": "https://example.com",
                 "repository": "https://github.com/example/sample",
                 "license": "MIT",
-                "keywords": ["sample", "art"]
+                "keywords": ["sample", "art"],
+                "extensions": {
+                    "ai.danmo.work": {
+                        "workbenches": [{
+                            "id": "sample",
+                            "name": "Sample Workbench",
+                            "entry": "workbench/dist/index.html",
+                            "defaultSkills": ["imagegen"]
+                        }]
+                    }
+                }
             })
             .to_string(),
         )
@@ -502,6 +649,19 @@ mod tests {
         assert_eq!(plugin.components.mcp, vec!["deck", "grid"]);
         assert_eq!(plugin.components.experts, vec!["sample"]);
         assert_eq!(plugin.components.knowledge, vec!["kb-sample"]);
+        assert_eq!(plugin.components.workbenches.len(), 1);
+        assert_eq!(
+            plugin.components.workbenches[0].entry,
+            "workbench/dist/index.html"
+        );
+        let (html, content_type) = manager
+            .workbench_asset("sample", "sample", "workbench/dist/index.html")
+            .unwrap();
+        assert_eq!(html, b"<h1>Workbench</h1>");
+        assert!(content_type.starts_with("text/html"));
+        assert!(manager
+            .workbench_asset("sample", "sample", "../plugin.json")
+            .is_err());
     }
 
     #[test]

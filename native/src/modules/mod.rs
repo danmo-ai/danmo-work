@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod plugins;
 pub mod skills;
 pub mod usage;
+pub mod workbench;
 
 use crate::t;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -24,6 +25,7 @@ use crate::api::Api;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Module {
     Sessions,
+    Workbench,
     Workers,
     Knowledge,
     Skills,
@@ -50,6 +52,7 @@ impl Module {
     pub fn label(self) -> &'static str {
         match self {
             Module::Sessions => crate::i18n::tr("会话"),
+            Module::Workbench => crate::i18n::tr("工作台"),
             Module::Workers => crate::i18n::tr("专家团"),
             Module::Knowledge => crate::i18n::tr("知识库"),
             Module::Skills => crate::i18n::tr("技能"),
@@ -64,6 +67,7 @@ impl Module {
     pub fn icon(self) -> Icon {
         match self {
             Module::Sessions => Icon::List,
+            Module::Workbench => Icon::Apps,
             Module::Workers => Icon::Sparkles,
             Module::Knowledge => Icon::FileText,
             Module::Skills => Icon::Grid,
@@ -224,6 +228,7 @@ pub struct Modules {
     pub knowledge: knowledge::KnowledgeModule,
     pub skills: skills::SkillsModule,
     pub plugins: plugins::PluginsModule,
+    pub workbench: workbench::WorkbenchModule,
     pub mcp: mcp::McpModule,
     pub automations: automations::AutomationsModule,
     pub usage: usage::UsageModule,

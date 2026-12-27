@@ -279,6 +279,10 @@ impl AppState {
             )
             .route("/api/v1/plugins", axum::routing::get(plugins::list_plugins))
             .route(
+                "/api/v1/plugins/{plugin_id}/workbenches/{workbench_id}/{*asset_path}",
+                axum::routing::get(plugins::serve_workbench_asset),
+            )
+            .route(
                 "/api/v1/mcp/servers",
                 axum::routing::get(mcp::list_servers).post(mcp::create_server),
             )
@@ -1321,7 +1325,7 @@ async fn read_project_file(
         .map_err(|error| project_file_read_error(error, &target))
 }
 #[derive(Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 #[derive(Default)]
 struct WriteProjectFileRequest {
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
@@ -1331,6 +1335,8 @@ struct WriteProjectFileRequest {
     #[serde(default)]
     #[serde(deserialize_with = "crate::json::null_to_default")]
     binary: bool,
+    #[serde(default)]
+    base_revision: Option<String>,
 }
 async fn write_project_file(
     State(state): State<AppState>,
@@ -1353,9 +1359,19 @@ async fn write_project_file(
         ));
     }
     let write_result = if request.binary {
-        project_manager(&state)?.write_file_data_url(&project_id, &request.path, &request.content)
+        project_manager(&state)?.write_file_data_url_cas(
+            &project_id,
+            &request.path,
+            &request.content,
+            request.base_revision.as_deref(),
+        )
     } else {
-        project_manager(&state)?.write_file_content(&project_id, &request.path, &request.content)
+        project_manager(&state)?.write_file_content_cas(
+            &project_id,
+            &request.path,
+            &request.content,
+            request.base_revision.as_deref(),
+        )
     };
     if let Err(error) = write_result {
         if matches!(&error, product::ProductError::Invalid(message) if message == "invalid base64 content")
@@ -1365,9 +1381,12 @@ async fn write_project_file(
                 "invalid base64 content".into(),
             ));
         }
-        return Err(ApiError::internal(error.to_string()));
+        return Err(error.into());
     }
-    Ok(Json(json!({"ok":true,"path":request.path})))
+    let revision = write_result.unwrap_or_default();
+    Ok(Json(
+        json!({"ok":true,"path":request.path,"revision":revision}),
+    ))
 }
 async fn upload_project_file(
     State(state): State<AppState>,
@@ -2310,11 +2329,13 @@ async fn get_table_row(
         .map_err(|error| ApiError::new(StatusCode::NOT_FOUND, error.to_string()))
 }
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct UpsertTableRowRequest {
     #[serde(default)]
     #[serde(deserialize_with = "crate::json::null_to_default")]
     data: serde_json::Map<String, Value>,
+    #[serde(default)]
+    base_revision: Option<u64>,
 }
 async fn upsert_table_row(
     State(state): State<AppState>,
@@ -2323,13 +2344,16 @@ async fn upsert_table_row(
     Json(request): Json<UpsertTableRowRequest>,
 ) -> Result<Json<table_store::TableRow>, ApiError> {
     let (scope, scope_id) = table_scope(&query)?;
-    Ok(Json(table_store(&state)?.upsert(
+    Ok(Json(table_store(&state)?.upsert_cas(
         &scope,
         &scope_id,
         table.trim(),
         key.trim(),
         request.data,
-        false,
+        table_store::TableWriteOptions {
+            merge: false,
+            base_revision: request.base_revision,
+        },
     )?))
 }
 async fn delete_table_row(
@@ -2416,6 +2440,9 @@ impl From<table_store::TableStoreError> for ApiError {
             }
             table_store::TableStoreError::Invalid(_) => {
                 Self::new(StatusCode::BAD_REQUEST, value.to_string())
+            }
+            table_store::TableStoreError::Conflict(_) => {
+                Self::new(StatusCode::CONFLICT, value.to_string())
             }
             _ => Self::internal(value.to_string()),
         }
@@ -3576,6 +3603,23 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         panic!("rest server did not start on {address}");
+    }
+
+    #[test]
+    fn workbench_write_requests_accept_camel_case_base_revision() {
+        let file: WriteProjectFileRequest = serde_json::from_value(json!({
+            "path": "chapter.md",
+            "content": "new",
+            "baseRevision": "sha256:old"
+        }))
+        .unwrap();
+        assert_eq!(file.base_revision.as_deref(), Some("sha256:old"));
+        let row: UpsertTableRowRequest = serde_json::from_value(json!({
+            "data": {"title": "Chapter"},
+            "baseRevision": 3
+        }))
+        .unwrap();
+        assert_eq!(row.base_revision, Some(3));
     }
 
     #[test]

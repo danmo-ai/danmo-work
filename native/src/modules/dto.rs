@@ -174,6 +174,25 @@ pub struct PluginComponents {
     pub mcp: Vec<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub knowledge: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub workbenches: Vec<PluginWorkbench>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginWorkbench {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub entry: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub default_skills: Vec<String>,
 }
 
 // -------------------------------------------------------------------- mcp

@@ -20,6 +20,10 @@ pub(crate) const ROUTES: &[(&str, &[&str])] = &[
     ("/api/v1/agents/{agent_id}/reset", &["POST"]),
     ("/api/v1/agents/{agent_id}/available-skills", &["GET"]),
     ("/api/v1/plugins", &["GET"]),
+    (
+        "/api/v1/plugins/{plugin_id}/workbenches/{workbench_id}/{*asset_path}",
+        &["GET"],
+    ),
     ("/api/v1/mcp/servers", &["GET", "POST"]),
     ("/api/v1/mcp/servers/{id}", &["GET", "PUT", "DELETE"]),
     ("/api/v1/mcp/servers/{id}/refresh-tools", &["POST"]),

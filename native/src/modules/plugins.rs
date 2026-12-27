@@ -310,7 +310,8 @@ impl PluginsModule {
                                 let has_components = !plugin.components.skills.is_empty()
                                     || !plugin.components.experts.is_empty()
                                     || !plugin.components.mcp.is_empty()
-                                    || !plugin.components.knowledge.is_empty();
+                                    || !plugin.components.knowledge.is_empty()
+                                    || !plugin.components.workbenches.is_empty();
                                 if has_components {
                                     ui.add_space(12.0);
                                     section(
@@ -362,6 +363,22 @@ impl PluginsModule {
                                                     });
                                                 });
                                                 ui.add_space(8.0);
+                                            }
+                                            if !plugin.components.workbenches.is_empty() {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        RichText::new(crate::i18n::tr("工作台"))
+                                                            .font(theme.font_id(TextRole::Caption))
+                                                            .color(theme.palette.label_tertiary),
+                                                    );
+                                                    for workbench in &plugin.components.workbenches
+                                                    {
+                                                        Badge::new(workbench.name.as_str())
+                                                            .tone(Tone::Accent)
+                                                            .bordered(false)
+                                                            .show(ui);
+                                                    }
+                                                });
                                             }
                                         },
                                     );
@@ -501,6 +518,7 @@ impl PluginsModule {
                 experts: vec!["browser".to_owned()],
                 mcp: Vec::new(),
                 knowledge: Vec::new(),
+                workbenches: Vec::new(),
             },
             author: super::dto::PluginAuthor {
                 name: "Danmo".to_owned(),

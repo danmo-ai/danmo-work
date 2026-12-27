@@ -35,11 +35,28 @@ fn open(module: Module) -> (Harness<'static, ()>, Rc<RefCell<Option<NativeApp>>>
 fn module_menu_is_present_in_rail_footer() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    // One icon opens every module; Settings sits beside the others.
+    assert_eq!(harness.query_all_by_label("工作台").count(), 1);
     harness.get_by_label("模块与设置").click();
     harness.run_steps(2);
     assert!(harness.query_all_by_label("设置").next().is_some());
     assert!(harness.query_all_by_label("技能").next().is_some());
+    // The launcher stays beside the menu and is not duplicated inside it.
+    assert_eq!(harness.query_all_by_label("工作台").count(), 1);
+}
+
+#[test]
+fn workbench_footer_icon_opens_launcher() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    let workbench_y = harness.get_by_label("工作台").rect().center().y;
+    let modules_y = harness.get_by_label("模块与设置").rect().center().y;
+    assert!((workbench_y - modules_y).abs() <= 1.0);
+    harness.get_by_label("工作台").click();
+    harness.run_steps(3);
+    assert_eq!(
+        app.borrow().as_ref().unwrap().current_module(),
+        Module::Workbench
+    );
 }
 
 #[test]

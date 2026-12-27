@@ -173,6 +173,32 @@ fn right_panel_toggles() {
 }
 
 #[test]
+fn right_panel_tab_strip_shares_one_vertical_centre() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    let plan = harness
+        .get_by_role_and_label(egui::Role::Button, "计划 4")
+        .rect()
+        .center()
+        .y;
+    let files = harness.get_by_label("文件").rect().center().y;
+    let add = harness
+        .get_by_role_and_label(egui::Role::Button, "打开面板")
+        .rect()
+        .center()
+        .y;
+    let maximize = harness
+        .get_by_role_and_label(egui::Role::Button, "最大化面板")
+        .rect()
+        .center()
+        .y;
+    for centre in [files, add, maximize] {
+        assert!((plan - centre).abs() <= 1.0, "plan={plan}, other={centre}");
+    }
+}
+
+#[test]
 fn right_panel_maximizes_and_restores() {
     let (mut harness, app) = harness();
     harness.run_steps(4);

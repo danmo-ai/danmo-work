@@ -1,9 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use danmo_agent::{AgentError, EmbeddedAgent};
 use path_clean::PathClean;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{product::ProductError, project::ProjectManager};
 
@@ -33,6 +37,8 @@ pub struct FileContent {
     pub content_type: String,
     pub content: String,
     pub binary: bool,
+    /// Content hash used for optimistic-concurrency checks on write.
+    pub revision: String,
 }
 
 impl ProjectManager {
@@ -130,6 +136,7 @@ impl ProjectManager {
                 "application/json" | "application/javascript" | "application/xml" | "image/svg+xml"
             ));
         let mut data = std::fs::read(&target)?;
+        let revision = file_revision(&data);
         let truncated = !binary && data.len() > MAX_TEXT_BYTES;
         if truncated {
             data.truncate(MAX_TEXT_BYTES);
@@ -163,6 +170,7 @@ impl ProjectManager {
             content_type,
             content,
             binary,
+            revision,
         })
     }
 
@@ -172,7 +180,18 @@ impl ProjectManager {
         sub_path: &str,
         content: &str,
     ) -> Result<(), ProductError> {
-        self.write_file_bytes(project_id, sub_path, content.as_bytes())
+        self.write_file_content_cas(project_id, sub_path, content, None)
+            .map(|_| ())
+    }
+
+    pub fn write_file_content_cas(
+        &self,
+        project_id: &str,
+        sub_path: &str,
+        content: &str,
+        base_revision: Option<&str>,
+    ) -> Result<String, ProductError> {
+        self.write_file_bytes_cas(project_id, sub_path, content.as_bytes(), base_revision)
     }
 
     /// Decode a base64 data URL (or bare base64) and write the bytes.
@@ -182,6 +201,17 @@ impl ProjectManager {
         sub_path: &str,
         content: &str,
     ) -> Result<(), ProductError> {
+        self.write_file_data_url_cas(project_id, sub_path, content, None)
+            .map(|_| ())
+    }
+
+    pub fn write_file_data_url_cas(
+        &self,
+        project_id: &str,
+        sub_path: &str,
+        content: &str,
+        base_revision: Option<&str>,
+    ) -> Result<String, ProductError> {
         let encoded = content
             .split_once(";base64,")
             .map(|(_, encoded)| encoded)
@@ -189,7 +219,7 @@ impl ProjectManager {
         let bytes = STANDARD
             .decode(encoded.trim())
             .map_err(|_| ProductError::Invalid("invalid base64 content".into()))?;
-        self.write_file_bytes(project_id, sub_path, &bytes)
+        self.write_file_bytes_cas(project_id, sub_path, &bytes, base_revision)
     }
 
     pub fn write_file_bytes(
@@ -198,6 +228,17 @@ impl ProjectManager {
         sub_path: &str,
         data: &[u8],
     ) -> Result<(), ProductError> {
+        self.write_file_bytes_cas(project_id, sub_path, data, None)
+            .map(|_| ())
+    }
+
+    pub fn write_file_bytes_cas(
+        &self,
+        project_id: &str,
+        sub_path: &str,
+        data: &[u8],
+        base_revision: Option<&str>,
+    ) -> Result<String, ProductError> {
         if sub_path.trim().is_empty() {
             return Err(ProductError::Invalid("path is required".into()));
         }
@@ -208,11 +249,30 @@ impl ProjectManager {
         }
         let root = self.resolve_files_root(project_id)?;
         let target = resolve_rest_project_path(&root, sub_path, true)?;
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+        if let Some(expected) = base_revision {
+            let current = std::fs::read(&target).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    ProductError::Conflict(format!("file changed or was deleted: {sub_path}"))
+                } else {
+                    ProductError::Io(error)
+                }
+            })?;
+            if file_revision(&current) != expected {
+                return Err(ProductError::Conflict(format!(
+                    "file revision conflict: {sub_path}"
+                )));
+            }
         }
-        std::fs::write(target, data)?;
-        Ok(())
+        let parent = target
+            .parent()
+            .ok_or_else(|| ProductError::Invalid("path is required".into()))?;
+        std::fs::create_dir_all(parent)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(data)?;
+        temporary
+            .persist(&target)
+            .map_err(|error| ProductError::Io(error.error))?;
+        Ok(file_revision(data))
     }
 
     pub fn upload_file(
@@ -282,6 +342,10 @@ impl ProjectManager {
         std::fs::create_dir_all(&root)?;
         Ok(root)
     }
+}
+
+fn file_revision(data: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(data))
 }
 
 fn resolve_rest_project_path(
@@ -657,6 +721,36 @@ mod tests {
             .unwrap()
             .id;
         (temp, manager, id)
+    }
+
+    #[test]
+    fn file_revision_prevents_stale_overwrite_and_keeps_new_content() {
+        let (_temp, manager, id) = project();
+        let first = manager
+            .write_file_content_cas(&id, "novel/book/chapter.md", "first", None)
+            .unwrap();
+        assert_eq!(
+            manager
+                .read_file_content(&id, "novel/book/chapter.md")
+                .unwrap()
+                .revision,
+            first
+        );
+        let conflict = manager
+            .write_file_content_cas(&id, "novel/book/chapter.md", "stale", Some("sha256:stale"))
+            .unwrap_err();
+        assert!(matches!(conflict, ProductError::Conflict(_)));
+        let second = manager
+            .write_file_content_cas(&id, "novel/book/chapter.md", "second", Some(&first))
+            .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            manager
+                .read_file_content(&id, "novel/book/chapter.md")
+                .unwrap()
+                .content,
+            "second"
+        );
     }
 
     #[test]
