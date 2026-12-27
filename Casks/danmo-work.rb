@@ -1,6 +1,6 @@
 cask "danmo-work" do
-  version "0.9.96"
-  sha256 "e41de2d1c7138cb8f9ada759d94d70ee31943329858e62a53cc90bf4aca07f26"
+  version "0.9.97"
+  sha256 "ebf7cacd1d91a97ef48fb584ffbbeea1bd975d311b5b8df2ea530135e7462692"
 
   url "https://github.com/danmo-ai/danmo-work/releases/download/v#{version}/Danmo.Work_#{version}_arm64.dmg"
   name "Danmo Work"
