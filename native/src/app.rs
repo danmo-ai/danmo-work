@@ -760,6 +760,7 @@ pub struct NativeApp {
     summon_skills: Vec<String>,
     process_fold: HashSet<String>,
     thinking_open: HashSet<i64>,
+    system_event_open: HashSet<i64>,
     timeline_cache: TimelineCache,
     timeline_follow: bool,
     timeline_scroll_to_bottom: bool,
@@ -1038,6 +1039,7 @@ impl NativeApp {
             summon_skills: Vec::new(),
             process_fold: HashSet::new(),
             thinking_open: HashSet::new(),
+            system_event_open: HashSet::new(),
             timeline_cache: TimelineCache::default(),
             timeline_follow: false,
             timeline_scroll_to_bottom: false,
@@ -9421,6 +9423,34 @@ impl NativeApp {
             }
         });
     }
+    fn system_event_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        event: &EventDto,
+        icon: Icon,
+        label: &str,
+    ) -> bool {
+        let mut open = self.system_event_open.contains(&event.seq);
+        let (response, key_activate) =
+            timeline_activity_row(ui, theme, icon, label, true, open, false);
+        let response = response.on_hover_text(if open {
+            t!("收起详情")
+        } else {
+            t!("展开详情")
+        });
+        if response.clicked() || key_activate {
+            open = !open;
+            if open {
+                self.system_event_open.insert(event.seq);
+            } else {
+                self.system_event_open.remove(&event.seq);
+            }
+            ui.memory_mut(|memory| memory.surrender_focus(ui.scope_id()));
+        }
+        open
+    }
+
     fn render_event(
         &mut self,
         ui: &mut egui::Ui,
@@ -9663,16 +9693,56 @@ impl NativeApp {
                 timeline_activity_row(ui, theme, Icon::Star, &tool_name(event), false, false, true);
                 ui.add_space(2.0);
             }
+            "context.trimmed" => {
+                let open =
+                    self.system_event_row(ui, theme, event, Icon::List, &context_trim_label(event));
+                if open {
+                    system_event_metrics(ui, theme, event, false);
+                }
+                ui.add_space(6.0);
+            }
             "context.compacted" => {
-                let detail = payload_str(event, "summary");
-                Notice::info(t!("上下文压缩"))
-                    .body(if detail.is_empty() {
-                        text.as_str()
-                    } else {
-                        detail.as_str()
-                    })
-                    .show(ui);
-                ui.add_space(8.0);
+                let open = self.system_event_row(
+                    ui,
+                    theme,
+                    event,
+                    Icon::FileText,
+                    &context_compaction_label(event),
+                );
+                if open {
+                    system_event_metrics(ui, theme, event, true);
+                    let detail = payload_str(event, "summary");
+                    if !detail.trim().is_empty() {
+                        tool_section_label(ui, theme, t!("摘要"));
+                        let mut markdown = MarkdownView::new(detail).selectable(true);
+                        markdown.show(ui);
+                    }
+                }
+                ui.add_space(6.0);
+            }
+            "model.switched" => {
+                let from = payload_str(event, "fromModel");
+                let to = payload_str(event, "toModel");
+                let label = format!("{} · {} → {}", t!("模型已切换"), from, to);
+                let (response, _) =
+                    timeline_activity_row(ui, theme, Icon::ArrowRight, &label, false, false, false);
+                response.on_hover_text(label);
+                let effective = match payload_str(event, "effectiveAt").as_str() {
+                    "next_turn" => t!("下一轮生效"),
+                    "current_retry" => t!("本轮重试生效"),
+                    _ => "",
+                };
+                if !effective.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.label(
+                            RichText::new(effective)
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        );
+                    });
+                }
+                ui.add_space(12.0);
             }
             _ => {
                 if !text.trim().is_empty() {
@@ -17607,11 +17677,116 @@ fn tool_path(event: &EventDto) -> String {
     tool_summary(event)
 }
 
+fn payload_number(event: &EventDto, key: &str) -> Option<i64> {
+    event.payload.get(key).and_then(serde_json::Value::as_i64)
+}
+
+fn compact_tokens(value: i64) -> String {
+    crate::modules::format_compact(value)
+}
+
+fn context_trim_label(event: &EventDto) -> String {
+    let mut parts = Vec::new();
+    if let Some(removed) = payload_number(event, "messagesRemoved").filter(|value| *value > 0) {
+        parts.push(t!("移除 {} 条消息").replace("{}", &removed.to_string()));
+    }
+    if let Some(freed) = payload_number(event, "tokensFreed").filter(|value| *value > 0) {
+        parts.push(t!("释放 {} tokens").replace("{}", &compact_tokens(freed)));
+    }
+    let title = t!("已整理较早上下文");
+    if parts.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title} · {}", parts.join(" · "))
+    }
+}
+
+fn context_compaction_label(event: &EventDto) -> String {
+    let mut parts = Vec::new();
+    if let Some(turns) = payload_number(event, "turnsCompacted") {
+        parts.push(t!("压缩 {} 轮").replace("{}", &turns.to_string()));
+    }
+    if let (Some(before), Some(after)) = (
+        payload_number(event, "tokensBefore"),
+        payload_number(event, "tokensAfter"),
+    ) {
+        parts.push(format!(
+            "{} → {} tokens",
+            compact_tokens(before),
+            compact_tokens(after)
+        ));
+    }
+    let title = t!("已生成深度摘要");
+    if parts.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title} · {}", parts.join(" · "))
+    }
+}
+
+fn system_event_metrics(ui: &mut egui::Ui, theme: &Theme, event: &EventDto, summary: bool) {
+    if let (Some(before), Some(after)) = (
+        payload_number(event, "messagesBefore"),
+        payload_number(event, "messagesAfter"),
+    ) {
+        system_event_metric(ui, theme, t!("消息"), &format!("{before} → {after}"));
+    }
+    if let (Some(before), Some(after)) = (
+        payload_number(event, "tokensBefore"),
+        payload_number(event, "tokensAfter"),
+    ) {
+        system_event_metric(
+            ui,
+            theme,
+            t!("Token 用量"),
+            &format!("{} → {}", compact_tokens(before), compact_tokens(after)),
+        );
+    }
+    if summary {
+        let retain = payload_str(event, "retainFromTurnId");
+        if !retain.is_empty() {
+            system_event_metric(ui, theme, t!("保留起点"), &retain);
+        }
+    } else {
+        let reason = context_trim_reason(event);
+        if !reason.is_empty() {
+            system_event_metric(ui, theme, t!("原因"), &reason);
+        }
+    }
+}
+
+fn context_trim_reason(event: &EventDto) -> String {
+    let reason = payload_str(event, "reason");
+    match reason.as_str() {
+        "context_pressure" => t!("上下文接近阈值").to_owned(),
+        "post_summary" => t!("摘要后继续整理").to_owned(),
+        "emergency_pressure" => t!("上下文空间不足").to_owned(),
+        "overflow_post_summary" | "context_overflow" => t!("上下文溢出后压缩重试").to_owned(),
+        _ => reason,
+    }
+}
+
+fn system_event_metric(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        ui.label(
+            RichText::new(label)
+                .font(theme.font_id(TextRole::Caption))
+                .color(theme.palette.label_tertiary),
+        );
+        ui.label(
+            RichText::new(value)
+                .font(theme.font_id(TextRole::Caption))
+                .color(theme.palette.label_secondary),
+        );
+    });
+}
+
 fn is_process_kind(kind: &str) -> bool {
     kind.starts_with("tool.")
         || matches!(
             kind,
-            "agent.thinking" | "context.compacted" | "capability.activated"
+            "agent.thinking" | "context.trimmed" | "context.compacted" | "capability.activated"
         )
 }
 

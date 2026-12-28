@@ -206,16 +206,43 @@ pub fn row(event: &EventDto) -> TrajRow {
                 }
             },
         ),
+        "context.trimmed" => (
+            RowKind::Compacted,
+            RowState::Muted,
+            format!(
+                "整理上下文 · 移除 {} 条 · 释放 {} tokens",
+                payload["messagesRemoved"].as_i64().unwrap_or(0),
+                payload["tokensFreed"].as_i64().unwrap_or(0)
+            ),
+            pretty(payload),
+        ),
         "context.compacted" => (
             RowKind::Compacted,
             RowState::Muted,
             format!(
-                "压缩 {} 轮 · {} → {} tokens",
+                "深度摘要 · 压缩 {} 轮 · {} → {} tokens",
                 payload["turnsCompacted"].as_i64().unwrap_or(0),
                 payload["tokensBefore"].as_i64().unwrap_or(0),
                 payload["tokensAfter"].as_i64().unwrap_or(0)
             ),
-            pretty(payload),
+            {
+                let summary = text("summary");
+                if summary.is_empty() {
+                    pretty(payload)
+                } else {
+                    summary
+                }
+            },
+        ),
+        "model.switched" => (
+            RowKind::System,
+            RowState::Muted,
+            format!("模型切换 · {} → {}", text("fromModel"), text("toModel")),
+            match payload["effectiveAt"].as_str() {
+                Some("next_turn") => "下一轮生效".to_owned(),
+                Some("current_retry") => "本轮重试生效".to_owned(),
+                _ => String::new(),
+            },
         ),
         "llm.usage" => {
             let input = payload["promptTokens"]
@@ -449,6 +476,37 @@ mod tests {
         assert_eq!(rows[1].text, "read_file");
         assert_eq!(rows[1].state, RowState::Ok);
         assert_eq!(rows[2].state, RowState::Muted);
+    }
+
+    #[test]
+    fn context_and_model_events_have_friendly_rows() {
+        let events = [
+            event(
+                1,
+                "context.trimmed",
+                "t1",
+                serde_json::json!({"messagesRemoved":12,"tokensFreed":18400}),
+            ),
+            event(
+                2,
+                "context.compacted",
+                "t1",
+                serde_json::json!({"turnsCompacted":48,"tokensBefore":64000,"tokensAfter":6200,"summary":"保留关键决策"}),
+            ),
+            event(
+                3,
+                "model.switched",
+                "t2",
+                serde_json::json!({"fromModel":"mock/a","toModel":"mock/b","effectiveAt":"next_turn"}),
+            ),
+        ];
+        let rows: Vec<_> = events.iter().map(row).collect();
+        assert_eq!(rows[0].kind, RowKind::Compacted);
+        assert!(rows[0].text.contains("移除 12 条"));
+        assert_eq!(rows[1].detail, "保留关键决策");
+        assert!(rows[1].text.starts_with("深度摘要"));
+        assert_eq!(rows[2].text, "模型切换 · mock/a → mock/b");
+        assert_eq!(rows[2].detail, "下一轮生效");
     }
 
     #[test]

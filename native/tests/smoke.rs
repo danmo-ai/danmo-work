@@ -94,6 +94,76 @@ fn demo_renders_session_and_events() {
 }
 
 #[test]
+fn timeline_system_events_expand_and_model_switch_stays_visible() {
+    let (mut harness, app) = harness_with_size([1440.0, 1100.0]);
+    {
+        let mut app = app.borrow_mut();
+        let app = app.as_mut().unwrap();
+        for event in [
+            danmo_work_native::api::EventDto {
+                seq: 801,
+                kind: "context.trimmed".to_owned(),
+                turn_id: Some("turn-1".to_owned()),
+                payload: serde_json::json!({
+                    "messagesBefore":30,"messagesAfter":18,"messagesRemoved":12,
+                    "tokensBefore":48000,"tokensAfter":29600,"tokensFreed":18400,
+                    "reason":"context_pressure"
+                }),
+                ..Default::default()
+            },
+            danmo_work_native::api::EventDto {
+                seq: 802,
+                kind: "context.compacted".to_owned(),
+                turn_id: Some("turn-1".to_owned()),
+                payload: serde_json::json!({
+                    "turnsCompacted":48,"tokensBefore":64000,"tokensAfter":6200,
+                    "summary":"保留关键决策与代码约束","retainFromTurnId":"turn-40"
+                }),
+                ..Default::default()
+            },
+            danmo_work_native::api::EventDto {
+                seq: 803,
+                kind: "model.switched".to_owned(),
+                turn_id: Some("turn-2".to_owned()),
+                payload: serde_json::json!({
+                    "fromModel":"mock/model-a","toModel":"mock/model-b",
+                    "effectiveAt":"next_turn"
+                }),
+                ..Default::default()
+            },
+        ] {
+            app.seed_demo_event(event);
+        }
+    }
+    harness.run_steps(8);
+    for label in ["已整理较早上下文", "已生成深度摘要", "模型已切换"] {
+        let node = harness.get_by_label_contains(label);
+        node.scroll_to_me();
+        harness.run_steps(3);
+        assert!(harness.query_all_by_label_contains(label).next().is_some());
+    }
+    assert!(harness.query_all_by_label("下一轮生效").next().is_some());
+    harness
+        .get_by_label_contains("已整理较早上下文")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label("上下文接近阈值")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("48.0K → 29.6K").next().is_some());
+    harness
+        .get_by_label_contains("已生成深度摘要")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("保留关键决策与代码约束")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("turn-40").next().is_some());
+}
+
+#[test]
 fn selecting_a_session_updates_state() {
     let (mut harness, app) = harness();
     harness.run_steps(4);

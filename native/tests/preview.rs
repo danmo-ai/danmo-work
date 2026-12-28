@@ -47,6 +47,91 @@ fn preview_native() {
 }
 
 #[test]
+#[ignore = "renders context and model timeline system events"]
+fn preview_timeline_system_events() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 1100.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| {
+                let mut app = NativeApp::demo(ui.ctx());
+                for event in [
+                    danmo_work_native::api::EventDto {
+                        seq: 801,
+                        kind: "context.trimmed".to_owned(),
+                        turn_id: Some("turn-1".to_owned()),
+                        payload: serde_json::json!({
+                            "messagesBefore":30,"messagesAfter":18,"messagesRemoved":12,
+                            "tokensBefore":48000,"tokensAfter":29600,"tokensFreed":18400,
+                            "reason":"context_pressure"
+                        }),
+                        ..Default::default()
+                    },
+                    danmo_work_native::api::EventDto {
+                        seq: 802,
+                        kind: "context.compacted".to_owned(),
+                        turn_id: Some("turn-1".to_owned()),
+                        payload: serde_json::json!({
+                            "turnsCompacted":48,"tokensBefore":64000,"tokensAfter":6200,
+                            "summary":"## 交接摘要
+
+- 保留用户目标与关键决策
+- 保留代码约束和待办事项
+- 省略重复讨论与中间探索",
+                            "retainFromTurnId":"turn-40"
+                        }),
+                        ..Default::default()
+                    },
+                    danmo_work_native::api::EventDto {
+                        seq: 803,
+                        kind: "model.switched".to_owned(),
+                        turn_id: Some("turn-2".to_owned()),
+                        payload: serde_json::json!({
+                            "fromModel":"mock/model-a","toModel":"mock/model-b",
+                            "effectiveAt":"next_turn"
+                        }),
+                        ..Default::default()
+                    },
+                ] {
+                    app.seed_demo_event(event);
+                }
+                app
+            });
+            app.show_ui(ui);
+        });
+    harness.run_steps(8);
+    settle_demo(&mut harness);
+    harness
+        .get_by_label_contains("已整理较早上下文")
+        .scroll_to_me();
+    harness.run_steps(4);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/timeline-system-events.png")
+        .unwrap();
+    harness
+        .get_by_label_contains("已整理较早上下文")
+        .click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_label_contains("已生成深度摘要")
+        .click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_label_contains("已生成深度摘要")
+        .scroll_to_me();
+    harness.run_steps(4);
+    harness
+        .render()
+        .unwrap()
+        .save("../out/run/timeline-system-events-expanded.png")
+        .unwrap();
+}
+
+#[test]
 #[ignore = "renders permission and ask_user dock states"]
 fn preview_request_states() {
     std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
