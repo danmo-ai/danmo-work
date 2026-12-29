@@ -8,10 +8,14 @@ Usage (from repo root):
 PNG and ICO are written on every platform. macOS .icns needs `iconutil`
 and is skipped with a warning when that tool is missing. Pillow is required.
 
-Design (modern productivity-tool style): a single geometric "D" monogram
-(Danmo) with a four-point spark in its counter (the AI agent), on a macOS
-continuous-curvature squircle with a soft drop shadow. Palette is the app's
-system blue (light #007AFF / dark #0A84FF), not the old indigo network motif.
+Design follows the Danmo Novel / DanQing family so the apps read as one
+set: a deep-ink ground (#3A1620) and the three traditional pigments
+(朱砂 vermilion, 石青 azurite, 赭石 ochre). Danmo Work is the work pad —
+a cream clipboard with a cinnabar clip, two azurite rules, and an ochre
+cut edge. The macOS continuous-curvature squircle is kept because this
+icon ships as a desktop .icns / .ico, not as a full-bleed mobile asset.
+
+Everything is drawn at 4x and downsampled once.
 """
 from __future__ import annotations
 
@@ -23,26 +27,35 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MASTER = os.path.join(SCRIPT_DIR, "icon_master.png")
 ICON_DIR = os.path.join(SCRIPT_DIR, "..", "native", "packaging", "icons")
+PREVIEW = os.path.join(SCRIPT_DIR, "..", "out", "app-icon-preview.png")
 SIZE = 1024
+SS = 4
 
-# Squircle / glyph tuning.
-SQUIRCLE_HALF = 412          # 824px artwork centred in the 1024 canvas
-SQUIRCLE_N = 5.0             # superellipse exponent (Apple-like curvature)
-GLYPH_SCALE = 1.18
-GRAD_TOP = (61, 139, 255)
-GRAD_BOTTOM = (10, 108, 255)
-D_COLOR = (255, 255, 255, 255)
-SPARK_COLOR = (18, 112, 255, 255)
+# Pigments shared with Danmo Novel, sampled from its shipped icon.
+INK = (58, 22, 32)          # #3A1620  deep plum ink ground
+VERMILION = (201, 55, 86)   # #C93756  朱砂 — the clip
+AZURITE = (42, 122, 130)    # #2A7A82  石青 — the rules
+OCHRE = (200, 172, 128)     # #C8AC80  赭石 — cut edge
+PAPER = (242, 230, 208)     # #F2E6D0  warmed page
+PAPER_SHADE = (223, 203, 172)
+
+# Squircle tuning: 824px artwork centred in the 1024 canvas.
+SQUIRCLE_HALF = 412
+SQUIRCLE_N = 5.0
 
 
-def _squircle_mask(size: int = SIZE) -> Image.Image:
+def lerp(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _squircle_mask(size: int) -> Image.Image:
     cx = cy = size / 2
-    a = SQUIRCLE_HALF
+    a = SQUIRCLE_HALF * (size / SIZE)
     n = SQUIRCLE_N
     pts = []
     for i in range(720):
@@ -59,100 +72,81 @@ def _squircle_mask(size: int = SIZE) -> Image.Image:
     return mask
 
 
-def _vertical_gradient(size: int, top: tuple, bottom: tuple) -> Image.Image:
-    grad = Image.new("RGB", (size, size))
-    d = ImageDraw.Draw(grad)
-    for y in range(size):
-        t = y / size
-        d.line(
-            [(0, y), (size - 1, y)],
-            fill=tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)),
-        )
-    return grad.convert("RGBA")
+def _ground(size: int) -> Image.Image:
+    """Full ink ground with a soft top-left lift.
+
+    A flat fill looks dead at 1024 and muddy at 20pt; a very low-contrast
+    diagonal wash keeps depth without reading as a gradient. Computed on a
+    small grid and upscaled so the wash stays cheap at 4x.
+    """
+    n = 64
+    img = Image.new("RGB", (n, n), INK)
+    px = img.load()
+    light = (76, 34, 48)
+    for y in range(n):
+        for x in range(n):
+            d = (x + y) / (2 * n)
+            t = max(0.0, 1.0 - d * 1.55) ** 2
+            px[x, y] = lerp(INK, light, t * 0.55)
+    return img.resize((size, size), Image.BICUBIC)
 
 
-def _d_geometry() -> tuple:
-    cx = cy = SIZE / 2
-    height = 480 * GLYPH_SCALE
-    radius = height / 2
-    thick = 96 * GLYPH_SCALE
-    straight = 150 * GLYPH_SCALE
-    width = straight + radius
-    x0 = cx - width / 2
-    xc = x0 + straight
-    y0 = cy - radius
-    y1 = cy + radius
-    return radius, thick, x0, xc, y0, y1
+def _draw_mark(img: Image.Image) -> None:
+    """Cream work pad, scaled to sit with Novel's book at the same weight."""
+    d = ImageDraw.Draw(img)
+    s = SS
 
+    def box(x0, y0, x1, y1):
+        return [x0 * s, y0 * s, x1 * s, y1 * s]
 
-def _d_mask() -> Image.Image:
-    radius, thick, x0, xc, y0, y1 = _d_geometry()
-    cy = SIZE / 2
-    solid = Image.new("L", (SIZE, SIZE), 0)
-    sd = ImageDraw.Draw(solid)
-    sd.rounded_rectangle([x0, y0, xc + 44 * GLYPH_SCALE, y1], radius=44 * GLYPH_SCALE, fill=255)
-    sd.pieslice([xc - radius, cy - radius, xc + radius, cy + radius], -90, 90, fill=255)
-    hole = Image.new("L", (SIZE, SIZE), 0)
-    hd = ImageDraw.Draw(hole)
-    hd.rounded_rectangle(
-        [x0 + thick, y0 + thick, xc + 20 * GLYPH_SCALE, y1 - thick],
-        radius=20 * GLYPH_SCALE,
-        fill=255,
-    )
-    r2 = radius - thick
-    hd.pieslice([xc - r2, cy - r2, xc + r2, cy + r2], -90, 90, fill=255)
-    return Image.composite(solid, Image.new("L", (SIZE, SIZE), 0), hole)
+    # Back sheet, ochre cut edge, then the cream board. One thin edge is
+    # enough; more sheets turn to grey mush below ~40pt. The pad is sized
+    # to Novel's book so the two marks weigh the same in the Dock.
+    d.rounded_rectangle(box(286, 308, 762, 812), radius=44 * s, fill=PAPER_SHADE)
+    d.rounded_rectangle(box(268, 280, 744, 784), radius=44 * s, fill=OCHRE)
+    d.rounded_rectangle(box(268, 258, 744, 762), radius=44 * s, fill=PAPER)
 
+    # Cinnabar clip. The punched ring is paper so the hardware reads as a
+    # clip rather than a second page; at 32pt it collapses to a highlight.
+    d.rounded_rectangle(box(424, 180, 588, 296), radius=22 * s, fill=VERMILION)
+    d.ellipse(box(476, 154, 536, 214), fill=VERMILION)
+    d.ellipse(box(492, 170, 520, 198), fill=PAPER)
 
-def _draw_spark(layer: Image.Image) -> None:
-    radius, thick, x0, xc, _y0, _y1 = _d_geometry()
-    cy = SIZE / 2
-    scx = ((x0 + thick) + (xc + radius - thick)) / 2
-    ro = 64 * GLYPH_SCALE
-    ri = 17 * GLYPH_SCALE
-    pts = []
-    for k in range(8):
-        ang = -math.pi / 2 + k * math.pi / 4
-        rr = ro if k % 2 == 0 else ri
-        pts.append((scx + rr * math.cos(ang), cy + rr * math.sin(ang)))
-    ImageDraw.Draw(layer).polygon(pts, fill=SPARK_COLOR)
+    # Two rules of work, not a paragraph. Azurite is the ink on the page.
+    # Kept thick enough that both strokes still separate at 32pt.
+    ink = lerp(AZURITE, PAPER, 0.10)
+    d.rounded_rectangle(box(340, 408, 672, 448), radius=20 * s, fill=ink)
+    d.rounded_rectangle(box(340, 516, 560, 556), radius=20 * s, fill=ink)
 
 
 def generate_master(path: str) -> None:
-    cx = cy = SIZE // 2
-    mask = _squircle_mask()
+    big = SIZE * SS
+    art = _ground(big)
+    _draw_mark(art)
+    art = art.resize((SIZE, SIZE), Image.LANCZOS).convert("RGBA")
+
+    mask = _squircle_mask(SIZE)
     img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-
-    # Soft drop shadow so the icon sits naturally in the Dock / taskbar.
-    shadow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    shadow.paste((8, 12, 28, 80), (0, 0), mask)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(24))
-    shifted = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    shifted.paste(shadow, (0, 16), shadow)
-    img = Image.alpha_composite(img, shifted)
-
-    # Blue gradient body clipped to the squircle.
-    img.paste(_vertical_gradient(SIZE, GRAD_TOP, GRAD_BOTTOM), (0, 0), mask)
-
-    # Gentle top inner highlight for a touch of depth.
-    hl = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    ImageDraw.Draw(hl).ellipse([cx - 560, cy - 760, cx + 560, cy - 180], fill=(255, 255, 255, 26))
-    hl = hl.filter(ImageFilter.GaussianBlur(60))
-    hl_clip = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    hl_clip.paste(hl, (0, 0), mask)
-    img = Image.alpha_composite(img, hl_clip)
-
-    # White "D" monogram.
-    d_layer = Image.new("RGBA", (SIZE, SIZE), D_COLOR)
-    img.paste(d_layer, (0, 0), _d_mask())
-
-    # Blue spark punched into the counter.
-    spark_layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    _draw_spark(spark_layer)
-    img = Image.alpha_composite(img, spark_layer)
-
+    img.paste(art, (0, 0), mask)
     img.save(path, "PNG")
     print(f"Saved {path}")
+
+
+def write_preview(master: Image.Image) -> None:
+    """Contact sheet so the mark can be judged at real sizes."""
+    sizes = [256, 180, 120, 80, 40, 20]
+    pad = 24
+    width = sum(sizes) + pad * (len(sizes) + 1)
+    height = 256 + pad * 2
+    sheet = Image.new("RGBA", (width, height), (244, 244, 246, 255))
+    x = pad
+    for s in sizes:
+        small = master.resize((s, s), Image.LANCZOS)
+        sheet.paste(small, (x, pad + (256 - s) // 2), small)
+        x += s + pad
+    os.makedirs(os.path.dirname(PREVIEW), exist_ok=True)
+    sheet.save(PREVIEW, "PNG")
+    print(f"  preview {PREVIEW}")
 
 
 def slice_icons() -> None:
@@ -184,11 +178,15 @@ def slice_icons() -> None:
             ("icon_512x512@2x.png", 1024),
         ]
         for fname, size in icns_sizes:
-            master.resize((size, size), Image.LANCZOS).save(os.path.join(iconset, fname), "PNG")
+            master.resize((size, size), Image.LANCZOS).save(
+                os.path.join(iconset, fname), "PNG"
+            )
 
         icns_path = os.path.join(ICON_DIR, "icon.icns")
         if shutil.which("iconutil"):
-            subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns_path], check=True)
+            subprocess.run(
+                ["iconutil", "-c", "icns", iconset, "-o", icns_path], check=True
+            )
             print("  icon.icns")
         else:
             print("  skip icon.icns (iconutil is macOS-only)")
@@ -197,10 +195,9 @@ def slice_icons() -> None:
 
     ico_sizes = [16, 24, 32, 48, 64, 128, 256]
     ico_path = os.path.join(ICON_DIR, "icon.ico")
-    master.resize((256, 256), Image.LANCZOS).save(
-        ico_path, format="ICO", sizes=[(s, s) for s in ico_sizes]
-    )
+    master.save(ico_path, format="ICO", sizes=[(s, s) for s in ico_sizes])
     print("  icon.ico")
+    write_preview(master)
     print(f"\nDone! Native icons in {ICON_DIR}")
 
 
