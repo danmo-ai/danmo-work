@@ -139,7 +139,7 @@ pub fn expert_picker(
                             })
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .strong()
-                            .color(ui.danmo_theme().palette.label_quaternary),
+                            .color(ui.danmo_theme().palette.label_tertiary),
                         );
                         for agent in agents {
                             let index = filtered
@@ -225,7 +225,7 @@ fn picker_frame(
     let theme = ui.danmo_theme();
     let pane = WorkspacePane::new()
         .floating(true)
-        .fill(theme.palette.bg_base)
+        .fill(theme.palette.bg_popover)
         .padding(12, 10)
         .margin(0, 0)
         .frame(&theme)
@@ -312,6 +312,6 @@ fn picker_search(ui: &mut egui::Ui, query: &mut String, label: &str) {
         .id_salt(label)
         .placeholder(label)
         .accessible_name(label)
-        .icon(Icon::Search)
+        .search(true)
         .show(ui);
 }

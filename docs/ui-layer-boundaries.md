@@ -16,5 +16,7 @@ The native workspace composes product behavior from the shared Danmo UI layer. T
 - Shared widgets never import danmo-work or product domain types.
 - Product code chooses layout, routing, persistence and API behavior; shared code owns reusable visual/theme primitives.
 - Use Theme::named, all_themes, ThemeInfo::swatch and WorkspacePane rather than hardcoded product colors, radii or shadows.
+- Surfaces follow the system-blue ladder: content cards and grouped sections use `bg_group`; floating Composer, pickers, approvals and popups use `bg_popover`. Readable captions use `label_tertiary`; `label_quaternary` stays on decorative marks.
+- Session and settings sidebars use `ListRow::sidebar(true)`. Filter fields use `TextInput::search(true)`. Title-bar chrome groups related icon buttons in `ToolbarGroup`.
 - The central conversation is one panel. The product-owned Composer is overlaid by the host; model and Agent state stay in danmo-work.
 - Composer, its pickers and queue live in native/src/widgets/composer*.rs. Session/Agent activity, message, approval and tool workflow types also remain in native/src/widgets.

@@ -147,7 +147,7 @@ fn header(ui: &mut Ui, author: Option<&str>, time: Option<&str>, right: bool) {
                     ui.label(rich_text(
                         &theme,
                         TextRole::Caption,
-                        theme.palette.label_quaternary,
+                        theme.palette.label_tertiary,
                         time,
                     ));
                 }
@@ -173,7 +173,7 @@ fn header(ui: &mut Ui, author: Option<&str>, time: Option<&str>, right: bool) {
                 ui.label(rich_text(
                     &theme,
                     TextRole::Caption,
-                    theme.palette.label_quaternary,
+                    theme.palette.label_tertiary,
                     time,
                 ));
             }

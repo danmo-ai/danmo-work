@@ -841,7 +841,7 @@ pub fn section<R>(
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     egui::Frame::new()
-        .fill(theme.palette.bg_base)
+        .fill(theme.palette.bg_group)
         .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
         .inner_margin(egui::Margin::symmetric(16, 16))
@@ -957,7 +957,11 @@ pub fn nav_row(
     icon: Icon,
     label: &str,
 ) -> egui::Response {
-    let response = ListRow::new(label).icon(icon).selected(selected).show(ui);
+    let response = ListRow::new(label)
+        .sidebar(true)
+        .icon(icon)
+        .selected(selected)
+        .show(ui);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, selected, label.to_owned())
     });
@@ -1140,7 +1144,7 @@ pub fn read_only_scope<R>(
 /// Compact inline notice used on read-only builtin details.
 pub fn read_only_banner(ui: &mut egui::Ui, theme: &Theme, title: &str, body: &str) {
     egui::Frame::new()
-        .fill(theme.palette.bg_base)
+        .fill(theme.palette.bg_group)
         .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
         .inner_margin(egui::Margin::symmetric(12, 10))
@@ -1209,7 +1213,7 @@ pub fn bottom_bar(
 /// A metric card: label, value and an optional hint.
 pub fn stat_tile(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &str, hint: &str) {
     egui::Frame::new()
-        .fill(theme.palette.bg_base)
+        .fill(theme.palette.bg_group)
         .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
         .corner_radius(egui::CornerRadius::same(theme.radius.card))
         .inner_margin(egui::Margin::symmetric(16, 16))

@@ -159,8 +159,8 @@ impl<'a> Composer<'a> {
 
         let frame = WorkspacePane::new()
             .floating(self.floating)
-            // Floating surface spec: bg_base + elevation ring/shadow, not layer-01.
-            .fill(palette.bg_base)
+            // Floating surfaces use the popover fill and elevation ring.
+            .fill(palette.bg_popover)
             .padding(0, 0)
             .margin(0, 0)
             .frame(&theme);

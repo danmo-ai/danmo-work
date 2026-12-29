@@ -459,7 +459,7 @@ impl KnowledgeModule {
             TextInput::new(&mut self.doc_query)
                 .accessible_name(crate::i18n::tr("文内搜索"))
                 .placeholder(crate::i18n::tr("文内搜索"))
-                .icon(Icon::Search)
+                .search(true)
                 .clearable(false)
                 .width(field_width)
                 .show(ui);

@@ -36,6 +36,9 @@
 - 术语：新建 X（持久对象）/ 添加 X（附属项或账号）/ 删除 X（持久数据）/ 移除（chip、附件、绑定）/ 刷新（页面级）/ 刷新 X（对象级）/ 停止（运行中任务）。
 - 快捷键提示统一 `Keybinding::current_platform()`；底栏chip 与 tooltip 均使用平台文本。
 - Hover 预览、键盘高亮等状态使用 `RowActive` / `SurfaceInset` 令牌；不使用裸色值。
+- 标题栏右侧的命令面板与右面板开关放入 `ToolbarGroup`（可访问名称「视图」）；主操作「新会话」留在组外。
+- 侧栏会话行使用 `ListRow::sidebar(true)`；设置导航行同样走侧栏样式。
+- 搜索与筛选输入使用 `TextInput::search(true)`。
 
 ## 4. 校验
 

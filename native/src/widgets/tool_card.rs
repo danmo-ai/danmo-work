@@ -329,7 +329,7 @@ impl<'a> ToolCard<'a> {
                         ui,
                         preview,
                         theme.font_id(TextRole::Caption),
-                        palette.label_quaternary,
+                        palette.label_tertiary,
                         (rect.width() - 24.0).max(0.0),
                     );
                     ui.painter().galley(
@@ -338,7 +338,7 @@ impl<'a> ToolCard<'a> {
                             rect.center().y - galley.size().y / 2.0,
                         ),
                         galley,
-                        palette.label_quaternary,
+                        palette.label_tertiary,
                     );
                 }
             }

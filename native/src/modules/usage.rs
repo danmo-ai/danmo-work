@@ -516,7 +516,7 @@ impl UsageModule {
                 0.0
             };
             let response = egui::Frame::new()
-                .fill(theme.palette.bg_base)
+                .fill(theme.palette.bg_group)
                 .stroke(egui::Stroke::new(1.0, theme.palette.border_subtle))
                 .corner_radius(egui::CornerRadius::same(theme.radius.card))
                 .inner_margin(egui::Margin::symmetric(14, 12))
