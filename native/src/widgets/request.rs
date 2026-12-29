@@ -89,8 +89,8 @@ impl RequestView<'_> {
         // Floating cards stay opaque; tint only the border/icon so timeline
         // prose never bleeds through the decision surface.
         let (fill, border) = match self.kind {
-            RequestKind::Permission => (palette.bg_base, palette.warning_border),
-            RequestKind::Question => (palette.bg_base, palette.accent_tint_strong),
+            RequestKind::Permission => (palette.bg_popover, palette.warning_border),
+            RequestKind::Question => (palette.bg_popover, palette.accent_tint_strong),
         };
         let frame = WorkspacePane::new()
             .floating(true)
@@ -420,7 +420,7 @@ fn option_row(ui: &mut Ui, label: &str, index: usize, is_default: bool, enabled:
     let hint_galley = painter.layout_no_wrap(
         hint.clone(),
         theme.font_id(TextRole::MonoSmall),
-        palette.label_quaternary,
+        palette.label_tertiary,
     );
     let hint_w = if hint.is_empty() {
         0.0
@@ -434,7 +434,7 @@ fn option_row(ui: &mut Ui, label: &str, index: usize, is_default: bool, enabled:
                 rect.center().y - hint_galley.size().y / 2.0,
             ),
             hint_galley,
-            palette.label_quaternary,
+            palette.label_tertiary,
         );
     }
     let text_color = if enabled {

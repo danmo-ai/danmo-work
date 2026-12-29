@@ -233,7 +233,7 @@ impl SkillsModule {
                             TextInput::new(&mut filter_input)
                                 .accessible_name(crate::i18n::tr("搜索技能"))
                                 .placeholder(crate::i18n::tr("搜索技能"))
-                                .icon(Icon::Search)
+                                .search(true)
                                 .show(ui);
                             ui.add_space(8.0);
                             if items.is_empty() {
@@ -1248,7 +1248,7 @@ impl SkillsModule {
                 .width(680.0)
                 .show(&egui_ctx, &mut open, |ui| {
                     egui::Frame::new()
-                        .fill(theme.palette.bg_base)
+                        .fill(theme.palette.bg_group)
                         .corner_radius(egui::CornerRadius::same(theme.radius.card))
                         .inner_margin(egui::Margin::same(12))
                         .show(ui, |ui| {

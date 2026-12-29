@@ -176,14 +176,21 @@ fn selecting_a_session_updates_state() {
 fn titlebar_toggles_left_panel_and_shows_window_buttons() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
-    // macOS keeps the native traffic lights in the transparent titlebar.
-    if !cfg!(target_os = "macos") {
-        for label in ["最小化窗口", "最大化窗口", "全屏", "关闭窗口"] {
-            assert!(
-                harness.query_all_by_label(label).next().is_some(),
-                "missing window control: {label}"
-            );
-        }
+    // macOS keeps the native traffic lights. Linux draws the same three
+    // lights; Windows draws caption buttons, including fullscreen.
+    #[cfg(target_os = "linux")]
+    for label in ["关闭窗口", "最小化窗口", "最大化窗口"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "missing window control: {label}"
+        );
+    }
+    #[cfg(target_os = "windows")]
+    for label in ["最小化窗口", "最大化窗口", "全屏", "关闭窗口"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "missing window control: {label}"
+        );
     }
     harness
         .get_by_role_and_label(egui::Role::Button, "收起左面板")

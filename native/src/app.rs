@@ -4461,29 +4461,31 @@ impl NativeApp {
                     }
                     ui.add_space(8.0);
                 }
-                if IconButton::new(Icon::Command, t!("命令面板"))
+                ToolbarGroup::new(t!("视图")).show(ui, |ui| {
+                    if IconButton::new(Icon::Command, t!("命令面板"))
+                        .size(ControlSize::Medium)
+                        .shortcut(Keybinding::key(egui::Key::K).command())
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.palette.toggle();
+                    }
+                    if IconButton::new(
+                        Icon::PanelRight,
+                        if self.inspector_open {
+                            t!("收起右面板")
+                        } else {
+                            t!("展开右面板")
+                        },
+                    )
                     .size(ControlSize::Medium)
-                    .shortcut(Keybinding::key(egui::Key::K).command())
+                    .shortcut(Keybinding::key(egui::Key::B).command().shift())
                     .show(ui)
                     .clicked()
-                {
-                    self.palette.toggle();
-                }
-                if IconButton::new(
-                    Icon::PanelRight,
-                    if self.inspector_open {
-                        t!("收起右面板")
-                    } else {
-                        t!("展开右面板")
-                    },
-                )
-                .size(ControlSize::Medium)
-                .shortcut(Keybinding::key(egui::Key::B).command().shift())
-                .show(ui)
-                .clicked()
-                {
-                    toggle_panel = true;
-                }
+                    {
+                        toggle_panel = true;
+                    }
+                });
             });
         });
 
@@ -4831,8 +4833,7 @@ impl NativeApp {
                         let search_id = TextInput::new(&mut self.sidebar_filter)
                             .id_salt("native-sidebar-search")
                             .placeholder(t!("搜索会话或项目"))
-                            .icon(Icon::Search)
-                            .quiet(true)
+                            .search(true)
                             .clearable(true)
                             .accessible_name(t!("搜索会话或项目"))
                             .show(ui)
@@ -5180,6 +5181,7 @@ impl NativeApp {
                                                         let row = ListRow::new(
                                                             Self::session_title(session),
                                                         )
+                                                        .sidebar(true)
                                                         .dot(tone)
                                                         .live(tone == Tone::Accent)
                                                         .trailing(time.as_str())
@@ -7128,7 +7130,7 @@ impl NativeApp {
                                                             danmo_ui::theme(ui.ctx())
                                                                 .font_id(TextRole::Caption),
                                                         )
-                                                        .color(palette.label_quaternary),
+                                                        .color(palette.label_tertiary),
                                                 );
                                             });
                                     })
@@ -8071,7 +8073,7 @@ impl NativeApp {
             self.turns.len() as i64
         };
         let frame = egui::Frame::new()
-            .fill(palette.bg_base)
+            .fill(palette.bg_popover)
             .stroke(egui::Stroke::new(1.0, palette.elevation_ring))
             .corner_radius(egui::CornerRadius::same(8))
             .inner_margin(egui::Margin::same(12))
@@ -8547,7 +8549,7 @@ impl NativeApp {
                         ui.label(
                             RichText::new("/")
                                 .font(theme.font_id(TextRole::Caption))
-                                .color(theme.palette.label_quaternary),
+                                .color(theme.palette.label_tertiary),
                         );
                         ui.label(
                             RichText::new(t!("专家回合"))
@@ -8797,7 +8799,7 @@ impl NativeApp {
         }
         let title = t!("文件变更 · {} 个文件").replace("{}", &paths.len().to_string());
         egui::Frame::new()
-            .fill(theme.palette.bg_base)
+            .fill(theme.palette.bg_group)
             .stroke(Stroke::new(1.0, theme.palette.border_subtle))
             .corner_radius(egui::CornerRadius::same(theme.radius.control))
             .inner_margin(Margin::symmetric(8, 6))
@@ -8871,7 +8873,7 @@ impl NativeApp {
                                 ui.label(
                                     RichText::new(t!("没有可显示的 diff。"))
                                         .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                        .color(theme.palette.label_quaternary),
+                                        .color(theme.palette.label_tertiary),
                                 );
                                 return;
                             }
@@ -12075,6 +12077,7 @@ impl NativeApp {
                         ui.label(t!("搜索并选择要连接的模型服务。"));
                         ui.add_space(8.0);
                         TextInput::new(&mut provider_search)
+                            .search(true)
                             .accessible_name(t!("搜索 Provider"))
                             .placeholder(t!("搜索 Provider / 厂商"))
                             .show(ui);
@@ -12207,6 +12210,7 @@ impl NativeApp {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             TextInput::new(&mut model_filter)
+                                .search(true)
                                 .accessible_name(t!("搜索模型"))
                                 .placeholder(t!("搜索当前 Provider 的模型"))
                                 .width((ui.available_width() - 96.0).max(160.0))
@@ -13077,8 +13081,7 @@ impl NativeApp {
             return;
         }
         TextInput::new(&mut self.tables_filter)
-            .icon(Icon::Search)
-            .quiet(true)
+            .search(true)
             .placeholder(t!("筛选表格"))
             .accessible_name(t!("筛选表格"))
             .show(ui);
@@ -13153,8 +13156,7 @@ impl NativeApp {
             return;
         };
         TextInput::new(&mut self.table_filter)
-            .icon(Icon::Search)
-            .quiet(true)
+            .search(true)
             .placeholder(t!("筛选行"))
             .accessible_name(t!("筛选行"))
             .show(ui);
@@ -13402,7 +13404,7 @@ impl NativeApp {
             ui.label(
                 RichText::new(t!("点击表头排序"))
                     .font(theme.font_id(TextRole::Caption))
-                    .color(theme.palette.label_quaternary),
+                    .color(theme.palette.label_tertiary),
             );
         });
     }
@@ -14347,7 +14349,7 @@ impl NativeApp {
                 ui.label(
                     RichText::new(t!("点击终端直接输入"))
                         .font(theme.font_id(TextRole::Caption))
-                        .color(theme.palette.label_quaternary),
+                        .color(theme.palette.label_tertiary),
                 );
             }
             let caption = self
@@ -14449,8 +14451,7 @@ impl NativeApp {
                 ui,
                 |ui| {
                     TextInput::new(&mut self.terminal_find)
-                        .icon(Icon::Search)
-                        .quiet(true)
+                        .search(true)
                         .placeholder(t!("查找输出"))
                         .accessible_name(t!("查找输出"))
                         .show(ui)
@@ -14622,8 +14623,7 @@ impl NativeApp {
         }
         TextInput::new(&mut self.traj_filter)
             .placeholder(t!("过滤轨迹"))
-            .icon(Icon::Search)
-            .quiet(true)
+            .search(true)
             .accessible_name(t!("过滤轨迹"))
             .show(ui);
         let mut groups = if self.compose_open {
@@ -14756,7 +14756,7 @@ impl NativeApp {
                             .replacen("{}", &duration((end - start).max(0) / 1000), 1),
                     )
                     .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                    .color(theme.palette.label_quaternary),
+                    .color(theme.palette.label_tertiary),
                 );
             }
             if self.traj_fold_tools {
@@ -15014,8 +15014,7 @@ impl NativeApp {
 
         let mut clicked = None;
         TextInput::new(&mut self.changes_filter)
-            .icon(Icon::Search)
-            .quiet(true)
+            .search(true)
             .placeholder(t!("筛选变更"))
             .accessible_name(t!("筛选变更"))
             .show(ui);
@@ -15160,7 +15159,7 @@ impl NativeApp {
                         ui.label(
                             RichText::new(crate::modules::truncate(remote.fetch_url.as_str(), 40))
                                 .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                .color(theme.palette.label_quaternary),
+                                .color(theme.palette.label_tertiary),
                         );
                     });
                 }
@@ -15607,8 +15606,7 @@ impl NativeApp {
             return header_action;
         }
         TextInput::new(&mut self.files_filter)
-            .icon(Icon::Search)
-            .quiet(true)
+            .search(true)
             .placeholder(t!("筛选文件"))
             .accessible_name(t!("筛选文件"))
             .show(ui);
@@ -15810,7 +15808,7 @@ impl NativeApp {
                         .color(theme.palette.label_tertiary),
                 );
                 ui.add_space(6.0);
-                if menu_item(ui, t!("复制路径"), None, None, false).clicked() {
+                if menu_item(ui, t!("复制路径"), None, None, true).clicked() {
                     copy_path = true;
                 }
             });
@@ -15830,14 +15828,14 @@ impl NativeApp {
                     .icon(Icon::MoreHorizontal)
                     .icon_only(true)
                     .show(ui, |ui| {
-                        if menu_item(ui, t!("复制路径"), None, None, false).clicked() {
+                        if menu_item(ui, t!("复制路径"), None, None, true).clicked() {
                             copy_path = true;
                         }
-                        if can_copy && menu_item(ui, t!("复制内容"), None, None, false).clicked()
+                        if can_copy && menu_item(ui, t!("复制内容"), None, None, true).clicked()
                         {
                             copy_content = true;
                         }
-                        if html && menu_item(ui, t!("在浏览器中打开"), None, None, false).clicked()
+                        if html && menu_item(ui, t!("在浏览器中打开"), None, None, true).clicked()
                         {
                             open_browser = true;
                         }
@@ -15847,7 +15845,7 @@ impl NativeApp {
                             } else {
                                 t!("查看源码")
                             };
-                            if menu_item(ui, label, None, None, false).clicked() {
+                            if menu_item(ui, label, None, None, true).clicked() {
                                 toggle_source = true;
                             }
                         }
@@ -16268,7 +16266,7 @@ impl NativeApp {
                 let mut toggle_expanded = false;
                 let preview_max = (full.height() * 0.3).clamp(160.0, 260.0);
                 egui::Frame::new()
-                    .fill(theme.palette.bg_base)
+                    .fill(theme.palette.bg_group)
                     .stroke(Stroke::new(1.0, theme.palette.border))
                     .corner_radius(egui::CornerRadius::same(theme.radius.card))
                     .inner_margin(Margin::symmetric(14, 12))
@@ -16290,7 +16288,7 @@ impl NativeApp {
                                     ui.label(
                                         RichText::new(format!("{} {}", t!("更新"), updated))
                                             .font(theme.font_id(TextRole::Caption))
-                                            .color(theme.palette.label_quaternary),
+                                            .color(theme.palette.label_tertiary),
                                     );
                                 }
                             }
@@ -16416,7 +16414,7 @@ impl NativeApp {
                                     plan_legend_item(
                                         ui,
                                         theme,
-                                        theme.palette.label_quaternary,
+                                        theme.palette.label_tertiary,
                                         format!("{} {}", t!("取消"), cancelled),
                                     );
                                 }
@@ -16507,7 +16505,7 @@ impl NativeApp {
             footer_ui.add_space(8.0);
             if busy {
                 egui::Frame::new()
-                    .fill(theme.palette.bg_base)
+                    .fill(theme.palette.bg_group)
                     .stroke(Stroke::new(1.0, theme.palette.border_subtle))
                     .corner_radius(egui::CornerRadius::same(theme.radius.control))
                     .inner_margin(Margin::symmetric(12, 0))
@@ -16620,9 +16618,7 @@ impl NativeApp {
                         format!("{} {}", todo_label(&todo.status), todo.content),
                     )
                 });
-                let color = if todo.status == "cancelled" {
-                    theme.palette.label_quaternary
-                } else if finished {
+                let color = if todo.status == "cancelled" || finished {
                     theme.palette.label_tertiary
                 } else {
                     theme.palette.label_primary
@@ -16866,7 +16862,7 @@ fn plan_content_preview(
                 egui::pos2(rect.left(), rect.bottom() - fade_height),
                 rect.max,
             );
-            let bg = theme.palette.bg_base;
+            let bg = theme.palette.bg_group;
             let clear = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
             let mut mesh = egui::Mesh::default();
             mesh.colored_vertex(fade.left_top(), clear);
@@ -17581,7 +17577,7 @@ fn tool_section_label(ui: &mut egui::Ui, theme: &Theme, label: &str) {
     ui.label(
         RichText::new(label)
             .font(theme.font_id(TextRole::Caption))
-            .color(theme.palette.label_quaternary),
+            .color(theme.palette.label_tertiary),
     );
     ui.add_space(4.0);
 }
@@ -19944,7 +19940,7 @@ fn render_traj_row(
     let tag_color = match row.state {
         RowState::Error => palette.danger,
         RowState::Pending | RowState::Running => palette.warning,
-        RowState::Muted => palette.label_quaternary,
+        RowState::Muted => palette.label_tertiary,
         RowState::Ok => palette.label_tertiary,
     };
     let tag = painter.layout_no_wrap(
