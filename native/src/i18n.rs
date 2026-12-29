@@ -316,6 +316,8 @@ const EN: &[(&str, &str)] = &[
     ("树", "Tree"),
     ("看板", "Board"),
     ("新建项目", "New project"),
+    ("Danmo Work", "Danmo Work"),
+    ("本机工作区", "Local workspace"),
     ("设置", "Settings"),
     ("模块", "Modules"),
     ("命令面板", "Command palette"),

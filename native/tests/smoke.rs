@@ -1379,6 +1379,8 @@ fn rail_create_rows_replace_the_list_board_switch() {
         .query_all_by_role_and_label(egui::Role::Button, "新建项目")
         .next()
         .is_some());
+    assert!(harness.query_all_by_label("Danmo Work").next().is_some());
+    assert!(harness.query_all_by_label("本机工作区").next().is_some());
 
     harness
         .get_by_role_and_label(egui::Role::Button, "新建会话")

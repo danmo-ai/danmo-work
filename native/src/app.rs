@@ -118,61 +118,113 @@ fn panel_floor(tab: usize) -> f32 {
     }
 }
 
-/// Sidebar create action: same 30pt row, icon and hover wash as a project header.
-fn rail_action_row(
+/// Space reserved under the session list for the identity footer.
+const RAIL_FOOTER_HEIGHT: f32 = 52.0;
+/// Project group headers stay shorter than session rows so the list reads as
+/// a set of captions over the sessions they contain.
+const RAIL_GROUP_HEADER_HEIGHT: f32 = 24.0;
+
+/// Project caption: name on the leading edge, session count and disclosure on
+/// the trailing edge, aligned with the session rows below.
+fn rail_project_header(
     ui: &mut egui::Ui,
     theme: &Theme,
-    icon: Icon,
-    label: &str,
-    active: bool,
-) -> egui::Response {
+    group_id: &str,
+    name: &str,
+    session_count: usize,
+    expanded: bool,
+) -> (egui::Response, bool) {
+    let palette = theme.palette;
     let (rect, response) = ui.allocate_exact_size(
-        egui::Vec2::new(ui.available_width(), 30.0),
+        egui::Vec2::new(ui.available_width(), RAIL_GROUP_HEADER_HEIGHT),
         egui::Sense::click(),
     );
-    let hovered = response.hovered();
-    if hovered || active {
+    let row_hovered = response.hovered();
+    if row_hovered {
         ui.painter().rect_filled(
             rect,
-            egui::CornerRadius::same(theme.radius.button),
-            theme.palette.surface_inset_hover,
+            egui::CornerRadius::same(theme.radius.row),
+            palette.surface_inset_hover,
         );
     }
-    let icon_color = if hovered || active {
-        theme.palette.label_primary
-    } else {
-        theme.palette.label_tertiary
-    };
-    let text_color = if hovered || active {
-        theme.palette.label_primary
-    } else {
-        theme.palette.label_secondary
-    };
-    icon.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::Pos2::new(rect.left() + 12.0, rect.center().y),
-            egui::Vec2::splat(14.0),
-        ),
-        icon_color,
+    let pad = danmo_ui::core::spec::row::PAD_X;
+    let count_label = session_count.to_string();
+    let count = ui.painter().layout_no_wrap(
+        count_label,
+        theme.font_id(TextRole::Caption),
+        palette.label_tertiary,
     );
-    let name = crate::modules::ellipsized(
+    let chevron_slot = 14.0;
+    let plus_slot = if row_hovered { 22.0 } else { 0.0 };
+    let trailing = pad + chevron_slot + 6.0 + count.size().x + 8.0 + plus_slot;
+    let name_color = if row_hovered {
+        palette.label_secondary
+    } else {
+        palette.label_tertiary
+    };
+    let title = crate::modules::ellipsized(
         ui,
-        label,
-        theme.font_id(TextRole::Nav),
-        text_color,
-        (rect.width() - 32.0).max(0.0),
+        name,
+        theme.font_id(TextRole::Caption),
+        name_color,
+        (rect.width() - pad - trailing).max(0.0),
     );
     ui.painter().galley(
-        egui::Pos2::new(rect.left() + 24.0, rect.center().y - name.size().y / 2.0),
-        name,
-        text_color,
+        egui::Pos2::new(rect.left() + pad, rect.center().y - title.size().y / 2.0),
+        title,
+        name_color,
     );
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let chevron = if expanded {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let chevron_center = egui::Pos2::new(rect.right() - pad - 6.0, rect.center().y);
+    chevron.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(chevron_center, egui::Vec2::splat(12.0)),
+        if row_hovered {
+            palette.label_secondary
+        } else {
+            palette.label_quaternary
+        },
+    );
+    let count_right = chevron_center.x - 10.0;
+    ui.painter().galley(
+        egui::Pos2::new(
+            count_right - count.size().x,
+            rect.center().y - count.size().y / 2.0,
+        ),
+        count,
+        palette.label_tertiary,
+    );
+    let mut quick_new = false;
+    if row_hovered {
+        let quick = egui::Rect::from_center_size(
+            egui::Pos2::new(count_right - 22.0 - 11.0, rect.center().y),
+            egui::Vec2::splat(22.0),
+        );
+        let clicked =
+            egui::Area::new(ui.make_persistent_id(("native-project-quick-new", group_id)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(quick.min)
+                .constrain_to(ui.clip_rect())
+                .fade_in(false)
+                .show(ui.ctx(), |ui| {
+                    crate::widgets::row_action(Icon::Plus, t!("在此项目新建会话")).show(ui)
+                })
+                .inner
+                .clicked();
+        quick_new = clicked;
+    }
+    let response = response.on_hover_text(name);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.to_owned())
+        egui::WidgetInfo::selected(egui::Role::Button, true, expanded, name.to_owned())
     });
-    response
+    (
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        quick_new,
+    )
 }
 
 /// Stable popup id for the session usage popover.
@@ -4261,7 +4313,7 @@ impl NativeApp {
         window_action
     }
 
-    /// Full-height rail header: traffic-light clearance and the collapse control.
+    /// Full-height rail header: traffic-light clearance, product name, collapse.
     fn rail_header(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let height = Self::titlebar_height();
         let (rect, _) = ui.allocate_exact_size(
@@ -4282,6 +4334,25 @@ impl NativeApp {
             if let Some(action) = Self::leading_window_controls(ui) {
                 window_action = Some(action);
             }
+            ui.add_space(4.0);
+            // Leave the collapse control its slot; the name yields first.
+            let name_width = (ui.available_width() - 44.0).max(0.0);
+            let name = crate::modules::ellipsized(
+                ui,
+                t!("Danmo Work"),
+                theme.heading_font(danmo_ui::core::spec::UI.size),
+                theme.palette.label_primary,
+                name_width,
+            );
+            let (name_rect, _) = ui.allocate_exact_size(
+                egui::Vec2::new(name_width, name.size().y),
+                egui::Sense::hover(),
+            );
+            ui.painter().galley(
+                egui::Pos2::new(name_rect.left(), name_rect.center().y - name.size().y / 2.0),
+                name,
+                theme.palette.label_primary,
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if IconButton::new(Icon::Sidebar, t!("收起左面板"))
@@ -4840,12 +4911,19 @@ impl NativeApp {
                             .id;
                         self.sidebar_search_id = Some(search_id);
                         ui.add_space(8.0);
-                        if rail_action_row(ui, &theme, Icon::Plus, t!("新建会话"), false).clicked()
+                        if Button::primary(t!("新建会话"))
+                            .icon(Icon::Plus)
+                            .full_width()
+                            .show(ui)
+                            .clicked()
                         {
                             new_session_request = Some(None);
                         }
-                        ui.add_space(2.0);
-                        if rail_action_row(ui, &theme, Icon::Folder, t!("新建项目"), false)
+                        ui.add_space(4.0);
+                        if Button::ghost(t!("新建项目"))
+                            .icon(Icon::Folder)
+                            .full_width()
+                            .show(ui)
                             .clicked()
                         {
                             new_project_click = true;
@@ -4853,27 +4931,26 @@ impl NativeApp {
                         if new_project_click {
                             new_project_request = true;
                         }
-                        if self.network
-                            && !self.loading_sessions
-                            && rail_action_row(
-                                ui,
-                                &theme,
-                                Icon::Folder,
-                                t!("已归档会话"),
-                                self.show_archived_sessions,
-                            )
-                            .clicked()
-                        {
-                            self.show_archived_sessions = !self.show_archived_sessions;
-                            self.sessions.clear();
-                            self.compose_open = false;
-                            self.selected = None;
-                            self.open_module(Module::Sessions);
-                            self.refresh_sessions();
+                        if self.network && !self.loading_sessions {
+                            ui.add_space(2.0);
+                            if Button::ghost(t!("已归档会话"))
+                                .icon(Icon::Folder)
+                                .full_width()
+                                .selected(self.show_archived_sessions)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.show_archived_sessions = !self.show_archived_sessions;
+                                self.sessions.clear();
+                                self.compose_open = false;
+                                self.selected = None;
+                                self.open_module(Module::Sessions);
+                                self.refresh_sessions();
+                            }
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
 
-                        let list_height = (ui.available_height() - 47.0).max(120.0);
+                        let list_height = (ui.available_height() - RAIL_FOOTER_HEIGHT).max(120.0);
                         let mut clear_search_request = false;
                         ScrollArea::vertical()
                             .id_salt("native-session-list")
@@ -4915,7 +4992,7 @@ impl NativeApp {
                                         Notice::warning(t!("还没有会话"))
                                             .body(t!("先创建一个会话。"))
                                             .show(ui);
-                                        if Button::primary(t!("刷新")).show(ui).clicked() {
+                                        if Button::new(t!("刷新")).show(ui).clicked() {
                                             self.refresh_sessions();
                                         }
                                     }
@@ -4988,121 +5065,21 @@ impl NativeApp {
                                         // hits are visible without manual expansion.
                                         let expanded = !filter.is_empty()
                                             || self.expanded_projects.contains(&group.id);
-                                        let (rect, response) = ui.allocate_exact_size(
-                                            egui::Vec2::new(ui.available_width(), 30.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let row_hovered = response.hovered();
-                                        if row_hovered {
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                egui::CornerRadius::same(theme.radius.button),
-                                                palette.surface_inset_hover,
-                                            );
-                                        }
-                                        let header_icon_color = if row_hovered {
-                                            palette.label_primary
-                                        } else {
-                                            palette.label_tertiary
-                                        };
-                                        Icon::Folder.paint(
-                                            ui.painter(),
-                                            egui::Rect::from_center_size(
-                                                egui::Pos2::new(
-                                                    rect.left() + 12.0,
-                                                    rect.center().y,
-                                                ),
-                                                egui::Vec2::splat(14.0),
-                                            ),
-                                            header_icon_color,
-                                        );
-                                        let name_color = if row_hovered {
-                                            palette.label_primary
-                                        } else {
-                                            palette.label_secondary
-                                        };
-                                        let name = crate::modules::ellipsized(
+                                        let (response, quick_new) = rail_project_header(
                                             ui,
+                                            &theme,
+                                            group.id.as_str(),
                                             group.name.as_str(),
-                                            theme.font_id(TextRole::Nav),
-                                            name_color,
-                                            rect.width() - 24.0 - 44.0,
+                                            group.sessions.len(),
+                                            expanded,
                                         );
-                                        ui.painter().galley(
-                                            egui::Pos2::new(
-                                                rect.left() + 24.0,
-                                                rect.center().y - name.size().y / 2.0,
-                                            ),
-                                            name,
-                                            name_color,
-                                        );
-                                        let icon = if expanded {
-                                            Icon::ChevronDown
-                                        } else {
-                                            Icon::ChevronRight
-                                        };
-                                        icon.paint(
-                                            ui.painter(),
-                                            egui::Rect::from_center_size(
-                                                egui::Pos2::new(
-                                                    rect.right() - 10.0,
-                                                    rect.center().y,
-                                                ),
-                                                egui::Vec2::splat(12.0),
-                                            ),
-                                            if row_hovered {
-                                                palette.label_secondary
+                                        if quick_new {
+                                            new_session_request = Some(if group.id == "__none__" {
+                                                None
                                             } else {
-                                                palette.label_quaternary
-                                            },
-                                        );
-                                        // Hover reveals a quick "new session here".
-                                        let quick = egui::Rect::from_center_size(
-                                            egui::Pos2::new(rect.right() - 32.0, rect.center().y),
-                                            egui::Vec2::splat(22.0),
-                                        );
-                                        let quick_hovered = ui.ctx().input(|input| {
-                                            input
-                                                .pointer
-                                                .hover_pos()
-                                                .is_some_and(|pos| quick.contains(pos))
-                                        });
-                                        if row_hovered || quick_hovered {
-                                            let clicked = egui::Area::new(ui.make_persistent_id((
-                                                "native-project-quick-new",
-                                                &group.id,
-                                            )))
-                                            .order(egui::Order::Foreground)
-                                            .fixed_pos(quick.min)
-                                            .constrain_to(ui.clip_rect())
-                                            .fade_in(false)
-                                            .show(ui.ctx(), |ui| {
-                                                crate::widgets::row_action(
-                                                    Icon::Plus,
-                                                    t!("在此项目新建会话"),
-                                                )
-                                                .show(ui)
-                                            })
-                                            .inner
-                                            .clicked();
-                                            if clicked {
-                                                new_session_request =
-                                                    Some(if group.id == "__none__" {
-                                                        None
-                                                    } else {
-                                                        Some(group.id.clone())
-                                                    });
-                                            }
+                                                Some(group.id.clone())
+                                            });
                                         }
-                                        let response = response.on_hover_text(group.name.as_str());
-                                        response.widget_info(|| {
-                                            egui::WidgetInfo::selected(
-                                                egui::Role::Button,
-                                                true,
-                                                expanded,
-                                                group.name.clone(),
-                                            )
-                                        });
                                         if response.clicked() && filter.is_empty() {
                                             toggle_project = Some(group.id.clone());
                                         }
@@ -5397,33 +5374,39 @@ impl NativeApp {
                             Layout::left_to_right(Align::Center),
                             |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let (avatar, _) = ui.allocate_exact_size(
-                                    egui::Vec2::splat(22.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().rect_filled(
-                                    avatar,
-                                    egui::CornerRadius::same(6),
-                                    palette.fill_muted,
-                                );
-                                let initial = ui.painter().layout_no_wrap(
-                                    "N".to_owned(),
-                                    theme.font_id(TextRole::Nav),
-                                    palette.label_secondary,
-                                );
-                                ui.painter().galley(
-                                    avatar.center() - initial.size() / 2.0,
-                                    initial,
-                                    palette.label_secondary,
-                                );
-                                Badge::new(format!("v{}", crate::updater::APP_VERSION))
-                                    .bordered(false)
+                                let version_tip =
+                                    format!("{}: v{}", t!("当前版本"), crate::updater::APP_VERSION);
+                                Avatar::new(t!("Danmo Work"))
+                                    .kind(AvatarKind::Org)
+                                    .size(AvatarSize::Normal)
+                                    .decorative(true)
                                     .show(ui)
-                                    .on_hover_text(format!(
-                                        "{}: v{}",
-                                        t!("当前版本"),
-                                        crate::updater::APP_VERSION
-                                    ));
+                                    .on_hover_text(version_tip.as_str());
+                                let text_width = (ui.available_width() - 72.0).max(36.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::Vec2::new(text_width, 36.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(t!("Danmo Work"))
+                                                    .font(theme.font_id(TextRole::Nav))
+                                                    .color(palette.label_primary),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(version_tip.as_str());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(t!("本机工作区"))
+                                                    .font(theme.font_id(TextRole::Caption))
+                                                    .color(palette.label_tertiary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     // Workbench is a first-class launcher beside the
                                     // module menu, not an item hidden inside it.
