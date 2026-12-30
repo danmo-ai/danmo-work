@@ -2445,19 +2445,19 @@ fn ai_review_diff_and_actions() {
 }
 
 #[test]
-fn turn_log_and_snapshot_buttons() {
+fn session_actions_omit_turn_log_download() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
     harness.get_by_label("会话操作").click_accesskit();
     harness.run_steps(2);
-    harness.get_by_label("下载回合日志").click_accesskit();
-    harness.run_steps(2);
+    assert!(
+        harness.query_all_by_label("下载回合日志").next().is_none(),
+        "turn log download belongs on each finished turn, not the session menu"
+    );
     assert!(harness
-        .query_all_by_label_contains("已下载日志")
+        .query_all_by_label("导出会话 JSONL")
         .next()
         .is_some());
-    harness.get_by_label("会话操作").click_accesskit();
-    harness.run_steps(2);
     harness.get_by_label("创建快照").click_accesskit();
     harness.run_steps(2);
     assert!(harness
