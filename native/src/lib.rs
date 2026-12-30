@@ -9,6 +9,7 @@ pub mod attach;
 pub mod backend;
 pub mod browser_live;
 pub mod i18n;
+pub mod material;
 pub mod modules;
 pub mod plan;
 pub mod prefs;
@@ -75,23 +76,28 @@ pub fn run() -> eframe::Result {
     }
     // macOS keeps its native traffic lights and transparent titlebar; the app
     // titlebar row is drawn underneath them. Other platforms are borderless and
-    // draw their own caption buttons.
+    // draw their own caption buttons. A system material needs a transparent
+    // surface; Linux stays opaque.
     #[cfg(target_os = "macos")]
     let viewport = viewport
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)
-        .with_titlebar_buttons_shown(true);
+        .with_titlebar_buttons_shown(true)
+        .with_transparent(true);
     #[cfg(not(target_os = "macos"))]
-    let viewport = viewport.with_decorations(false);
-    let options = eframe::NativeOptions {
+    let viewport = viewport
+        .with_decorations(false)
+        .with_transparent(material::SUPPORTED);
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    material::configure(&mut options);
     let result = eframe::run_native(
         "Danmo Work · Native",
         options,
-        Box::new(|cc| Ok(Box::new(NativeApp::new(&cc.egui_ctx)))),
+        Box::new(|cc| Ok(Box::new(NativeApp::with_window(cc)))),
     );
     // Stop the sidecar (process group + pidfile) once the window is gone.
     backend::shutdown();

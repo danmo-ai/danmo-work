@@ -1101,7 +1101,20 @@ const EN: &[(&str, &str)] = &[
         "Set to 0 to follow the default max steps in settings.",
     ),
     ("详情", "Details"),
-    ("语言、缩放与动效。", "Language, zoom and motion."),
+    ("语言、缩放、动效与侧栏。", "Language, zoom, motion and the sidebar."),
+    ("半透明侧栏", "Translucent sidebar"),
+    (
+        "在支持的系统上让左侧栏显示窗口材质。",
+        "Show the window material behind the left sidebar on supported systems.",
+    ),
+    (
+        "当前系统不提供窗口材质，侧栏保持不透明。",
+        "This system has no window material, so the sidebar stays opaque.",
+    ),
+    (
+        "系统已降低透明度，侧栏保持不透明。",
+        "The system reduced transparency, so the sidebar stays opaque.",
+    ),
     (
         "连接状态、版本与更新。",
         "Connection status, version and updates.",
