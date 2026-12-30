@@ -1314,19 +1314,27 @@ fn new_session_defaults_to_primary_agent_and_project_scope() {
 }
 
 #[test]
-fn completed_turn_footer_copies_downloads_and_locates_trajectory() {
+fn completed_turn_footer_copies_and_downloads() {
     let (mut harness, _app) = harness();
     harness.run_steps(6);
     clear_pending(&mut harness);
     stop_demo_turn(&mut harness);
     harness.run_steps(12);
-    for label in ["复制报告", "日志", "轨迹", "工具"] {
+    for label in ["复制", "日志"] {
         assert!(
-            harness.query_all_by_label_contains(label).next().is_some(),
+            harness.query_all_by_label(label).next().is_some(),
             "missing turn footer item: {label}"
         );
     }
-    harness.get_by_label("复制报告").click_accesskit();
+    assert!(
+        harness.query_all_by_label_contains("工具").next().is_some(),
+        "missing turn footer item: 工具"
+    );
+    assert!(
+        harness.query_all_by_label("轨迹").next().is_none(),
+        "turn footer should not open the session trajectory"
+    );
+    harness.get_by_label("复制").click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label_contains("已复制报告")
@@ -1338,12 +1346,6 @@ fn completed_turn_footer_copies_downloads_and_locates_trajectory() {
         .query_all_by_label_contains("已下载日志")
         .next()
         .is_some());
-    harness.get_by_label("轨迹").click_accesskit();
-    harness.run_steps(3);
-    assert!(harness.query_all_by_label("当前回合").next().is_some());
-    harness.get_by_label("全部回合").click_accesskit();
-    harness.run_steps(3);
-    assert!(harness.query_all_by_label("当前回合").next().is_none());
 }
 
 #[test]

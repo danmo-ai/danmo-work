@@ -665,7 +665,6 @@ pub struct NativeApp {
     provider_refreshing: Option<String>,
     model_busy: HashSet<String>,
     traj_filter: String,
-    traj_turn: Option<String>,
     traj_fold_tools: bool,
     traj_zoom: f32,
     traj_expanded: HashSet<i64>,
@@ -865,9 +864,6 @@ enum UiAction {
     DownloadTurn {
         turn_id: String,
     },
-    Trajectory {
-        turn_id: String,
-    },
     Approval {
         id: String,
         approved: bool,
@@ -987,7 +983,6 @@ impl NativeApp {
             provider_refreshing: None,
             model_busy: HashSet::new(),
             traj_filter: String::new(),
-            traj_turn: None,
             traj_fold_tools: false,
             traj_zoom: 1.0,
             traj_expanded: HashSet::new(),
@@ -2007,7 +2002,6 @@ impl NativeApp {
         self.memory_confirm = None;
         self.error = None;
         self.last_seq = 0;
-        self.traj_turn = None;
         self.timeline_cache = TimelineCache::default();
         self.timeline_follow = true;
         self.timeline_scroll_to_bottom = true;
@@ -2529,10 +2523,6 @@ impl NativeApp {
             }
             UiAction::OpenFile { path } => self.reveal_file(&path),
             UiAction::DownloadTurn { turn_id } => self.download_turn_log_for(turn_id),
-            UiAction::Trajectory { turn_id } => {
-                self.traj_turn = Some(turn_id);
-                self.open_right_tab(TAB_TRAJECTORY);
-            }
             UiAction::Approval {
                 id,
                 approved,
@@ -9444,7 +9434,7 @@ impl NativeApp {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(report) = report {
-                if Button::new(t!("复制报告"))
+                if Button::new(t!("复制"))
                     .icon(Icon::Copy)
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Small)
@@ -9466,24 +9456,14 @@ impl NativeApp {
                     turn_id: turn_id.to_owned(),
                 });
             }
-            if Button::new(t!("轨迹"))
-                .icon(Icon::List)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Small)
-                .show(ui)
-                .clicked()
-            {
-                actions.push(UiAction::Trajectory {
-                    turn_id: turn_id.to_owned(),
-                });
-            }
             if self.network
                 && self.turns.iter().any(|t| {
                     t.id == turn_id
                         && !t.nested
                         && matches!(t.status.as_str(), "completed" | "failed" | "cancelled")
                 })
-                && Button::new(t!("从此处分支"))
+                && Button::new(t!("分支会话"))
+                    .icon(Icon::GitBranch)
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Small)
                     .enabled(!self.turn_busy)
@@ -14358,22 +14338,12 @@ impl NativeApp {
         let mut doc = crate::plan::from_events(&self.events)?;
         if doc.todos.is_empty() {
             let turn = self
-                .traj_turn
-                .clone()
-                .or_else(|| {
-                    self.turns
-                        .iter()
-                        .rev()
-                        .find(|turn| !turn.nested && turn.status == "running")
-                        .map(|turn| turn.id.clone())
-                })
-                .or_else(|| {
-                    self.turns
-                        .iter()
-                        .rev()
-                        .find(|turn| !turn.nested)
-                        .map(|turn| turn.id.clone())
-                });
+                .turns
+                .iter()
+                .rev()
+                .find(|turn| !turn.nested && turn.status == "running")
+                .or_else(|| self.turns.iter().rev().find(|turn| !turn.nested))
+                .map(|turn| turn.id.clone());
             doc.todos = crate::plan::latest_todowrite(&self.events, turn.as_deref());
         }
         Some(doc)
@@ -14715,31 +14685,6 @@ impl NativeApp {
     }
 
     fn trajectory_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        if let Some(turn_id) = self.traj_turn.clone() {
-            ui.horizontal(|ui| {
-                Badge::new(t!("当前回合"))
-                    .tone(Tone::Accent)
-                    .bordered(false)
-                    .show(ui);
-                if let Some(turn) = self.turns.iter().find(|turn| turn.id == turn_id) {
-                    ui.label(
-                        RichText::new(crate::modules::truncate(turn.goal.as_str(), 48))
-                            .font(theme.font_id(TextRole::Caption))
-                            .color(theme.palette.label_secondary),
-                    );
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Button::new(t!("全部回合"))
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.traj_turn = None;
-                    }
-                });
-            });
-            ui.add_space(6.0);
-        }
         TextInput::new(&mut self.traj_filter)
             .placeholder(t!("过滤轨迹"))
             .search(true)
@@ -14750,9 +14695,6 @@ impl NativeApp {
         } else {
             trajectory::groups(&self.events, self.traj_fold_tools)
         };
-        if let Some(turn_id) = &self.traj_turn {
-            groups.retain(|group| &group.turn_id == turn_id);
-        }
         let filter = self.traj_filter.trim().to_lowercase();
         if !filter.is_empty() {
             for group in &mut groups {

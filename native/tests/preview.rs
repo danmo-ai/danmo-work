@@ -1103,7 +1103,7 @@ fn preview_live_current_session() {
         .unwrap()
         .save("../out/run/live-current-session.png")
         .unwrap();
-    if let Some(footer) = harness.get_all_by_label("复制报告").last() {
+    if let Some(footer) = harness.get_all_by_label("复制").last() {
         footer.scroll_to_me();
         harness.run_steps(24);
         harness
@@ -1155,13 +1155,13 @@ fn preview_live_weather_root_turns() {
         .unwrap()
         .save("../out/run/weather-root-turns.png")
         .unwrap();
-    if let Some(footer) = harness.get_all_by_label("复制报告").last() {
+    if let Some(footer) = harness.get_all_by_label("复制").last() {
         footer.scroll_to_me();
     }
     harness.run_steps(30);
-    for label in ["本轮", "耗时", "复制报告", "日志", "轨迹"] {
+    for label in ["本轮", "耗时", "复制", "日志"] {
         assert!(
-            harness.query_all_by_label_contains(label).next().is_some(),
+            harness.query_all_by_label(label).next().is_some(),
             "missing real turn footer data: {label}"
         );
     }
@@ -1205,7 +1205,7 @@ fn preview_live_weather_root_turns() {
             "report hover moved following content: {following_before:?} -> {following_after:?}"
         );
         let copy_rect = harness
-            .get_all_by_label("复制报告")
+            .get_all_by_label("复制")
             .last()
             .expect("copy report")
             .rect();
