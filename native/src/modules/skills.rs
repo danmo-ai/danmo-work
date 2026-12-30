@@ -5,7 +5,7 @@ use danmo_ui::prelude::*;
 
 use super::dto::{Skill, SkillFile};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, group_label, list_empty, list_row,
+    bottom_bar, detail_empty, detail_header, field, group_label, list_empty, list_row, one_line,
     page_shell_split, section, split_page, Module, ModuleCtx, Remote,
 };
 
@@ -1402,27 +1402,54 @@ fn skill_row(
     } else {
         skill.name.as_str()
     };
-    let subtitle = if !skill.project_id.is_empty() {
-        skill.dir.as_str()
-    } else if skill.builtin || !skill.market_source.is_empty() {
-        ""
-    } else if !skill.source_path.is_empty() {
-        crate::i18n::tr("已导入")
-    } else {
-        ""
-    };
+    let subtitle = skill_row_subtitle(skill);
+    let trailing = skill_row_badge(skill);
     if list_row(
         ui,
         theme,
         active,
         initial(title).as_str(),
         title,
-        subtitle,
-        None,
+        subtitle.as_str(),
+        trailing,
     )
     .clicked()
     {
         *select = Some(skill.id.clone());
+    }
+}
+
+/// Project skills keep the on-disk path so two copies of the same name stay
+/// apart. Other skills show the one-line description; imported skills without
+/// a description fall back to the imported marker.
+fn skill_row_subtitle(skill: &Skill) -> String {
+    if !skill.project_id.is_empty() && !skill.dir.trim().is_empty() {
+        return skill.dir.clone();
+    }
+    let description = one_line(&skill.description);
+    if !description.is_empty() {
+        return description;
+    }
+    if skill.project_id.is_empty()
+        && !skill.builtin
+        && skill.market_source.is_empty()
+        && !skill.source_path.is_empty()
+    {
+        return crate::i18n::tr("已导入").to_owned();
+    }
+    String::new()
+}
+
+fn skill_row_badge(skill: &Skill) -> Option<(&'static str, Tone)> {
+    if skill.project_id.is_empty()
+        && !skill.builtin
+        && skill.market_source.is_empty()
+        && !skill.source_path.is_empty()
+        && !one_line(&skill.description).is_empty()
+    {
+        Some((crate::i18n::tr("已导入"), Tone::Neutral))
+    } else {
+        None
     }
 }
 
@@ -1449,5 +1476,53 @@ fn format_size(bytes: i64) -> String {
         format!("{:.0} {}", size, units[index])
     } else {
         format!("{:.1} {}", size, units[index])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(description: &str) -> Skill {
+        Skill {
+            id: "demo".to_owned(),
+            name: "demo".to_owned(),
+            description: description.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn builtin_skill_row_uses_the_description() {
+        let mut item = skill("Clarify intent\nbefore building.");
+        item.builtin = true;
+        assert_eq!(skill_row_subtitle(&item), "Clarify intent before building.");
+        assert!(skill_row_badge(&item).is_none());
+    }
+
+    #[test]
+    fn project_skill_row_keeps_the_path() {
+        let mut item = skill("Project copy.");
+        item.project_id = "proj".to_owned();
+        item.dir = "/tmp/proj/.danmo-work/skills/demo".to_owned();
+        assert_eq!(
+            skill_row_subtitle(&item),
+            "/tmp/proj/.danmo-work/skills/demo"
+        );
+    }
+
+    #[test]
+    fn imported_skill_row_keeps_the_imported_marker() {
+        let mut item = skill("Imported workflow.");
+        item.source_path = "/tmp/demo".to_owned();
+        assert_eq!(skill_row_subtitle(&item), "Imported workflow.");
+        assert_eq!(
+            skill_row_badge(&item).map(|(label, _)| label),
+            Some(crate::i18n::tr("已导入"))
+        );
+
+        item.description.clear();
+        assert_eq!(skill_row_subtitle(&item), crate::i18n::tr("已导入"));
+        assert!(skill_row_badge(&item).is_none());
     }
 }
