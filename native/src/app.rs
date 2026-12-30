@@ -19227,9 +19227,10 @@ fn window_resize_handles(ctx: &egui::Context) {
     }
 }
 
-/// One tab, shared by the session strip and the right-panel strip. Session tabs
-/// use a quiet selected fill; panel tabs stay flat. The close control is
-/// reserved in the width and painted on hover or focus.
+/// One tab, shared by the session strip and the right-panel strip. Selection is
+/// the same underline as danmo-ui `Tabs`: primary label and a 2px indicator,
+/// with no accent fill. The close control is reserved in the width and painted
+/// on hover or focus.
 fn centred_lane(ui: &mut egui::Ui, centre_y: f32, width: f32, height: f32) -> egui::Ui {
     let (allocated, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let rect = egui::Rect::from_center_size(
@@ -19255,7 +19256,12 @@ fn tab_chip(
     closable: bool,
     style: TabStyle,
 ) -> TabChipResponse {
-    let font = theme.font_id(TextRole::Nav);
+    let font = if active {
+        theme.medium_font(theme.font_id(TextRole::Nav).size)
+    } else {
+        theme.font_id(TextRole::Nav)
+    };
+    let measure_font = theme.medium_font(theme.font_id(TextRole::Nav).size);
     let full_text = if let Some(trailing) = trailing.filter(|value| !value.is_empty()) {
         format!("{label} {trailing}")
     } else {
@@ -19265,11 +19271,11 @@ fn tab_chip(
         TabStyle::Session => 168.0,
         TabStyle::Panel => 128.0,
     };
-    let text = clamp_text_width(ui, &full_text, &font, max_text);
+    let text = clamp_text_width(ui, &full_text, &measure_font, max_text);
     let color = if active {
         theme.palette.label_primary
     } else {
-        theme.palette.label_tertiary
+        theme.palette.label_secondary
     };
     let galley = ui.painter().layout_no_wrap(text.clone(), font, color);
     let pad = 6.0;
@@ -19298,19 +19304,18 @@ fn tab_chip(
     }
     ui.data_mut(|data| data.insert_temp(active_id, active));
     let hovered = response.hovered() || response.has_focus();
-    let fill = match (active, hovered) {
-        (true, _) => theme.palette.accent_tint,
-        (false, true) => theme.palette.surface_inset,
-        _ => egui::Color32::TRANSPARENT,
-    };
     let painter = ui.painter();
-    if fill != egui::Color32::TRANSPARENT {
-        painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    if hovered && !active {
+        painter.rect_filled(
+            rect.shrink2(egui::vec2(4.0, 4.0)),
+            egui::CornerRadius::same(theme.radius.button),
+            theme.palette.surface_inset,
+        );
     }
     if active {
         painter.hline(
-            rect.x_range().shrink(6.0),
-            rect.bottom() - 1.0,
+            rect.x_range().shrink(10.0),
+            rect.bottom() - 2.0,
             Stroke::new(2.0, theme.palette.accent),
         );
     }
