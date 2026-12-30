@@ -61,7 +61,26 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
         tracing::info!(?report, "one-time legacy database migration completed");
     }
-    let composition = danmo_work_server::composition::build_embedded_composition(&config)?;
+    let secret_store = std::sync::Arc::new(danmo_work_server::secrets::WorkSecretStore::new(
+        &config.work_db_path,
+    ));
+    match secret_store.initialize() {
+        Ok(status) => {
+            if status.fallback {
+                tracing::warn!(
+                    backend = %status.backend,
+                    "provider secrets are using the local-file fallback"
+                );
+            } else {
+                tracing::info!(backend = %status.backend, "provider secret storage initialized");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "provider secret storage initialization failed"),
+    }
+    let composition = danmo_work_server::composition::build_embedded_composition_with_store(
+        &config,
+        (*secret_store).clone(),
+    )?;
     let agent = composition.agent.clone();
     let tables = std::sync::Arc::new(danmo_work_server::table_store::TableStore::open(
         config.store_db_path.clone(),
@@ -92,22 +111,6 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let plugin_hooks = plugins.hooks();
-    let secret_store = std::sync::Arc::new(danmo_work_server::secrets::WorkSecretStore::new(
-        &config.work_db_path,
-    ));
-    match secret_store.initialize() {
-        Ok(status) => {
-            if status.fallback {
-                tracing::warn!(
-                    backend = %status.backend,
-                    "provider secrets are using the local-file fallback"
-                );
-            } else {
-                tracing::info!(backend = %status.backend, "provider secret storage initialized");
-            }
-        }
-        Err(error) => tracing::warn!(%error, "provider secret storage initialization failed"),
-    }
     let mcp =
         danmo_work_server::mcp::McpManager::open(&config.data_dir, Some(secret_store.clone()))?
             .with_catalog(agent.tool_catalog());
