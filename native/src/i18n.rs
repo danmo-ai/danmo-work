@@ -363,6 +363,7 @@ const EN: &[(&str, &str)] = &[
     ("取消运行", "Cancel run"),
     ("继续运行", "Resume"),
     ("复制会话 ID", "Copy session ID"),
+    ("消息操作", "Message actions"),
     ("从此消息分支", "Branch from this message"),
     ("从此处分支", "Branch from here"),
     ("已创建会话分支", "Conversation branched"),

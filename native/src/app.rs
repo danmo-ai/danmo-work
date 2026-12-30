@@ -1349,6 +1349,9 @@ impl NativeApp {
             if event.turn_id.is_none() {
                 event.turn_id = Some("turn-1".to_owned());
             }
+            if event.kind == "user.message" && event.cursor.is_empty() {
+                event.cursor = event.seq.to_string();
+            }
         }
         app.files = demo_files("");
         app.changes = Some(demo_changes());
@@ -9630,24 +9633,47 @@ impl NativeApp {
                 } else {
                     text.as_str()
                 };
-                MessageBubble::new(MessageRole::User)
+                let branch_turn = event.turn_id.clone().filter(|id| {
+                    !event.cursor.is_empty()
+                        && self.turns.iter().any(|turn| !turn.nested && turn.id == *id)
+                });
+                let mut branch_from_message = false;
+                let time = short_time(event.created_at.as_deref());
+                let bubble = MessageBubble::new(MessageRole::User)
                     .author(t!("你"))
-                    .time(short_time(event.created_at.as_deref()).as_str())
-                    .text(ui, content);
-                if let Some(turn) = event.turn_id.as_ref().filter(|id| {
-                    self.network
-                        && !event.cursor.is_empty()
-                        && self.turns.iter().any(|t| !t.nested && t.id == **id)
-                }) {
-                    if Button::new(t!("从此消息分支"))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Small)
-                        .enabled(!self.turn_busy)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.fork_turn(turn.clone(), Some(event.cursor.clone()));
+                    .time(time.as_str());
+                if let Some(turn) = branch_turn.as_ref() {
+                    let turn = turn.clone();
+                    let cursor = event.cursor.clone();
+                    let busy = self.turn_busy;
+                    bubble.text_with_side(
+                        ui,
+                        content,
+                        |ui| {
+                            MenuButton::new(t!("消息操作"))
+                                .icon_only(true)
+                                .enabled(!busy)
+                                .show(ui, |ui| {
+                                    if menu_item(
+                                        ui,
+                                        t!("从此消息分支"),
+                                        Some(Icon::GitBranch),
+                                        None,
+                                        !busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        branch_from_message = true;
+                                    }
+                                });
+                        },
+                        true,
+                    );
+                    if branch_from_message {
+                        self.fork_turn(turn, Some(cursor));
                     }
+                } else {
+                    bubble.text(ui, content);
                 }
                 ui.add_space(32.0);
             }
@@ -12671,7 +12697,11 @@ impl NativeApp {
         let Some(source) = self.selected.clone() else {
             return;
         };
-        if self.turn_busy || !self.network {
+        if self.turn_busy {
+            return;
+        }
+        if !self.network {
+            self.toasts.success(&self.ctx, t!("已创建会话分支"));
             return;
         }
         self.turn_busy = true;
