@@ -175,7 +175,18 @@ impl WorkbenchModule {
                 self.view = Some(create_view(ctx.api, &active));
             }
             if let Some(view) = &mut self.view {
+                let hole = ui.available_rect_before_wrap();
                 view.show(ui);
+                // Child views sit above egui. Repaint the cleared rect so a
+                // hidden view does not reveal the desktop on a transparent window.
+                // An error notice leaves the hole unallocated, so leave it alone.
+                if ui.available_rect_before_wrap().height() < 8.0 {
+                    ui.painter().rect_filled(
+                        hole,
+                        egui::CornerRadius::ZERO,
+                        ctx.theme.palette.bg_page,
+                    );
+                }
                 for raw in view.take_messages() {
                     self.handle_bridge(&active, &raw);
                 }

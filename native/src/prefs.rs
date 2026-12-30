@@ -131,6 +131,9 @@ pub struct Prefs {
     pub zoom_percent: u32,
     #[serde(default)]
     pub reduce_motion: ReduceMotion,
+    /// Show the window material behind the left rail when the platform has one.
+    #[serde(default = "default_true")]
+    pub sidebar_material: bool,
 }
 
 fn default_theme_id() -> String {
@@ -161,6 +164,7 @@ impl Default for Prefs {
             centre_widths: HashMap::new(),
             zoom_percent: 100,
             reduce_motion: ReduceMotion::System,
+            sidebar_material: true,
         }
     }
 }
@@ -225,5 +229,12 @@ mod tests {
     fn legacy_right_widths_are_ignored() {
         let old: Prefs = serde_json::from_str(r#"{"right_widths":{"1":859.625}}"#).unwrap();
         assert!(old.centre_widths.is_empty());
+    }
+
+    #[test]
+    fn missing_sidebar_material_defaults_on() {
+        let old: Prefs = serde_json::from_str(r#"{"theme_dark":true}"#).unwrap();
+        assert!(old.sidebar_material);
+        assert!(Prefs::default().sidebar_material);
     }
 }
