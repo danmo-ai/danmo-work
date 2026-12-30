@@ -5,8 +5,8 @@ use danmo_ui::prelude::*;
 
 use super::dto::Plugin;
 use super::{
-    bottom_bar, detail_empty, detail_header, info_row, list_header, list_row, page_shell_split,
-    section, split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, info_row, list_header, list_row, one_line,
+    page_shell_split, section, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
@@ -140,16 +140,8 @@ impl PluginsModule {
                                     for item in &items {
                                         let active =
                                             selected.as_deref() == Some(item.name.as_str());
-                                        let version = if item.version.is_empty() {
-                                            "0.0.0"
-                                        } else {
-                                            item.version.as_str()
-                                        };
-                                        let subtitle = if item.builtin {
-                                            format!("v{version} · {}", crate::i18n::tr("内置"))
-                                        } else {
-                                            format!("v{version}")
-                                        };
+                                        let subtitle = plugin_row_subtitle(item);
+                                        let trailing = plugin_row_badge(item);
                                         if list_row(
                                             ui,
                                             theme,
@@ -157,7 +149,7 @@ impl PluginsModule {
                                             item.name.as_str(),
                                             item.name.as_str(),
                                             subtitle.as_str(),
-                                            None,
+                                            trailing,
                                         )
                                         .clicked()
                                         {
@@ -541,6 +533,33 @@ fn format_timestamp(value: &str) -> String {
     super::format_timestamp(value)
 }
 
+/// Prefer the plugin description in the list. Version and builtin stay on the
+/// detail pane, and builtin also keeps a trailing badge when a description is shown.
+fn plugin_row_subtitle(plugin: &Plugin) -> String {
+    let description = one_line(&plugin.description);
+    if !description.is_empty() {
+        return description;
+    }
+    let version = if plugin.version.is_empty() {
+        "0.0.0"
+    } else {
+        plugin.version.as_str()
+    };
+    if plugin.builtin {
+        format!("v{version} · {}", crate::i18n::tr("内置"))
+    } else {
+        format!("v{version}")
+    }
+}
+
+fn plugin_row_badge(plugin: &Plugin) -> Option<(&'static str, Tone)> {
+    if plugin.builtin && !one_line(&plugin.description).is_empty() {
+        Some((crate::i18n::tr("内置"), Tone::Neutral))
+    } else {
+        None
+    }
+}
+
 fn plugin_source_label(plugin: &super::dto::Plugin) -> &'static str {
     if plugin.builtin {
         crate::i18n::tr("内置")
@@ -548,5 +567,38 @@ fn plugin_source_label(plugin: &super::dto::Plugin) -> &'static str {
         crate::i18n::tr("本地")
     } else {
         crate::i18n::tr("市场")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_row_prefers_the_description() {
+        let plugin = Plugin {
+            name: "browser".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "Interactive browser expert.".to_owned(),
+            builtin: true,
+            ..Default::default()
+        };
+        assert_eq!(plugin_row_subtitle(&plugin), "Interactive browser expert.");
+        assert_eq!(
+            plugin_row_badge(&plugin).map(|(label, _)| label),
+            Some(crate::i18n::tr("内置"))
+        );
+    }
+
+    #[test]
+    fn plugin_row_falls_back_to_version_without_a_description() {
+        let plugin = Plugin {
+            name: "local".to_owned(),
+            version: "2.1.0".to_owned(),
+            builtin: false,
+            ..Default::default()
+        };
+        assert_eq!(plugin_row_subtitle(&plugin), "v2.1.0");
+        assert!(plugin_row_badge(&plugin).is_none());
     }
 }

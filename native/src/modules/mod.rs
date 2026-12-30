@@ -445,6 +445,11 @@ pub fn truncate(text: &str, max: usize) -> String {
     }
 }
 
+/// Collapse runs of whitespace so a list-row subtitle stays on one line.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Horizontal padding of a module page inside the centre pane.
 const PAGE_PAD: f32 = 16.0;
 /// Width of the list pane of a master-detail page.
@@ -1375,6 +1380,20 @@ pub fn market_codegraph_key(catalog: &crate::api::MarketCatalogDto) -> Option<St
     Some(listing_key(item))
 }
 
+/// Market rows show the listing description. The source stays on the detail
+/// pane; install and compatibility badges stay on the trailing edge.
+fn market_row_subtitle(item: &crate::api::MarketListingDto) -> String {
+    let description = one_line(&item.description);
+    if !description.is_empty() {
+        return description;
+    }
+    if item.source_name.is_empty() {
+        item.source_id.clone()
+    } else {
+        item.source_name.clone()
+    }
+}
+
 /// Market catalog rail: refresh, available/installed groups. Returns true when
 /// the refresh action was clicked.
 pub fn market_rail(
@@ -1443,11 +1462,7 @@ pub fn market_rail(
                 for item in group {
                     let key = listing_key(item);
                     let active = selected.as_deref() == Some(key.as_str());
-                    let subtitle = if item.source_name.is_empty() {
-                        item.source_id.as_str()
-                    } else {
-                        item.source_name.as_str()
-                    };
+                    let subtitle = market_row_subtitle(item);
                     let trailing = if item.installed {
                         Some((crate::i18n::tr("已安装"), Tone::Success))
                     } else if !item.compatibility.is_empty() {
@@ -1461,7 +1476,7 @@ pub fn market_rail(
                         active,
                         initial_of(item.name.as_str()).as_str(),
                         item.name.as_str(),
-                        subtitle,
+                        subtitle.as_str(),
                         trailing,
                     )
                     .clicked()
@@ -2200,6 +2215,32 @@ mod project_icon_tests {
         assert_eq!(project_icon_glyph("5090显卡"), "5");
         assert_eq!(project_icon_glyph("🚀 Rocket"), "R");
         assert_eq!(project_icon_glyph("---"), "?");
+    }
+
+    #[test]
+    fn market_row_prefers_the_description() {
+        let item = crate::api::MarketListingDto {
+            name: "pdf-extract".to_owned(),
+            description: "从 PDF 中提取\n结构化文本。".to_owned(),
+            source_id: "danmo-curated".to_owned(),
+            source_name: "Danmo 精选".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(market_row_subtitle(&item), "从 PDF 中提取 结构化文本。");
+
+        let fallback = crate::api::MarketListingDto {
+            source_name: "Danmo 精选".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(market_row_subtitle(&fallback), "Danmo 精选");
+    }
+
+    #[test]
+    fn one_line_collapses_whitespace() {
+        assert_eq!(
+            one_line("  先问清目标，\n再给方案。  "),
+            "先问清目标， 再给方案。"
+        );
     }
 
     #[test]
