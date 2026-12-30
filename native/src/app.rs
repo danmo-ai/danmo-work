@@ -23,10 +23,11 @@ use danmo_ui::DEFAULT_THEME;
 use danmo_ui::{Command, CommandRegistry};
 
 use crate::api::{
-    payload_text, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto, FileChangeDto,
-    FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitCredentialsDto, GitDiffDto,
-    GitFileChangeDto, GitRemotesDto, MemoryDto, ModelDto, ModelProviderDto, PendingDto, ProjectDto,
-    SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto, UsageRow, UsageSummary,
+    payload_text, AccessibleDirectoryDto, ActivityDto, AgentDto, Api, AttachmentPayload, EventDto,
+    FileChangeDto, FileContentDto, FileNodeDto, GitBranchesDto, GitChangesDto, GitCredentialsDto,
+    GitDiffDto, GitFileChangeDto, GitRemotesDto, MemoryDto, ModelDto, ModelProviderDto, PendingDto,
+    ProjectDto, SessionDto, SessionUsageDto, TableInfoDto, TableRowDto, TurnDto, UsageRow,
+    UsageSummary,
 };
 use crate::attach::Attachment;
 use crate::modules::{self, Module, ModuleCtx, Remote};
@@ -425,7 +426,16 @@ enum ChangesUiAction {
     Commit { message: String },
 }
 
+#[derive(Clone, Debug)]
+struct WorkspaceRootMention {
+    token: String,
+    path: String,
+    access: String,
+    description: String,
+}
+
 enum FileUiAction {
+    SwitchRoot(String),
     OpenDir(String),
     OpenFile(String),
     Up,
@@ -476,6 +486,8 @@ enum Loaded {
         content: FileContentDto,
     },
     FilesFailed {
+        project_id: String,
+        path: String,
         error: String,
     },
     FileReload {
@@ -790,6 +802,7 @@ pub struct NativeApp {
     project_open: bool,
     project_name: String,
     project_directory: String,
+    project_accessible_directories: Vec<AccessibleDirectoryDto>,
     project_busy: bool,
     rename_target: Option<String>,
     rename_name: String,
@@ -847,6 +860,7 @@ pub struct NativeApp {
     sidebar_keep_focus: bool,
     sidebar_search_id: Option<egui::Id>,
     slash_dismissed: Option<String>,
+    root_mention_dismissed: Option<String>,
     popup_open_last_frame: bool,
     answers: HashMap<String, String>,
     busy_actions: HashSet<String>,
@@ -1102,6 +1116,7 @@ impl NativeApp {
             project_open: false,
             project_name: String::new(),
             project_directory: String::new(),
+            project_accessible_directories: Vec::new(),
             project_busy: false,
             rename_target: None,
             rename_name: String::new(),
@@ -1153,6 +1168,7 @@ impl NativeApp {
             sidebar_keep_focus: false,
             sidebar_search_id: None,
             slash_dismissed: None,
+            root_mention_dismissed: None,
             popup_open_last_frame: false,
             answers: HashMap::new(),
             busy_actions: HashSet::new(),
@@ -1244,6 +1260,13 @@ impl NativeApp {
                 id: "proj-demo".to_owned(),
                 name: "danmo-work".to_owned(),
                 directory: "/Users/nil.luo/Workspace/coding/danmo-work".to_owned(),
+                accessible_directories: vec![AccessibleDirectoryDto {
+                    id: "demo-docs".to_owned(),
+                    alias: "docs".to_owned(),
+                    path: "/Users/nil.luo/Workspace/coding/docs".to_owned(),
+                    description: "共享参考资料".to_owned(),
+                    access: "read_only".to_owned(),
+                }],
                 created_at: None,
             },
             ProjectDto {
@@ -1251,6 +1274,7 @@ impl NativeApp {
                 name: "Danmo Novel".to_owned(),
                 directory: "/Users/nil.luo/Workspace/coding/danmo-novel".to_owned(),
                 created_at: None,
+                ..Default::default()
             },
         ];
         app.agents = vec![
@@ -2050,6 +2074,43 @@ impl NativeApp {
             .and_then(|session| session.project_id.clone())
     }
 
+    fn composer_project(&self) -> Option<&ProjectDto> {
+        let project_id = if self.compose_open {
+            self.compose_project.as_deref()
+        } else {
+            self.current()
+                .and_then(|session| session.project_id.as_deref())
+        }?;
+        self.projects
+            .iter()
+            .find(|project| project.id == project_id)
+    }
+
+    fn workspace_root_mentions(&self) -> Vec<WorkspaceRootMention> {
+        let Some(project) = self.composer_project() else {
+            return Vec::new();
+        };
+        let mut roots = vec![WorkspaceRootMention {
+            token: "@main".to_owned(),
+            path: project.directory.clone(),
+            access: "read_write".to_owned(),
+            description: t!("默认工作目录").to_owned(),
+        }];
+        roots.extend(
+            project
+                .accessible_directories
+                .iter()
+                .filter(|directory| !directory.alias.trim().is_empty())
+                .map(|directory| WorkspaceRootMention {
+                    token: format!("@{}", directory.alias.trim()),
+                    path: directory.path.clone(),
+                    access: directory.access.clone(),
+                    description: directory.description.clone(),
+                }),
+        );
+        roots
+    }
+
     fn load_files(&mut self, path: String) {
         let Some(project_id) = self.current_project() else {
             self.files.clear();
@@ -2061,6 +2122,7 @@ impl NativeApp {
         self.files_error = None;
         self.file_selected = None;
         self.file_preview = None;
+        self.file_raw.clear();
         self.file_meta = FileMeta::default();
         self.file_exit_confirm = None;
         if !self.network {
@@ -2079,11 +2141,23 @@ impl NativeApp {
                     path,
                     nodes,
                 },
-                Err(error) => Loaded::FilesFailed { error },
+                Err(error) => Loaded::FilesFailed {
+                    project_id,
+                    path,
+                    error,
+                },
             };
             let _ = tx.send(message);
             ctx.request_repaint();
         });
+    }
+
+    fn apply_file_listing(&mut self, project_id: &str, path: String, nodes: Vec<FileNodeDto>) {
+        if self.current_project().as_deref() == Some(project_id) && self.files_path == path {
+            self.files = nodes;
+            self.files_loading = false;
+            self.files_error = None;
+        }
     }
 
     fn load_file(&mut self, path: String) {
@@ -2115,7 +2189,11 @@ impl NativeApp {
                     path,
                     content,
                 },
-                Err(error) => Loaded::FilesFailed { error },
+                Err(error) => Loaded::FilesFailed {
+                    project_id,
+                    path,
+                    error,
+                },
             };
             let _ = tx.send(message);
             ctx.request_repaint();
@@ -2352,6 +2430,10 @@ impl NativeApp {
 
     fn handle_file_action(&mut self, action: FileUiAction) {
         match action {
+            FileUiAction::SwitchRoot(root) => {
+                self.files_filter.clear();
+                self.load_files(root);
+            }
             FileUiAction::OpenDir(path) => {
                 self.files_filter.clear();
                 self.load_files(path);
@@ -2362,13 +2444,10 @@ impl NativeApp {
                 self.load_files(path);
             }
             FileUiAction::Up => {
-                let mut path = self.files_path.clone();
-                if let Some(index) = path.rfind('/') {
-                    path.truncate(index);
-                } else {
-                    path.clear();
+                let path = parent_file_path(&self.files_path);
+                if path != self.files_path {
+                    self.load_files(path);
                 }
-                self.load_files(path);
             }
         }
     }
@@ -3360,14 +3439,7 @@ impl NativeApp {
                     project_id,
                     path,
                     nodes,
-                } => {
-                    if self.current_project().as_deref() == Some(project_id.as_str()) {
-                        self.files = nodes;
-                        self.files_path = path;
-                        self.files_loading = false;
-                        self.files_error = None;
-                    }
-                }
+                } => self.apply_file_listing(&project_id, path, nodes),
                 Loaded::FileContent {
                     project_id,
                     path,
@@ -3401,7 +3473,9 @@ impl NativeApp {
                     self.table_rows.set(rows);
                 }
                 Loaded::FileReload { path } => {
-                    self.load_file(path);
+                    if self.file_selected.as_deref() == Some(path.as_str()) {
+                        self.load_file(path);
+                    }
                 }
                 Loaded::OfficeSaved { path, ok, message } => {
                     if ok && self.file_selected.as_deref() == Some(path.as_str()) {
@@ -3415,9 +3489,18 @@ impl NativeApp {
                         self.toasts.danger(&self.ctx, message);
                     }
                 }
-                Loaded::FilesFailed { error } => {
-                    self.files_loading = false;
-                    self.files_error = Some(error);
+                Loaded::FilesFailed {
+                    project_id,
+                    path,
+                    error,
+                } => {
+                    if self.current_project().as_deref() == Some(project_id.as_str())
+                        && (self.files_path == path
+                            || self.file_selected.as_deref() == Some(path.as_str()))
+                    {
+                        self.files_loading = false;
+                        self.files_error = Some(error);
+                    }
                 }
                 Loaded::SidebarChanged { message } => {
                     self.sidebar_busy.clear();
@@ -3908,6 +3991,17 @@ impl NativeApp {
             return;
         }
         let directory = self.project_directory.trim().to_owned();
+        let accessible_directories = self
+            .project_accessible_directories
+            .iter()
+            .map(|directory| AccessibleDirectoryDto {
+                id: directory.id.trim().to_owned(),
+                alias: directory.alias.trim().to_owned(),
+                path: directory.path.trim().to_owned(),
+                description: directory.description.trim().to_owned(),
+                access: directory.access.trim().to_owned(),
+            })
+            .collect::<Vec<_>>();
         self.project_busy = true;
         if !self.network {
             let id = format!("proj-demo-{}", self.projects.len() + 1);
@@ -3919,6 +4013,7 @@ impl NativeApp {
                 } else {
                     directory
                 },
+                accessible_directories,
                 created_at: None,
             };
             self.projects.push(project.clone());
@@ -3932,7 +4027,7 @@ impl NativeApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let message = match api.create_project(&name, &directory) {
+            let message = match api.create_project(&name, &directory, &accessible_directories) {
                 Ok(project) => Loaded::ProjectCreated { project },
                 Err(error) => Loaded::ProjectFailed { error },
             };
@@ -4071,8 +4166,11 @@ impl NativeApp {
             let mut open = self.project_open;
             let mut create = false;
             let mut cancel = false;
+            let mut add_accessible = false;
+            let mut browse_accessible = None;
+            let mut remove_accessible = None;
             danmo_ui::widgets::Dialog::new("native-new-project", t!("新建项目"))
-                .width(420.0)
+                .width(560.0)
                 .show(ctx, &mut open, |ui| {
                     TextInput::new(&mut self.project_name)
                         .label(t!("项目名称"))
@@ -4080,7 +4178,7 @@ impl NativeApp {
                         .show(ui);
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(t!("项目目录"))
+                        RichText::new(t!("主目录"))
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_secondary),
                     );
@@ -4090,7 +4188,7 @@ impl NativeApp {
                         ui,
                         |ui| {
                             TextInput::new(&mut self.project_directory)
-                                .accessible_name(t!("项目目录"))
+                                .accessible_name(t!("主目录"))
                                 .hint(t!("留空则使用应用数据目录"))
                                 .show(ui)
                         },
@@ -4109,7 +4207,135 @@ impl NativeApp {
                             .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
                             .color(ctx.danmo_theme().palette.label_tertiary),
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(t!("可访问目录"))
+                                .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Body))
+                                .color(ctx.danmo_theme().palette.label_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            add_accessible = Button::new(t!("添加可访问目录"))
+                                .size(ControlSize::Small)
+                                .show(ui)
+                                .clicked();
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(t!("默认只读，不影响主目录"))
+                            .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                            .color(ctx.danmo_theme().palette.label_tertiary),
+                    );
+                    if !self.project_accessible_directories.is_empty() {
+                        ui.add_space(8.0);
+                        ScrollArea::vertical()
+                            .id_salt("native-new-project-accessible-directories")
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                for (index, directory) in
+                                    self.project_accessible_directories.iter_mut().enumerate()
+                                {
+                                    let number = (index + 1).to_string();
+                                    let title = crate::i18n::fill(
+                                        t!("可访问目录 {index}"),
+                                        &[("index", number.clone())],
+                                    );
+                                    let path_label = crate::i18n::fill(
+                                        t!("可访问目录 {index} 路径"),
+                                        &[("index", number.clone())],
+                                    );
+                                    let remove_label = crate::i18n::fill(
+                                        t!("移除可访问目录 {index}"),
+                                        &[("index", number)],
+                                    );
+                                    egui::Frame::new()
+                                        .fill(ctx.danmo_theme().palette.surface_inset)
+                                        .corner_radius(egui::CornerRadius::same(
+                                            ctx.danmo_theme().radius.button,
+                                        ))
+                                        .inner_margin(Margin::same(10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(title)
+                                                        .font(
+                                                            danmo_ui::theme(ui.ctx())
+                                                                .font_id(TextRole::Caption),
+                                                        )
+                                                        .color(
+                                                            ctx.danmo_theme()
+                                                                .palette
+                                                                .label_secondary,
+                                                        ),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if crate::widgets::row_danger(
+                                                            Icon::Trash,
+                                                            &remove_label,
+                                                        )
+                                                        .show(ui)
+                                                        .clicked()
+                                                        {
+                                                            remove_accessible = Some(index);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(6.0);
+                                            let mut browse = false;
+                                            field_row(
+                                                ui,
+                                                |ui| {
+                                                    TextInput::new(&mut directory.path)
+                                                        .accessible_name(&path_label)
+                                                        .hint(t!("目录路径"))
+                                                        .show(ui)
+                                                },
+                                                |ui| {
+                                                    browse = Button::new(t!("浏览…"))
+                                                        .size(ControlSize::Small)
+                                                        .show(ui)
+                                                        .clicked();
+                                                },
+                                            );
+                                            if browse {
+                                                browse_accessible = Some(index);
+                                            }
+                                            ui.add_space(8.0);
+                                            ui.horizontal(|ui| {
+                                                TextInput::new(&mut directory.alias)
+                                                    .label(t!("别名"))
+                                                    .hint("docs")
+                                                    .show(ui);
+                                                let access_options = [
+                                                    ("read_only".to_owned(), t!("只读")),
+                                                    ("read_write".to_owned(), t!("可读写")),
+                                                ];
+                                                let salt = format!("native-project-access-{index}");
+                                                Select::new(
+                                                    &salt,
+                                                    &mut directory.access,
+                                                    &access_options,
+                                                )
+                                                .label(t!("访问权限"))
+                                                .width(132.0)
+                                                .show(ui);
+                                            });
+                                            ui.add_space(8.0);
+                                            TextInput::new(&mut directory.description)
+                                                .label(t!("描述（可选）"))
+                                                .hint(t!("说明这个目录的用途"))
+                                                .show(ui);
+                                        });
+                                    ui.add_space(8.0);
+                                }
+                            });
+                    }
+                    ui.add_space(4.0);
                     match crate::widgets::dialog_footer(
                         ui,
                         t!("取消"),
@@ -4123,6 +4349,19 @@ impl NativeApp {
                         crate::widgets::DialogAction::None => {}
                     }
                 });
+            if let Some(index) = remove_accessible {
+                self.project_accessible_directories.remove(index);
+            }
+            if let Some(index) = browse_accessible {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.project_accessible_directories[index].path =
+                        dir.to_string_lossy().to_string();
+                }
+            }
+            if add_accessible {
+                self.project_accessible_directories
+                    .push(AccessibleDirectoryDto::default());
+            }
             if create {
                 self.create_project();
             } else if cancel || !open {
@@ -6247,13 +6486,38 @@ impl NativeApp {
                             .filter(|rest| !rest.contains(char::is_whitespace))
                             .map(|rest| rest.to_lowercase())
                     };
-                    if slash_query.is_some() {
+                    let root_mention = if turn_running || dock_open {
+                        None
+                    } else {
+                        workspace_root_mention_query(&self.draft)
+                    };
+                    let root_query = root_mention
+                        .as_ref()
+                        .map(|(_, query)| query.as_str())
+                        .unwrap_or_default();
+                    let root_mentions = self.workspace_root_mentions();
+                    let root_matches: Vec<_> = root_mentions
+                        .iter()
+                        .filter(|root| {
+                            root_query.is_empty()
+                                || root.token.to_lowercase().contains(root_query)
+                                || root.path.to_lowercase().contains(root_query)
+                                || root.description.to_lowercase().contains(root_query)
+                        })
+                        .collect();
+                    let root_picker_open = root_mention.as_ref().is_some_and(|(_, query)| {
+                        self.root_mention_dismissed.as_deref() != Some(query.as_str())
+                    }) && !root_matches.is_empty();
+                    if slash_query.is_some() || root_mention.is_some() {
                         self.show_skills = false;
                         self.show_experts = false;
                     } else {
                         self.slash_dismissed = None;
                     }
-                    // Escape puts the picker away until the query changes.
+                    if root_mention.is_none() {
+                        self.root_mention_dismissed = None;
+                    }
+                    // Escape puts either typed picker away until its query changes.
                     if let Some(query) = &slash_query {
                         if self.slash_dismissed.as_deref() != Some(query.as_str())
                             && ui.input_mut(|input| {
@@ -6261,6 +6525,47 @@ impl NativeApp {
                             })
                         {
                             self.slash_dismissed = Some(query.clone());
+                        }
+                    }
+                    if let Some((_, query)) = &root_mention {
+                        if self.root_mention_dismissed.as_deref() != Some(query.as_str())
+                            && ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                            })
+                        {
+                            self.root_mention_dismissed = Some(query.clone());
+                        }
+                    }
+                    let root_state_id = ui.make_persistent_id("native-root-mention-picker");
+                    let mut root_selected: (String, usize) = ui
+                        .data(|data| data.get_temp(root_state_id))
+                        .unwrap_or_default();
+                    if root_selected.0 != root_query {
+                        root_selected = (root_query.to_owned(), 0);
+                    }
+                    let mut root_pick = None;
+                    if root_picker_open {
+                        let count = root_matches.len();
+                        // Consume navigation before Composer so Enter selects a root
+                        // instead of sending or inserting a newline.
+                        if ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                        }) {
+                            root_selected.1 = (root_selected.1 + 1) % count;
+                        }
+                        if ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                        }) {
+                            root_selected.1 = (root_selected.1 + count - 1) % count;
+                        }
+                        let confirm = ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                || input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                        });
+                        ui.data_mut(|data| data.insert_temp(root_state_id, root_selected.clone()));
+                        if confirm {
+                            root_pick =
+                                Some(root_matches[root_selected.1.min(count - 1)].token.clone());
                         }
                     }
                     // Decisions and the pending queue sit above a live Composer:
@@ -7111,6 +7416,116 @@ impl NativeApp {
                                     self.show_experts = false;
                                 }
                             }
+                            if let Some((start, query)) = root_mention.clone() {
+                                if root_picker_open
+                                    && self.root_mention_dismissed.as_deref()
+                                        != Some(query.as_str())
+                                {
+                                    let response = egui::Area::new(
+                                        ui.make_persistent_id("native-root-mention-popover"),
+                                    )
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(picker_pos)
+                                    .pivot(egui::Align2::LEFT_BOTTOM)
+                                    .constrain_to(ui.ctx().content_rect())
+                                    .show(ui.ctx(), |ui| {
+                                        ui.set_width(card.width());
+                                        ui.set_max_width(card.width());
+                                        WorkspacePane::new()
+                                            .floating(true)
+                                            .fill(theme.palette.bg_popover)
+                                            .padding(12, 10)
+                                            .margin(0, 0)
+                                            .frame(&theme)
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width().min(720.0));
+                                                ui.set_min_height(300.0);
+                                                ui.label(
+                                                    RichText::new(t!("工作区目录"))
+                                                        .font(theme.font_id(TextRole::Nav))
+                                                        .strong()
+                                                        .color(palette.label_primary),
+                                                );
+                                                ui.add_space(6.0);
+                                                ScrollArea::vertical()
+                                                    .id_salt("native-composer-root-options")
+                                                    .max_height(198.0)
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        for (index, root) in
+                                                            root_matches.iter().enumerate()
+                                                        {
+                                                            let access =
+                                                                if root.access == "read_write" {
+                                                                    t!("可读写")
+                                                                } else {
+                                                                    t!("只读")
+                                                                };
+                                                            let detail = if root
+                                                                .description
+                                                                .trim()
+                                                                .is_empty()
+                                                            {
+                                                                root.path.clone()
+                                                            } else {
+                                                                format!(
+                                                                    "{} · {}",
+                                                                    root.path, root.description
+                                                                )
+                                                            };
+                                                            let response =
+                                                                ListRow::new(root.token.as_str())
+                                                                    .badge(access, Tone::Neutral)
+                                                                    .subtitle(&detail)
+                                                                    .selected(
+                                                                        index == root_selected.1,
+                                                                    )
+                                                                    .neutral_selected(true)
+                                                                    .show(ui);
+                                                            response.widget_info(|| {
+                                                                egui::WidgetInfo::labeled(
+                                                                    egui::Role::Button,
+                                                                    true,
+                                                                    root.token.clone(),
+                                                                )
+                                                            });
+                                                            if response.clicked() {
+                                                                root_pick =
+                                                                    Some(root.token.clone());
+                                                            }
+                                                        }
+                                                    });
+                                                ui.label(
+                                                    RichText::new(t!("↑↓ 选择 · Enter 插入"))
+                                                        .font(theme.font_id(TextRole::Caption))
+                                                        .color(palette.label_tertiary),
+                                                );
+                                            });
+                                    })
+                                    .response;
+                                    if let Some(pos) = click_pos {
+                                        if !response.rect.contains(pos) {
+                                            self.root_mention_dismissed = Some(query.clone());
+                                        }
+                                    }
+                                }
+                                if let Some(token) = root_pick {
+                                    insert_workspace_root_mention(&mut self.draft, start, &token);
+                                    self.root_mention_dismissed = None;
+                                    self.refocus_composer = true;
+                                    let edit_id = ui.make_persistent_id("native-composer-input");
+                                    if let Some(mut state) =
+                                        egui::TextEdit::load_state(ui.ctx(), edit_id)
+                                    {
+                                        let cursor =
+                                            egui::text::CCursor::new(self.draft.chars().count());
+                                        state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(cursor),
+                                        ));
+                                        state.store(ui.ctx(), edit_id);
+                                    }
+                                }
+                            }
                             if let Some(query) = slash_query.clone() {
                                 if self.slash_dismissed.as_deref() != Some(query.as_str())
                                     && !matches.is_empty()
@@ -7361,6 +7776,8 @@ impl NativeApp {
         if new_project_request {
             self.project_name.clear();
             self.project_directory.clear();
+            self.project_accessible_directories.clear();
+            self.project_busy = false;
             self.project_open = true;
         }
         if let Some((path, diff)) = self.ai_diff.clone() {
@@ -15656,8 +16073,39 @@ impl NativeApp {
 
     fn file_list_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
         let mut header_action = None;
-        // Reference file-panel bar is 48pt; the tree scrolls beneath it.
         ui.add_space(8.0);
+        let mut selected_root = file_path_root(&self.files_path).to_owned();
+        let mut roots = vec![(String::new(), t!("主目录"))];
+        if let Some(project) = self
+            .current_project()
+            .and_then(|id| self.projects.iter().find(|project| project.id == id))
+        {
+            roots.extend(
+                project
+                    .accessible_directories
+                    .iter()
+                    .filter(|directory| !directory.alias.trim().is_empty())
+                    .map(|directory| {
+                        (
+                            format!("@{}", directory.alias.trim()),
+                            directory.alias.as_str(),
+                        )
+                    }),
+            );
+        }
+        if Select::new("native-file-root", &mut selected_root, &roots)
+            .label(t!("文件根目录"))
+            .width(ui.available_width())
+            .show(ui)
+            .changed()
+        {
+            header_action = Some(FileUiAction::SwitchRoot(selected_root));
+        }
+        ui.add_space(8.0);
+        if header_action.is_some() {
+            return header_action;
+        }
+        // Reference file-panel bar is 48pt; the tree scrolls beneath it.
         ui.horizontal(|ui| {
             let path = if self.files_path.is_empty() {
                 "/"
@@ -15676,7 +16124,7 @@ impl NativeApp {
                 {
                     header_action = Some(FileUiAction::Refresh);
                 }
-                if !self.files_path.is_empty()
+                if !file_path_is_root(&self.files_path)
                     && crate::widgets::row_action(Icon::ChevronUp, t!("上一级"))
                         .show(ui)
                         .clicked()
@@ -20133,6 +20581,57 @@ fn render_traj_row(
     }
 }
 
+/// A root mention is a trailing token whose @ starts the draft or follows
+/// whitespace. This deliberately leaves email addresses and mid-word @ alone.
+fn workspace_root_mention_query(draft: &str) -> Option<(usize, String)> {
+    let start = draft.rfind('@')?;
+    if draft[..start]
+        .chars()
+        .last()
+        .is_some_and(|character| !character.is_whitespace())
+    {
+        return None;
+    }
+    let query = &draft[start + 1..];
+    if query.contains(char::is_whitespace) || query.contains('@') {
+        return None;
+    }
+    Some((start, query.to_lowercase()))
+}
+
+fn insert_workspace_root_mention(draft: &mut String, start: usize, token: &str) {
+    draft.truncate(start);
+    draft.push_str(token);
+    // A trailing space closes the query and lets the user continue typing.
+    draft.push(' ');
+}
+
+/// The selected file root is encoded in the path itself: empty for main,
+/// @alias for an accessible directory. Child paths keep the same prefix.
+fn file_path_root(path: &str) -> &str {
+    path.split('/')
+        .next()
+        .filter(|root| root.starts_with('@'))
+        .unwrap_or("")
+}
+
+fn file_path_is_root(path: &str) -> bool {
+    path.is_empty() || (!file_path_root(path).is_empty() && !path.contains('/'))
+}
+
+fn parent_file_path(path: &str) -> String {
+    if file_path_is_root(path) {
+        return if path.starts_with('@') {
+            path.to_owned()
+        } else {
+            String::new()
+        };
+    }
+    path.rsplit_once('/')
+        .map(|(parent, _)| parent.to_owned())
+        .unwrap_or_default()
+}
+
 /// A tool's path relative to the project directory, which is what the file
 /// endpoints take. Absolute paths inside the project are trimmed; anything
 /// else is passed through and the backend decides.
@@ -20158,7 +20657,137 @@ mod app_tests {
             name: name.to_owned(),
             directory: directory.to_owned(),
             created_at: None,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn demo_project_creation_keeps_trimmed_accessible_directories() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.project_name = " Accessible demo ".to_owned();
+        app.project_directory = " /work ".to_owned();
+        app.project_accessible_directories = vec![AccessibleDirectoryDto {
+            id: " d1 ".to_owned(),
+            alias: " docs ".to_owned(),
+            path: " /docs ".to_owned(),
+            description: " Reference material ".to_owned(),
+            access: "read_write".to_owned(),
+        }];
+
+        app.create_project();
+
+        let project = app.projects.last().expect("created demo project");
+        assert_eq!(project.name, "Accessible demo");
+        assert_eq!(project.directory, "/work");
+        assert_eq!(project.accessible_directories.len(), 1);
+        let directory = &project.accessible_directories[0];
+        assert_eq!(directory.id, "d1");
+        assert_eq!(directory.alias, "docs");
+        assert_eq!(directory.path, "/docs");
+        assert_eq!(directory.description, "Reference material");
+        assert_eq!(directory.access, "read_write");
+    }
+
+    #[test]
+    fn workspace_root_mentions_insert_tokens_without_catching_email() {
+        assert_eq!(workspace_root_mention_query("@"), Some((0, String::new())));
+        assert_eq!(
+            workspace_root_mention_query("Read @do"),
+            Some((5, "do".to_owned()))
+        );
+        assert_eq!(workspace_root_mention_query("mail@example.com"), None);
+        assert_eq!(workspace_root_mention_query("hello @docs world"), None);
+
+        let ctx = Context::default();
+        let app = NativeApp::demo(&ctx);
+        let roots = app.workspace_root_mentions();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0].token, "@main");
+        assert_eq!(roots[0].access, "read_write");
+        assert_eq!(roots[1].token, "@docs");
+        assert_eq!(roots[1].path, "/Users/nil.luo/Workspace/coding/docs");
+        assert_eq!(roots[1].description, "共享参考资料");
+
+        let mut draft = "Read @do".to_owned();
+        let (start, _) = workspace_root_mention_query(&draft).expect("root query");
+        insert_workspace_root_mention(&mut draft, start, "@docs");
+        assert_eq!(draft, "Read @docs ");
+    }
+
+    #[test]
+    fn accessible_file_root_switch_clears_navigation_and_selection() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        app.load_file("README.md".to_owned());
+        app.files_path = "@docs/subdir".to_owned();
+        app.files_filter = "readme".to_owned();
+        assert!(app.file_selected.is_some());
+        assert!(app.file_preview.is_some());
+        assert!(!app.file_raw.is_empty());
+
+        app.handle_file_action(FileUiAction::SwitchRoot("@docs".to_owned()));
+
+        assert_eq!(app.files_path, "@docs");
+        assert!(app.files_filter.is_empty());
+        assert!(app.file_selected.is_none());
+        assert!(app.file_preview.is_none());
+        assert!(app.file_raw.is_empty());
+        assert_eq!(app.file_meta.size, 0);
+        assert_eq!(app.file_meta.modified, 0);
+        assert!(file_path_is_root(&app.files_path));
+
+        app.load_files("@docs/subdir".to_owned());
+        app.handle_file_action(FileUiAction::Up);
+        assert_eq!(app.files_path, "@docs");
+        app.handle_file_action(FileUiAction::Up);
+        assert_eq!(
+            app.files_path, "@docs",
+            "Up must clamp at the selected root"
+        );
+
+        app.load_files("src".to_owned());
+        app.handle_file_action(FileUiAction::Up);
+        assert_eq!(app.files_path, "");
+        assert_eq!(file_path_root("@docs/subdir/file.txt"), "@docs");
+        assert_eq!(file_path_root("src/main.rs"), "");
+    }
+
+    #[test]
+    fn stale_file_listing_does_not_replace_the_selected_root() {
+        let ctx = Context::default();
+        let mut app = NativeApp::demo(&ctx);
+        let project_id = app.current_project().expect("demo project");
+        app.files_path = "@docs".to_owned();
+        app.files.clear();
+        app.files_loading = true;
+
+        app.apply_file_listing(
+            &project_id,
+            String::new(),
+            vec![FileNodeDto {
+                name: "stale-main".to_owned(),
+                path: "stale-main".to_owned(),
+                is_dir: true,
+                size: 0,
+            }],
+        );
+        assert!(app.files.is_empty());
+        assert!(app.files_loading);
+
+        app.apply_file_listing(
+            &project_id,
+            "@docs".to_owned(),
+            vec![FileNodeDto {
+                name: "guide.md".to_owned(),
+                path: "@docs/guide.md".to_owned(),
+                is_dir: false,
+                size: 12,
+            }],
+        );
+        assert_eq!(app.files.len(), 1);
+        assert_eq!(app.files[0].path, "@docs/guide.md");
+        assert!(!app.files_loading);
     }
 
     #[test]

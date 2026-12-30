@@ -169,6 +169,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         if let Err(error) = projects.create(danmo_work_server::project::CreateProjectRequest {
             name: "默认项目".into(),
             directory: String::new(),
+            ..Default::default()
         }) {
             tracing::warn!(%error, "default project creation failed");
         }

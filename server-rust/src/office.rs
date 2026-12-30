@@ -1597,6 +1597,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Office".into(),
                 directory: "docs".into(),
+                ..Default::default()
             })
             .unwrap();
         let root = PathBuf::from(projects.get(&project.id).unwrap().directory);

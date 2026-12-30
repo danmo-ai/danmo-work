@@ -1,6 +1,6 @@
 {
   "apply_patch": {
-    "description": "Applies a patch to one or more files. **Preferred** for multi-hunk or multi-file edits (use instead of many edit calls).\n\n**Preferred format** (Codex-style begin-patch — easiest for models):\n```\n*** Begin Patch\n*** Update File: relative/path.go\n@@ optional_anchor_or_function_name\n context line\n-old line\n+new line\n context line\n*** Add File: relative/new.go\n+package main\n*** Delete File: relative/old.go\n*** End Patch\n```\n\nRules:\n- Paths MUST be relative to the project root (never absolute).\n- Update hunks start with `@@` (optional anchor text after @@ helps locate the region).\n- Each hunk line MUST start with ` ` (context), `-` (remove), or `+` (add).\n- Add File lines are all `+` content. Delete File has no body.\n- Optional `*** Move to: new/path` may follow Update File.\n- Matching is search-based (no line numbers required) and tolerates small whitespace/indent drift.\n- Also accepts classic unified diffs (`---/`+++`/`@@ -l,s +l,s @@`) as a fallback.\n- Read target files first when updating existing content.\n- Hunks in this call are applied in order, including several hunks in the same file.\n- Prefer edit for one exact replacement and edit_batch for several exact replacements. Use this tool when a diff hunk is clearer.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM).",
+    "description": "Applies a patch to one or more files. **Preferred** for multi-hunk or multi-file edits (use instead of many edit calls).\n\n**Preferred format** (Codex-style begin-patch — easiest for models):\n```\n*** Begin Patch\n*** Update File: relative/path.go\n@@ optional_anchor_or_function_name\n context line\n-old line\n+new line\n context line\n*** Add File: relative/new.go\n+package main\n*** Delete File: relative/old.go\n*** End Patch\n```\n\nRules:\n- Bare relative paths use @main. Use @alias/path for accessible directories; writes require read_write access.\n- Update hunks start with `@@` (optional anchor text after @@ helps locate the region).\n- Each hunk line MUST start with ` ` (context), `-` (remove), or `+` (add).\n- Add File lines are all `+` content. Delete File has no body.\n- Optional `*** Move to: new/path` may follow Update File.\n- Matching is search-based (no line numbers required) and tolerates small whitespace/indent drift.\n- Also accepts classic unified diffs (`---/`+++`/`@@ -l,s +l,s @@`) as a fallback.\n- Read target files first when updating existing content.\n- Hunks in this call are applied in order, including several hunks in the same file.\n- Prefer edit for one exact replacement and edit_batch for several exact replacements. Use this tool when a diff hunk is clearer.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM).",
     "parameters": {
       "properties": {
         "create_if_missing": {
@@ -170,7 +170,7 @@
     }
   },
   "edit": {
-    "description": "Replaces one exact string in an existing file.\n\nPaths are relative to the project root (e.g. src/main.go).\n\n- Read this exact path with read_file first in this turn. Fails if it was not read, or if it changed since that read.\n- oldString is file text, not the read_file line-number prefix (e.g. '1: '). Keep indentation. Match order: exact, then indent-strip, then whitespace normalize. A miss returns the closest region — copy that text, or re-read, and retry.\n- newString must differ from oldString. replaceAll changes every match; otherwise the match must be unique.\n- One replacement per call. Several replacements, including more than one in the same file, go in one edit_batch (applied in order; later items see earlier results). Diff hunks go in one apply_patch.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). The result includes a unified diff.",
+    "description": "Replaces one exact string in an existing file.\n\nBare relative paths use the main directory (e.g. src/main.go). Use @alias/path for accessible directories; writes require read_write access.\n\n- Read this exact path with read_file first in this turn. Fails if it was not read, or if it changed since that read.\n- oldString is file text, not the read_file line-number prefix (e.g. '1: '). Keep indentation. Match order: exact, then indent-strip, then whitespace normalize. A miss returns the closest region — copy that text, or re-read, and retry.\n- newString must differ from oldString. replaceAll changes every match; otherwise the match must be unique.\n- One replacement per call. Several replacements, including more than one in the same file, go in one edit_batch (applied in order; later items see earlier results). Diff hunks go in one apply_patch.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). The result includes a unified diff.",
     "parameters": {
       "properties": {
         "newString": {
@@ -182,7 +182,7 @@
           "type": "string"
         },
         "path": {
-          "description": "Relative file path from project root (e.g., 'src/main.go')",
+          "description": "Main-relative file path or @alias/path (e.g., 'src/main.go' or '@docs/report.md')",
           "type": "string"
         },
         "replaceAll": {
@@ -199,7 +199,7 @@
     }
   },
   "edit_batch": {
-    "description": "Applies an ordered list of exact string replacements in one call. Items run one after another, so a later item sees earlier results and the same file may appear more than once.\n\nPaths are relative to the project root (e.g. src/main.go).\n\n- Read every target path with read_file first in this turn.\n- Each item uses the same match rules as edit: exact, then indent-strip, then whitespace normalize. oldString is file text, not the read_file line-number prefix.\n- When a later item overlaps an earlier change, oldString must match the text after that earlier change, not the original read_file output.\n- If any item fails, no file in the batch is written.\n- Use edit for a single replacement. Use apply_patch when a diff hunk is clearer. Use write only to create a file or replace it entirely.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). The result includes one unified diff per file that changed.",
+    "description": "Applies an ordered list of exact string replacements in one call. Items run one after another, so a later item sees earlier results and the same file may appear more than once.\n\nBare relative paths use the main directory (e.g. src/main.go). Use @alias/path for accessible directories; writes require read_write access.\n\n- Read every target path with read_file first in this turn.\n- Each item uses the same match rules as edit: exact, then indent-strip, then whitespace normalize. oldString is file text, not the read_file line-number prefix.\n- When a later item overlaps an earlier change, oldString must match the text after that earlier change, not the original read_file output.\n- If any item fails, no file in the batch is written.\n- Use edit for a single replacement. Use apply_patch when a diff hunk is clearer. Use write only to create a file or replace it entirely.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). The result includes one unified diff per file that changed.",
     "parameters": {
       "properties": {
         "edits": {
@@ -240,7 +240,7 @@
     }
   },
   "exec_shell": {
-    "description": "Execute a shell command and return its stdout/stderr. HIGH RISK — requires user approval.\n\n**Important**: Commands run in the project root. Under OCI container mode the project is bind-mounted at the same absolute path as on the host, so paths match file tools (read_file/write/edit). Prefer relative paths from the project root.\n\n- Use only for builds, tests, git operations, or commands with no tool alternative.\n- Do NOT use for reading/writing files — use read_file, write, edit, edit_batch, or apply_patch instead.\n- Do NOT use for moving/copying/deleting files — use file_op instead.\n- Do NOT use for searching file contents — use grep or glob instead.\n- Avoid destructive commands unless the user explicitly requests them.",
+    "description": "Execute a shell command and return its stdout/stderr. HIGH RISK — requires user approval.\n\n**Important**: Commands run in the main directory by default; set workdir to @alias/path for an explicit accessible directory. Under OCI container mode the project is bind-mounted at the same absolute path as on the host, so paths match file tools (read_file/write/edit). Prefer relative paths from the project root.\n\n- Use only for builds, tests, git operations, or commands with no tool alternative.\n- Do NOT use for reading/writing files — use read_file, write, edit, edit_batch, or apply_patch instead.\n- Do NOT use for moving/copying/deleting files — use file_op instead.\n- Do NOT use for searching file contents — use grep or glob instead.\n- Avoid destructive commands unless the user explicitly requests them.",
     "parameters": {
       "properties": {
         "command": {
@@ -250,6 +250,10 @@
         "timeout": {
           "description": "Timeout in seconds (default: 30)",
           "type": "integer"
+        },
+        "workdir": {
+          "description": "Optional working directory: @main, @alias/path, or an absolute path inside a configured root (default: main directory)",
+          "type": "string"
         }
       },
       "required": [
@@ -259,7 +263,7 @@
     }
   },
   "file_op": {
-    "description": "Moves, copies, or deletes a file or directory on the local filesystem.\n\n**Important**: All paths are relative to the project root directory. Use relative paths like 'src/main.go' instead of absolute paths.\n\n- action 'move' renames/moves path to destination; 'copy' duplicates it; 'delete' removes it.\n- The destination must NOT already exist — this tool never overwrites silently. Delete or move the destination first.\n- Directories can only be deleted with recursive=true.\n- Deleting a symlink is refused; copying a directory fails on symlinks inside it.\n- Do NOT use exec_shell mv/cp/rm for file management — use this tool instead.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- The result summarizes what changed for audit.",
+    "description": "Moves, copies, or deletes a file or directory on the local filesystem.\n\n**Important**: Bare relative paths use the main directory. Use @alias/path for accessible directories. Cross-root moves are rejected; cross-root copies must be explicit.\n\n- action 'move' renames/moves path to destination; 'copy' duplicates it; 'delete' removes it.\n- The destination must NOT already exist — this tool never overwrites silently. Delete or move the destination first.\n- Directories can only be deleted with recursive=true.\n- Deleting a symlink is refused; copying a directory fails on symlinks inside it.\n- Do NOT use exec_shell mv/cp/rm for file management — use this tool instead.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- The result summarizes what changed for audit.",
     "parameters": {
       "properties": {
         "action": {
@@ -272,7 +276,7 @@
           "type": "string"
         },
         "destination": {
-          "description": "Relative destination path from project root (required for move/copy)",
+          "description": "Main-relative destination or @alias/path (required for move/copy)",
           "type": "string"
         },
         "path": {
@@ -306,7 +310,7 @@
     }
   },
   "glob": {
-    "description": "Fast file pattern matching tool to find files by name.\n\n**Important**: Searches within the project root directory. Use relative paths in patterns.\n\n- Supports glob patterns like \"**/*.go\" or \"src/**/*.ts\".\n- The ** pattern matches any number of directory levels (recursive).\n- Returns matching file paths, including dotfiles.\n- Use this tool when you need to find files by name patterns.\n- Batch multiple glob searches in parallel when looking for different file types.\n- Use the path parameter to scope the search to a specific directory.",
+    "description": "Fast file pattern matching tool to find files by name.\n\n**Important**: Searches within the main directory by default. Set path to @alias or @alias/subdir to search an accessible directory explicitly.\n\n- Supports glob patterns like \"**/*.go\" or \"src/**/*.ts\".\n- The ** pattern matches any number of directory levels (recursive).\n- Returns matching file paths, including dotfiles.\n- Use this tool when you need to find files by name patterns.\n- Batch multiple glob searches in parallel when looking for different file types.\n- Use the path parameter to scope the search to a specific directory.",
     "parameters": {
       "properties": {
         "max": {
@@ -314,7 +318,7 @@
           "type": "integer"
         },
         "path": {
-          "description": "Relative directory path to search in (default: project root)",
+          "description": "Main-relative directory, @alias, or @alias/subdir (default: main directory)",
           "type": "string"
         },
         "pattern": {
@@ -329,7 +333,7 @@
     }
   },
   "grep": {
-    "description": "Fast content search tool that searches file contents using regular expressions.\n\n**Important**: Searches within the project root by default. Absolute paths under $WORK_HOME/plugins are also allowed (read-only).\n\n- Supports full regex syntax (e.g. \"log.*Error\", \"function\\s+\\w+\").\n- Returns file paths, line numbers, and matching lines.\n- Filter files by pattern with the include parameter (e.g. \"*.js\", \"*.{ts,tsx}\").\n- Use this tool when you need to find files containing specific patterns.\n- You can call multiple grep searches in parallel to batch lookups.\n- Respects .gitignore by default (set respect_gitignore=false to search ignored files).\n- Default exclusions: .git, node_modules, vendor, dist, build, __pycache__, .venv, venv, target, .next.",
+    "description": "Fast content search tool that searches file contents using regular expressions.\n\n**Important**: Searches within the main directory by default. Set path to @alias or @alias/subdir for accessible directories. Absolute paths inside configured roots and under $WORK_HOME/plugins are also allowed.\n\n- Supports full regex syntax (e.g. \"log.*Error\", \"function\\s+\\w+\").\n- Returns file paths, line numbers, and matching lines.\n- Filter files by pattern with the include parameter (e.g. \"*.js\", \"*.{ts,tsx}\").\n- Use this tool when you need to find files containing specific patterns.\n- You can call multiple grep searches in parallel to batch lookups.\n- Respects .gitignore by default (set respect_gitignore=false to search ignored files).\n- Default exclusions: .git, node_modules, vendor, dist, build, __pycache__, .venv, venv, target, .next.",
     "parameters": {
       "properties": {
         "case_insensitive": {
@@ -485,7 +489,7 @@
     }
   },
   "read_file": {
-    "description": "Reads a file or directory from the local filesystem. If the path does not exist, an error is returned.\n\n**Important**: Paths are relative to the project root (e.g. 'src/main.go'). Absolute paths under $WORK_HOME/plugins are also allowed (read-only plugin packs / skill scripts). Other locations outside the project are rejected.\n\nUsage:\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Use grep to find specific content in large files first, then use offset+limit to read around matches.\n- Use glob to look up filenames by pattern.\n- Contents are returned with each line prefixed by its line number as 'line: content'.\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.\n- This tool can also read directories: pass a directory path to list its entries.",
+    "description": "Reads a file or directory from the local filesystem. If the path does not exist, an error is returned.\n\n**Important**: Bare relative paths use the main directory (e.g. 'src/main.go'). Use '@alias/path' for accessible directories; absolute paths inside configured roots and under $WORK_HOME/plugins are also allowed. Other locations are rejected.\n\nUsage:\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Use grep to find specific content in large files first, then use offset+limit to read around matches.\n- Use glob to look up filenames by pattern.\n- Contents are returned with each line prefixed by its line number as 'line: content'.\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.\n- This tool can also read directories: pass a directory path to list its entries.",
     "parameters": {
       "properties": {
         "limit": {
@@ -497,7 +501,7 @@
           "type": "integer"
         },
         "path": {
-          "description": "Relative path from project root, or absolute path under $WORK_HOME/plugins",
+          "description": "Main-relative path, @alias/path, or an absolute path inside a configured root / $WORK_HOME/plugins",
           "type": "string"
         }
       },
@@ -508,7 +512,7 @@
     }
   },
   "read_image": {
-    "description": "Reads an image file (PNG, JPEG, GIF, WebP) from the local filesystem and returns it to the model for visual analysis.\n\n**Important**: All paths are relative to the project root directory. Use relative paths like 'docs/screenshot.png' instead of absolute paths.\n\n- Only use this when you actually need to SEE the image (visual inspection, screenshots, UI mockups, charts).\n- Not for reading text files — use read_file for text.\n- Files larger than 20 MB are refused; resize or crop externally if needed.\n- The current model must accept image input.",
+    "description": "Reads an image file (PNG, JPEG, GIF, WebP) from the local filesystem and returns it to the model for visual analysis.\n\n**Important**: Bare relative paths use the main directory. Use @alias/path for accessible directories or an absolute path inside a configured root.\n\n- Only use this when you actually need to SEE the image (visual inspection, screenshots, UI mockups, charts).\n- Not for reading text files — use read_file for text.\n- Files larger than 20 MB are refused; resize or crop externally if needed.\n- The current model must accept image input.",
     "parameters": {
       "properties": {
         "path": {
@@ -908,8 +912,16 @@
       "type": "object"
     }
   },
+  "workspace_list": {
+    "description": "Lists the workspace roots available to this session, including aliases, absolute paths, availability and read/write permissions. Use before coordinated cross-root changes or when the target root is unclear. This only lists configured roots and does not enumerate files; use glob/grep with @alias/path to inspect contents.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
   "write": {
-    "description": "Creates a file or directory, or replaces a whole file.\n\nPaths are relative to the project root (e.g. src/main.go).\n\n- Parent directories are created automatically. Do not use exec_shell mkdir, cat, echo, or heredoc.\n- Overwrites the file at path when one exists. An existing file must be read with read_file first.\n- Prefer edit for one replacement, edit_batch for several replacements in order (the same file may repeat), and apply_patch for diff hunks. Use write for a new file or a full rewrite.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). Overwriting an existing file includes a unified diff.",
+    "description": "Creates a file or directory, or replaces a whole file.\n\nBare relative paths use the main directory (e.g. src/main.go). Use @alias/path for accessible directories; writes require read_write access.\n\n- Parent directories are created automatically. Do not use exec_shell mkdir, cat, echo, or heredoc.\n- Overwrites the file at path when one exists. An existing file must be read with read_file first.\n- Prefer edit for one replacement, edit_batch for several replacements in order (the same file may repeat), and apply_patch for diff hunks. Use write for a new file or a full rewrite.\n- Do not run this tool in parallel with edit, edit_batch, write, apply_patch, or file_op on the same path. Concurrent writes to one path race and drop changes. Different paths may run in parallel.\n- Text is stored as UTF-8 (no BOM). Overwriting an existing file includes a unified diff.",
     "parameters": {
       "properties": {
         "content": {
@@ -917,7 +929,7 @@
           "type": "string"
         },
         "path": {
-          "description": "Relative file path from project root (e.g., 'src/main.go')",
+          "description": "Main-relative file path or @alias/path (e.g., 'src/main.go' or '@docs/report.md')",
           "type": "string"
         },
         "write_type": {

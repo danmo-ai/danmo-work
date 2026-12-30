@@ -116,9 +116,10 @@ impl ToolHandler for ExecShellToolHandler {
     fn schema(&self) -> Tool {
         Tool {
             name: "exec_shell".into(),
-            description: Some("Execute a shell command in the project root and return combined stdout/stderr. HIGH RISK — requires user approval. Use for builds, tests, git operations, or commands with no structured tool alternative.".into()),
+            description: Some("Execute a shell command in the main project directory or an explicitly selected accessible directory and return combined stdout/stderr. HIGH RISK — requires user approval. Use for builds, tests, git operations, or commands with no structured tool alternative.".into()),
             parameters: json!({"type":"object","properties":{
                 "command":{"type":"string","description":"Shell command to execute"},
+                "workdir":{"type":"string","description":"Optional working directory: omitted for main, @alias/path for an accessible directory, or a configured absolute directory path"},
                 "timeout":{"type":"integer","description":"Timeout in seconds (default: 30)"}
             },"required":["command"]}),
         }
@@ -142,7 +143,22 @@ impl ToolHandler for ExecShellToolHandler {
             .filter(|timeout| *timeout > 0)
             .unwrap_or(DEFAULT_TIMEOUT_SECONDS);
         let workspace = context.require_workspace().map_err(RunError::Tool)?;
-        let work_dir = workspace.context().root.clone();
+        let workspace_context = workspace.context();
+        let work_dir = match arguments.get("workdir").and_then(Value::as_str) {
+            None => workspace_context.root.clone(),
+            Some(requested) if requested.trim().is_empty() => {
+                return Err(RunError::Tool("workdir must not be empty".into()));
+            }
+            Some(requested) => workspace
+                .resolve_read_path(requested)
+                .map_err(RunError::Tool)?,
+        };
+        if !work_dir.is_dir() {
+            return Err(RunError::Tool(format!(
+                "workdir is not a directory: {}",
+                work_dir.display()
+            )));
+        }
         apply_context_grants(&self.sandbox, context);
         let allow_network = context.network_approved
             || self
@@ -152,6 +168,7 @@ impl ToolHandler for ExecShellToolHandler {
         execute_shell_with_sandbox(
             command,
             &work_dir,
+            workspace_context,
             timeout,
             cancellation,
             self.sandbox.as_ref(),
@@ -184,9 +201,11 @@ fn apply_context_grants(sandbox: &Option<SandboxRuntime>, context: &ToolContext)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_shell_with_sandbox(
     command: &str,
     work_dir: &std::path::Path,
+    workspace: &agent_core::WorkspaceContext,
     timeout_seconds: u64,
     cancellation: CancellationToken,
     sandbox: Option<&SandboxRuntime>,
@@ -195,7 +214,13 @@ async fn execute_shell_with_sandbox(
 ) -> Result<ToolResult, RunError> {
     let (mut process, cleanup_profile) = match sandbox {
         Some(runtime) => runtime
-            .prepare_command_async_with_options(command, work_dir, project_id, allow_network)
+            .prepare_command_async_with_workspace_options(
+                command,
+                work_dir,
+                workspace,
+                project_id,
+                allow_network,
+            )
             .await
             .map_err(RunError::Tool)?,
         None => {
@@ -522,6 +547,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Shell".into(),
                 directory: "project".into(),
+                ..Default::default()
             })
             .unwrap();
         (temp, projects, project.id)
@@ -562,12 +588,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shell_workdir_selects_accessible_directories_without_switching_main() {
+        let (_temp, projects, id) = projects();
+        let accessible = tempfile::tempdir().unwrap();
+        projects
+            .update(
+                &id,
+                crate::project::UpdateProjectRequest {
+                    accessible_directories: Some(vec![agent_core::WorkspaceDirectory {
+                        id: "docs-id".into(),
+                        alias: "docs".into(),
+                        path: accessible.path().to_path_buf(),
+                        description: "Documentation".into(),
+                        access: agent_core::WorkspaceAccess::ReadOnly,
+                    }]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let handler = ExecShellToolHandler::default();
+        let context = ToolContext {
+            project_id: id.clone(),
+            workspace: WorkWorkspaceResolver::new(projects.clone()).workspace_for_project(&id),
+            ..Default::default()
+        };
+        assert!(handler.schema().parameters["properties"]
+            .get("workdir")
+            .is_some());
+
+        for workdir in [
+            "@docs".to_string(),
+            std::fs::canonicalize(accessible.path())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ] {
+            let result = handler
+                .execute(
+                    json!({"command":"pwd", "workdir":workdir}),
+                    &context,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                std::path::Path::new(result.content.trim()),
+                std::fs::canonicalize(accessible.path()).unwrap()
+            );
+        }
+        let main = handler
+            .execute(json!({"command":"pwd"}), &context, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(main.content.contains(&projects.get(&id).unwrap().directory));
+
+        let file = accessible.path().join("not-a-directory");
+        std::fs::write(&file, "x").unwrap();
+        let error = handler
+            .execute(
+                json!({"command":"pwd", "workdir":"@docs/not-a-directory"}),
+                &context,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not a directory"));
+    }
+
+    #[tokio::test]
     async fn shell_timeout_and_cancellation_terminate_process_group() {
         let (_temp, projects, id) = projects();
         let root = projects.get(&id).unwrap().directory;
         let timeout = execute_shell_with_sandbox(
             "sleep 5",
             std::path::Path::new(&root),
+            &agent_core::WorkspaceContext {
+                root: std::path::PathBuf::from(&root),
+                accessible_directories: Vec::new(),
+            },
             1,
             CancellationToken::new(),
             None,
@@ -583,6 +681,10 @@ mod tests {
             execute_shell_with_sandbox(
                 "sleep 30",
                 std::path::Path::new(&root),
+                &agent_core::WorkspaceContext {
+                    root: std::path::PathBuf::from(&root),
+                    accessible_directories: Vec::new(),
+                },
                 60,
                 child_cancellation,
                 None,

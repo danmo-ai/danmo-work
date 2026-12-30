@@ -123,7 +123,8 @@ mod tests {
     #[test]
     fn canonical_schema_tool_set() {
         let schemas = canonical_schemas();
-        assert_eq!(schemas.len(), 32);
+        assert_eq!(schemas.len(), 33);
+        assert!(schemas.contains_key("workspace_list"));
         assert_eq!(schemas["exec_shell"].name, "exec_shell");
         assert!(schemas["apply_patch"]
             .description

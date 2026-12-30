@@ -1455,6 +1455,71 @@ fn new_project_dialog_creates_project() {
 }
 
 #[test]
+fn new_project_accessible_directory_rows_and_reset() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    harness.get_by_label("新建项目").click();
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("主目录").next().is_some());
+    assert!(harness.query_all_by_label("项目目录").next().is_none());
+    assert!(harness.query_all_by_label("可访问目录").next().is_some());
+    assert!(harness
+        .query_all_by_label("默认只读，不影响主目录")
+        .next()
+        .is_some());
+
+    harness.get_by_label("添加可访问目录").click_accesskit();
+    harness.run_steps(3);
+    for (label, text) in [
+        ("可访问目录 1 路径", "/tmp/reference"),
+        ("别名", "reference"),
+        ("描述（可选）", "Shared reference material"),
+    ] {
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, label)
+            .focus();
+        harness.run_steps(1);
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, label)
+            .type_text(text);
+        harness.run_steps(2);
+    }
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "访问权限")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("可读写").click_accesskit();
+    harness.run_steps(2);
+
+    harness.get_by_label("移除可访问目录 1").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "可访问目录 1 路径")
+        .next()
+        .is_none());
+
+    harness.get_by_label("添加可访问目录").click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "可访问目录 1 路径")
+        .focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "可访问目录 1 路径")
+        .type_text("/tmp/stale");
+    harness.run_steps(2);
+    harness.get_by_label("取消").click_accesskit();
+    harness.run_steps(3);
+    harness.get_by_label("新建项目").click();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "可访问目录 1 路径")
+        .next()
+        .is_none());
+}
+
+#[test]
 fn escape_closes_the_dialog_and_keeps_the_right_panel() {
     let (mut harness, app) = harness();
     harness.run_steps(4);
@@ -2893,6 +2958,67 @@ fn draft_session_keeps_its_composer_while_requests_wait() {
     // The previous session's requests must not replace the draft composer.
     assert!(harness.query_all_by_label("发送").next().is_some());
     assert!(harness.query_all_by_label("允许一次").next().is_none());
+}
+
+#[test]
+fn workspace_root_mention_picker_selects_and_dismisses() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("@");
+    harness.run_steps(3);
+
+    for label in ["@main", "@docs"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "missing root candidate: {label}"
+        );
+    }
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert_eq!(app.borrow().as_ref().unwrap().draft(), "@docs ");
+    assert!(harness.query_all_by_label("@main").next().is_none());
+
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("@");
+    harness.run_steps(3);
+    assert!(
+        harness.query_all_by_label("@main").next().is_some(),
+        "root picker did not reopen; draft={:?}",
+        app.borrow().as_ref().unwrap().draft()
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label("@main").next().is_none());
+    assert_eq!(app.borrow().as_ref().unwrap().draft(), "@docs @");
+}
+
+#[test]
+fn workspace_root_mention_ignores_email() {
+    let (mut harness, app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    stop_demo_turn(&mut harness);
+    harness.get_by_role(egui::Role::MultilineTextInput).focus();
+    harness.run_steps(1);
+    harness
+        .get_by_role(egui::Role::MultilineTextInput)
+        .type_text("mail@example.com");
+    harness.run_steps(3);
+
+    assert_eq!(app.borrow().as_ref().unwrap().draft(), "mail@example.com");
+    assert!(harness.query_all_by_label("@main").next().is_none());
+    assert!(harness.query_all_by_label("@docs").next().is_none());
 }
 
 #[test]

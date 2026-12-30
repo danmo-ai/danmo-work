@@ -460,7 +460,7 @@ impl AIReviewManager {
         if old.is_empty() {
             let target = self
                 .projects
-                .resolve_file_path(project_id, &rel_path, true)
+                .resolve_rest_file_path(project_id, &rel_path, true)
                 .map_err(|error| AiReviewError::Invalid(error.to_string()))?;
             match std::fs::remove_file(&target) {
                 Ok(()) => {}
@@ -911,6 +911,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Review".into(),
                 directory: "project".into(),
+                ..Default::default()
             })
             .unwrap();
         let root = PathBuf::from(&project.directory);
@@ -1041,6 +1042,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Review Product".into(),
                 directory: "project".into(),
+                ..Default::default()
             })
             .unwrap();
         let root = PathBuf::from(&project.directory);

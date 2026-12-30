@@ -182,8 +182,14 @@ fn apply_landlock(workdir: &str, mode: &str) -> Result<(), String> {
         }
     }
     if mode != "read-only" {
-        landlock_allow_path(ruleset, workdir, handled)
-            .map_err(|error| format!("workdir rule: {error}"))?;
+        let write_paths = std::env::var("WORK_SB_WRITE_PATHS")
+            .ok()
+            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .unwrap_or_else(|| vec![workdir.to_string()]);
+        for path in write_paths {
+            landlock_allow_path(ruleset, &path, handled)
+                .map_err(|error| format!("writable path rule: {error}"))?;
+        }
     }
 
     #[cfg(target_os = "linux")]

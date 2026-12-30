@@ -1448,6 +1448,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Git".into(),
                 directory: "repo".into(),
+                ..Default::default()
             })
             .unwrap();
         let root = PathBuf::from(&project.directory);
@@ -1512,6 +1513,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "GitOps".into(),
                 directory: "repo".into(),
+                ..Default::default()
             })
             .unwrap();
         let secrets = Arc::new(crate::secrets::WorkSecretStore::new(

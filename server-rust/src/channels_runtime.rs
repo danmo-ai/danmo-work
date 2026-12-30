@@ -6293,6 +6293,7 @@ mod tests {
             .create(crate::project::CreateProjectRequest {
                 name: "Channel".into(),
                 directory: String::new(),
+                ..Default::default()
             })
             .unwrap();
         let provider = Arc::new(TraceChatProvider::with_responses(responses));

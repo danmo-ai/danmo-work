@@ -1,4 +1,5 @@
 use crate::json::Json;
+use agent_core::WorkspaceContext;
 use axum::extract::State;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -669,6 +670,28 @@ impl SandboxRuntime {
         project_id: &str,
         allow_network: bool,
     ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
+        let workspace = WorkspaceContext {
+            root: work_dir.to_path_buf(),
+            accessible_directories: Vec::new(),
+        };
+        self.prepare_command_async_with_workspace_options(
+            command,
+            work_dir,
+            &workspace,
+            project_id,
+            allow_network,
+        )
+        .await
+    }
+
+    pub async fn prepare_command_async_with_workspace_options(
+        &self,
+        command: &str,
+        work_dir: &Path,
+        workspace: &WorkspaceContext,
+        project_id: &str,
+        allow_network: bool,
+    ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
         let synced = self.sync()?;
         if let Some(selection) = &synced.container {
             if !selection.degraded() {
@@ -681,11 +704,12 @@ impl SandboxRuntime {
                 };
                 let (mut command_process, cleanup) = self
                     .containers
-                    .exec_command(
+                    .exec_command_with_workspace(
                         selection,
                         &synced.config,
                         command,
                         work_dir,
+                        workspace,
                         project_id,
                         proxy_url.as_deref(),
                     )
@@ -696,7 +720,13 @@ impl SandboxRuntime {
                 return Ok((command_process, cleanup));
             }
         }
-        prepare_command_synced_with_network(&synced, command, work_dir, allow_network)
+        prepare_command_synced_with_workspace_network(
+            &synced,
+            command,
+            work_dir,
+            workspace,
+            allow_network,
+        )
     }
 
     pub fn notify_tar_installed(&self) {
@@ -1300,7 +1330,11 @@ fn safe_env() -> Vec<(String, String)> {
     env
 }
 
-fn seatbelt_profile(workdir: &Path, cfg: &SandboxConfig, network_open: bool) -> String {
+fn seatbelt_profile(
+    workspace: &WorkspaceContext,
+    cfg: &SandboxConfig,
+    network_open: bool,
+) -> String {
     let mut out = String::new();
     out.push_str("(version 1)\n");
     out.push_str("(allow default)\n");
@@ -1319,11 +1353,19 @@ fn seatbelt_profile(workdir: &Path, cfg: &SandboxConfig, network_open: bool) -> 
         ));
     }
     if cfg.mode != "read-only" {
-        out.push_str(&format!(
-            "(allow file-write* (subpath {}))\n",
-            serde_json::to_string(&workdir.to_string_lossy())
-                .unwrap_or_else(|_| format!("\"{}\"", workdir.display()))
-        ));
+        for path in std::iter::once(&workspace.root).chain(
+            workspace
+                .accessible_directories
+                .iter()
+                .filter(|directory| directory.access.is_writable())
+                .map(|directory| &directory.path),
+        ) {
+            out.push_str(&format!(
+                "(allow file-write* (subpath {}))\n",
+                serde_json::to_string(&path.to_string_lossy())
+                    .unwrap_or_else(|_| format!("\"{}\"", path.display()))
+            ));
+        }
     }
     if !network_open {
         out.push_str("(deny network*)\n");
@@ -1344,13 +1386,18 @@ pub fn prepare_command_synced(
     command: &str,
     work_dir: &Path,
 ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
-    prepare_command_synced_with_network(synced, command, work_dir, false)
+    let workspace = WorkspaceContext {
+        root: work_dir.to_path_buf(),
+        accessible_directories: Vec::new(),
+    };
+    prepare_command_synced_with_workspace_network(synced, command, work_dir, &workspace, false)
 }
 
-fn prepare_command_synced_with_network(
+fn prepare_command_synced_with_workspace_network(
     synced: &SyncedSandbox,
     command: &str,
     work_dir: &Path,
+    workspace: &WorkspaceContext,
     allow_network: bool,
 ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
     let proxy_url = if allow_network {
@@ -1358,10 +1405,11 @@ fn prepare_command_synced_with_network(
     } else {
         synced.proxy_url()
     };
-    prepare_command_with_proxy_and_network(
+    prepare_command_with_proxy_workspace_network(
         &synced.config,
         command,
         work_dir,
+        workspace,
         proxy_url.as_deref(),
         allow_network,
     )
@@ -1373,13 +1421,25 @@ pub fn prepare_command_with_proxy(
     work_dir: &Path,
     allowlist_proxy_url: Option<&str>,
 ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
-    prepare_command_with_proxy_and_network(cfg, command, work_dir, allowlist_proxy_url, false)
+    let workspace = WorkspaceContext {
+        root: work_dir.to_path_buf(),
+        accessible_directories: Vec::new(),
+    };
+    prepare_command_with_proxy_workspace_network(
+        cfg,
+        command,
+        work_dir,
+        &workspace,
+        allowlist_proxy_url,
+        false,
+    )
 }
 
-fn prepare_command_with_proxy_and_network(
+fn prepare_command_with_proxy_workspace_network(
     cfg: &SandboxConfig,
     command: &str,
     work_dir: &Path,
+    workspace: &WorkspaceContext,
     allowlist_proxy_url: Option<&str>,
     allow_network: bool,
 ) -> Result<(tokio::process::Command, Option<PathBuf>), String> {
@@ -1393,9 +1453,18 @@ fn prepare_command_with_proxy_and_network(
             .map_err(|error| format!("sandbox: workdir: {error}"))?
             .join(work_dir)
     };
+    let workspace = absolute_workspace(workspace, &absolute_workdir);
+    for directory in &workspace.accessible_directories {
+        if !directory.path.is_dir() {
+            return Err(format!(
+                "sandbox: accessible directory is not available: {}",
+                directory.path.display()
+            ));
+        }
+    }
     match selection.backend {
         EffectiveBackend::Seatbelt => {
-            let profile = seatbelt_profile(&absolute_workdir, cfg, network_open);
+            let profile = seatbelt_profile(&workspace, cfg, network_open);
             let path = std::env::temp_dir().join(format!(
                 "dq-seatbelt-{}-{}.sb",
                 std::process::id(),
@@ -1448,17 +1517,15 @@ fn prepare_command_with_proxy_and_network(
                 "/tmp".into(),
             ];
             let mut args = args;
-            if cfg.mode == "read-only" {
+            for (path, writable) in sandbox_bind_roots(&workspace, &absolute_workdir) {
                 args.extend([
-                    "--ro-bind".into(),
-                    absolute_workdir.to_string_lossy().into_owned(),
-                    absolute_workdir.to_string_lossy().into_owned(),
-                ]);
-            } else {
-                args.extend([
-                    "--bind".into(),
-                    absolute_workdir.to_string_lossy().into_owned(),
-                    absolute_workdir.to_string_lossy().into_owned(),
+                    if writable && cfg.mode != "read-only" {
+                        "--bind".into()
+                    } else {
+                        "--ro-bind".into()
+                    },
+                    path.to_string_lossy().into_owned(),
+                    path.to_string_lossy().into_owned(),
                 ]);
             }
             let home = work_home_path();
@@ -1497,9 +1564,19 @@ fn prepare_command_with_proxy_and_network(
                 .arg("-c")
                 .arg(command);
             apply_sandbox_env(&mut process, allowlist_proxy_url);
+            process.env("WORK_SB_WORKDIR", workspace.root.to_string_lossy().as_ref());
+            let write_paths = std::iter::once(&workspace.root)
+                .chain(
+                    workspace
+                        .accessible_directories
+                        .iter()
+                        .filter(|directory| directory.access.is_writable())
+                        .map(|directory| &directory.path),
+                )
+                .collect::<Vec<_>>();
             process.env(
-                "WORK_SB_WORKDIR",
-                absolute_workdir.to_string_lossy().as_ref(),
+                "WORK_SB_WRITE_PATHS",
+                serde_json::to_string(&write_paths).map_err(|error| error.to_string())?,
             );
             process.env("WORK_SB_MODE", cfg.mode.as_str());
             process.current_dir(&absolute_workdir);
@@ -1515,6 +1592,36 @@ fn prepare_command_with_proxy_and_network(
             prepare_host_command(&absolute_workdir, command, allowlist_proxy_url)
         }
     }
+}
+
+fn absolute_workspace(workspace: &WorkspaceContext, absolute_workdir: &Path) -> WorkspaceContext {
+    let mut workspace = workspace.clone();
+    if !workspace.root.is_absolute() {
+        workspace.root = absolute_workdir.to_path_buf();
+    }
+    workspace
+}
+
+fn sandbox_bind_roots<'a>(
+    workspace: &'a WorkspaceContext,
+    absolute_workdir: &'a Path,
+) -> Vec<(&'a Path, bool)> {
+    let mut roots = Vec::new();
+    let main = if workspace.root.as_os_str().is_empty() {
+        absolute_workdir
+    } else {
+        workspace.root.as_path()
+    };
+    roots.push((main, true));
+    for directory in &workspace.accessible_directories {
+        if !roots
+            .iter()
+            .any(|(path, _)| *path == directory.path.as_path())
+        {
+            roots.push((&directory.path, directory.access.is_writable()));
+        }
+    }
+    roots
 }
 
 fn prepend_coreutils_path(env: &mut Vec<(String, String)>, coreutils_bin: &str) {
@@ -2176,6 +2283,69 @@ mod tests {
         );
         assert_eq!(selected.backend, EffectiveBackend::Host);
         assert_eq!(selected.reason, "wsl2 forced but wsl.exe not found");
+    }
+
+    #[test]
+    fn seatbelt_profile_grants_only_configured_writable_roots() {
+        let workspace = WorkspaceContext {
+            root: "/work/main".into(),
+            accessible_directories: vec![
+                agent_core::WorkspaceDirectory {
+                    path: "/work/read".into(),
+                    access: agent_core::WorkspaceAccess::ReadOnly,
+                    ..Default::default()
+                },
+                agent_core::WorkspaceDirectory {
+                    path: "/work/write".into(),
+                    access: agent_core::WorkspaceAccess::ReadWrite,
+                    ..Default::default()
+                },
+            ],
+        };
+        let cfg = SandboxConfig {
+            mode: "workspace-write".into(),
+            ..Default::default()
+        };
+        let profile = seatbelt_profile(&workspace, &cfg, true);
+        assert!(profile.contains("(subpath \"/work/main\")"));
+        assert!(profile.contains("(subpath \"/work/write\")"));
+        assert!(!profile.contains("(allow file-write* (subpath \"/work/read\")"));
+
+        let readonly = SandboxConfig {
+            mode: "read-only".into(),
+            ..cfg
+        };
+        let profile = seatbelt_profile(&workspace, &readonly, true);
+        assert!(!profile.contains("(allow file-write* (subpath \"/work/main\")"));
+        assert!(!profile.contains("(allow file-write* (subpath \"/work/write\")"));
+    }
+
+    #[test]
+    fn sandbox_bind_roots_include_every_accessible_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let read = temp.path().join("read");
+        let write = temp.path().join("write");
+        std::fs::create_dir(&read).unwrap();
+        std::fs::create_dir(&write).unwrap();
+        let workspace = WorkspaceContext {
+            root: temp.path().to_path_buf(),
+            accessible_directories: vec![
+                agent_core::WorkspaceDirectory {
+                    path: read.clone(),
+                    access: agent_core::WorkspaceAccess::ReadOnly,
+                    ..Default::default()
+                },
+                agent_core::WorkspaceDirectory {
+                    path: write.clone(),
+                    access: agent_core::WorkspaceAccess::ReadWrite,
+                    ..Default::default()
+                },
+            ],
+        };
+        let roots = sandbox_bind_roots(&workspace, temp.path());
+        assert_eq!(roots.len(), 3);
+        assert!(roots.contains(&(read.as_path(), false)));
+        assert!(roots.contains(&(write.as_path(), true)));
     }
 
     #[tokio::test]

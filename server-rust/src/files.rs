@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use agent_core::{WorkspaceAccess, WorkspaceContext};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use danmo_agent::{AgentError, EmbeddedAgent};
 use path_clean::PathClean;
@@ -47,8 +48,11 @@ impl ProjectManager {
         project_id: &str,
         sub_path: &str,
     ) -> Result<Vec<FileNode>, ProductError> {
-        let root = self.resolve_files_root(project_id)?;
-        let target = resolve_rest_project_path(&root, sub_path, false)?;
+        let context = self
+            .workspace_context(project_id)
+            .ok_or_else(|| ProductError::NotFound(format!("project {project_id}")))?;
+        let target = resolve_rest_workspace_path(&context, sub_path, false)?;
+        let (root, prefix) = display_root(&context, &target);
         let mut nodes = vec![];
         let entries = std::fs::read_dir(&target).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => ProductError::Invalid(format!(
@@ -63,11 +67,14 @@ impl ProjectManager {
             let metadata = entry.metadata()?;
             nodes.push(FileNode {
                 name: entry.file_name().to_string_lossy().into_owned(),
-                path: path
-                    .strip_prefix(&root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/"),
+                path: format!(
+                    "{}{}",
+                    prefix,
+                    path.strip_prefix(&root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                ),
                 is_dir: metadata.is_dir(),
                 size: if metadata.is_file() {
                     metadata.len()
@@ -91,8 +98,10 @@ impl ProjectManager {
         project_id: &str,
         sub_path: &str,
     ) -> Result<(Vec<u8>, String), ProductError> {
-        let root = self.resolve_files_root(project_id)?;
-        let target = resolve_rest_project_path(&root, sub_path, false)?;
+        let context = self
+            .workspace_context(project_id)
+            .ok_or_else(|| ProductError::NotFound(format!("project {project_id}")))?;
+        let target = resolve_rest_workspace_path(&context, sub_path, false)?;
         if target.is_dir() {
             return Err(ProductError::Invalid(
                 "cannot read directory as file".into(),
@@ -114,8 +123,10 @@ impl ProjectManager {
         project_id: &str,
         sub_path: &str,
     ) -> Result<FileContent, ProductError> {
-        let root = self.resolve_files_root(project_id)?;
-        let target = resolve_rest_project_path(&root, sub_path, false)?;
+        let context = self
+            .workspace_context(project_id)
+            .ok_or_else(|| ProductError::NotFound(format!("project {project_id}")))?;
+        let target = resolve_rest_workspace_path(&context, sub_path, false)?;
         let metadata = std::fs::metadata(&target)?;
         if metadata.is_dir() {
             return Err(ProductError::Invalid(
@@ -242,13 +253,10 @@ impl ProjectManager {
         if sub_path.trim().is_empty() {
             return Err(ProductError::Invalid("path is required".into()));
         }
-        if sub_path.contains("..") {
-            return Err(ProductError::Invalid(
-                "path escapes project directory".into(),
-            ));
-        }
-        let root = self.resolve_files_root(project_id)?;
-        let target = resolve_rest_project_path(&root, sub_path, true)?;
+        let context = self
+            .workspace_context(project_id)
+            .ok_or_else(|| ProductError::NotFound(format!("project {project_id}")))?;
+        let target = resolve_rest_workspace_path(&context, sub_path, true)?;
         if let Some(expected) = base_revision {
             let current = std::fs::read(&target).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::NotFound {
@@ -313,8 +321,10 @@ impl ProjectManager {
         sub_path: &str,
         mutable: bool,
     ) -> Result<PathBuf, ProductError> {
-        let root = self.resolve_files_root(project_id)?;
-        resolve_project_path(&root, sub_path, mutable)
+        let context = self
+            .workspace_context(project_id)
+            .ok_or_else(|| ProductError::NotFound(format!("project {project_id}")))?;
+        resolve_workspace_path(&context, sub_path, mutable)
     }
 
     pub(crate) fn resolve_rest_file_path(
@@ -348,6 +358,34 @@ fn file_revision(data: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(data))
 }
 
+fn resolve_rest_workspace_path(
+    context: &WorkspaceContext,
+    sub_path: &str,
+    mutable: bool,
+) -> Result<PathBuf, ProductError> {
+    if sub_path.starts_with('@') || Path::new(sub_path).is_absolute() {
+        if sub_path == "/" {
+            return resolve_rest_project_path(&context.root, "", mutable);
+        }
+        resolve_workspace_path(context, sub_path, mutable)
+    } else {
+        resolve_rest_project_path(&context.root, sub_path, mutable)
+    }
+}
+
+fn display_root(context: &WorkspaceContext, target: &Path) -> (PathBuf, String) {
+    if let Some(directory) = context
+        .accessible_directories
+        .iter()
+        .filter(|directory| target.starts_with(&directory.path))
+        .max_by_key(|directory| directory.path.components().count())
+    {
+        (directory.path.clone(), format!("@{}/", directory.alias))
+    } else {
+        (context.root.clone(), String::new())
+    }
+}
+
 fn resolve_rest_project_path(
     root: &Path,
     sub_path: &str,
@@ -368,26 +406,103 @@ fn resolve_rest_project_path(
     Ok(target)
 }
 
-fn resolve_project_path(
-    root: &Path,
+pub(crate) fn resolve_workspace_path(
+    context: &WorkspaceContext,
     sub_path: &str,
     mutable: bool,
 ) -> Result<PathBuf, ProductError> {
-    let path = Path::new(sub_path);
-    let target = if path.is_absolute() {
+    let aliased = sub_path.strip_prefix('@').map(|value| {
+        let split = value.find(['/', '\\']).unwrap_or(value.len());
+        (
+            &value[..split],
+            value[split..].trim_start_matches(['/', '\\']),
+        )
+    });
+    let (root, access, relative) = if let Some((alias, relative)) = aliased {
+        if alias.eq_ignore_ascii_case("main") {
+            (&context.root, WorkspaceAccess::ReadWrite, relative)
+        } else {
+            let directory = context
+                .accessible_directories
+                .iter()
+                .find(|directory| directory.alias.eq_ignore_ascii_case(alias))
+                .ok_or_else(|| {
+                    ProductError::Invalid(format!(
+                        "unknown workspace alias @{alias}; use workspace_list to inspect available roots"
+                    ))
+                })?;
+            (&directory.path, directory.access, relative)
+        }
+    } else {
+        let path = Path::new(sub_path);
+        if path.is_absolute() {
+            let target = canonicalize_allow_missing(path);
+            if let Some(directory) = context
+                .accessible_directories
+                .iter()
+                .find(|directory| target.starts_with(&directory.path))
+            {
+                if mutable && !directory.access.is_writable() {
+                    return Err(read_only_error(&directory.alias, sub_path));
+                }
+                ensure_no_symlink_escape(&directory.path, &target)?;
+                return Ok(target);
+            }
+            let main = canonicalize_allow_missing(&context.root);
+            if !target.starts_with(&main) {
+                return Err(ProductError::Invalid(
+                    "path is outside the configured workspace directories".into(),
+                ));
+            }
+            ensure_no_symlink_escape(&main, &target)?;
+            return Ok(target);
+        } else {
+            (&context.root, WorkspaceAccess::ReadWrite, sub_path)
+        }
+    };
+    if mutable && !access.is_writable() {
+        let alias = aliased.map(|(alias, _)| alias).unwrap_or_default();
+        return Err(read_only_error(alias, sub_path));
+    }
+    let path = Path::new(relative);
+    let target = if path.is_absolute() && aliased.is_none() {
         path.clean()
     } else {
         root.join(path).clean()
     };
     if !target.starts_with(root) {
         return Err(ProductError::Invalid(
-            "path escapes project directory".into(),
+            "path escapes the selected workspace directory".into(),
         ));
     }
-    if mutable {
-        ensure_no_symlink_escape(root, &target)?;
-    }
+    ensure_no_symlink_escape(root, &target)?;
     Ok(target)
+}
+
+fn canonicalize_allow_missing(path: &Path) -> PathBuf {
+    let mut probe = path;
+    let mut missing = Vec::new();
+    while !probe.exists() {
+        let Some(name) = probe.file_name() else {
+            return path.clean();
+        };
+        missing.push(name.to_owned());
+        let Some(parent) = probe.parent() else {
+            return path.clean();
+        };
+        probe = parent;
+    }
+    let mut resolved = std::fs::canonicalize(probe).unwrap_or_else(|_| probe.clean());
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    resolved
+}
+
+fn read_only_error(alias: &str, path: &str) -> ProductError {
+    ProductError::Invalid(format!(
+        "accessible directory {alias} is read-only; cannot write {path:?}. Write in the main directory or ask the user to grant read_write access"
+    ))
 }
 
 fn ensure_no_symlink_escape(root: &Path, target: &Path) -> Result<(), ProductError> {
@@ -717,6 +832,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Files".into(),
                 directory: "files".into(),
+                ..Default::default()
             })
             .unwrap()
             .id;
@@ -810,6 +926,83 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn accessible_file_paths_support_aliases_absolute_paths_and_permissions() {
+        let (temp, manager, id) = project();
+        let docs = temp.path().join("docs");
+        let sdk = temp.path().join("sdk");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("lib.txt"), "sdk\n").unwrap();
+        manager
+            .update(
+                &id,
+                crate::project::UpdateProjectRequest {
+                    accessible_directories: Some(vec![
+                        agent_core::WorkspaceDirectory {
+                            alias: "docs".into(),
+                            path: docs.clone(),
+                            access: agent_core::WorkspaceAccess::ReadWrite,
+                            ..Default::default()
+                        },
+                        agent_core::WorkspaceDirectory {
+                            alias: "sdk".into(),
+                            path: sdk.clone(),
+                            access: agent_core::WorkspaceAccess::ReadOnly,
+                            ..Default::default()
+                        },
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            manager
+                .resolve_file_path(&id, "@docs/report.txt", true)
+                .unwrap(),
+            std::fs::canonicalize(&docs).unwrap().join("report.txt")
+        );
+        manager
+            .write_file_content(&id, "@docs/report.txt", "report\n")
+            .unwrap();
+        assert!(docs.join("report.txt").exists());
+        assert_eq!(
+            manager
+                .read_file_content(&id, &docs.join("report.txt").to_string_lossy())
+                .unwrap()
+                .content,
+            "report\n"
+        );
+        assert_eq!(
+            manager
+                .read_file_content(&id, "@sdk/lib.txt")
+                .unwrap()
+                .content,
+            "sdk\n"
+        );
+        let error = manager
+            .write_file_content(&id, "@sdk/lib.txt", "changed")
+            .unwrap_err();
+        assert!(error.to_string().contains("read-only"));
+        assert!(manager
+            .resolve_file_path(&id, "@unknown/file", false)
+            .is_err());
+
+        manager
+            .write_file_content(&id, "report.txt", "main\n")
+            .unwrap();
+        assert!(docs.join("report.txt").exists());
+        assert_eq!(
+            manager
+                .read_file_content(&id, "report.txt")
+                .unwrap()
+                .content,
+            "main\n"
+        );
+        let nodes = manager.list_files(&id, "@docs").unwrap();
+        assert_eq!(nodes[0].path, "@docs/report.txt");
+    }
     struct Factory {
         provider: Arc<agent_runtime::trace::TraceChatProvider>,
     }
@@ -904,5 +1097,103 @@ mod tests {
         assert!(changes
             .iter()
             .any(|change| change.path == "note.txt" && change.op == "update"));
+    }
+    #[tokio::test]
+    async fn embedded_agent_lists_and_uses_accessible_workspaces() {
+        let (temp, projects, id) = project();
+        let docs = temp.path().join("agent-docs");
+        let sdk = temp.path().join("agent-sdk");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("lib.txt"), "from sdk\n").unwrap();
+        projects
+            .update(
+                &id,
+                crate::project::UpdateProjectRequest {
+                    accessible_directories: Some(vec![
+                        agent_core::WorkspaceDirectory {
+                            alias: "docs".into(),
+                            path: docs.clone(),
+                            access: agent_core::WorkspaceAccess::ReadWrite,
+                            ..Default::default()
+                        },
+                        agent_core::WorkspaceDirectory {
+                            alias: "sdk".into(),
+                            path: sdk,
+                            access: agent_core::WorkspaceAccess::ReadOnly,
+                            ..Default::default()
+                        },
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
+            vec![
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
+                        "list-workspaces",
+                        "workspace_list",
+                        json!({}),
+                    )],
+                    ..Default::default()
+                },
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
+                        "read-sdk",
+                        "read_file",
+                        json!({"path":"@sdk/lib.txt"}),
+                    )],
+                    ..Default::default()
+                },
+                model_client::ChatResponse {
+                    tool_calls: vec![model_client::ToolCall::new(
+                        "write-docs",
+                        "write",
+                        json!({"path":"@docs/report.txt","content":"report\n"}),
+                    )],
+                    ..Default::default()
+                },
+                agent_runtime::trace::TraceChatProvider::text("cross-root complete"),
+            ],
+        ));
+        let agent = EmbeddedAgent::new(
+            Arc::new(agent_store::SqliteRunStore::in_memory().unwrap()),
+            Arc::new(Factory { provider }),
+            Arc::new(agent_tool_registry::ToolCatalog::default()),
+        );
+        agent.set_workspace_resolver(std::sync::Arc::new(
+            crate::project::WorkWorkspaceResolver::new(projects.clone()),
+        ));
+        register_file_tools(&agent).unwrap();
+        let store = Arc::new(ProductStore::in_memory().unwrap());
+        let products = crate::product::ProductManager::new(store.clone(), agent.clone())
+            .with_projects(projects)
+            .with_tool_grants(file_tool_ids());
+        let session = products
+            .create_session(crate::product::CreateSessionRequest {
+                content: "inspect @sdk and write @docs".into(),
+                project_id: id,
+                agent_id: "agent-1".into(),
+                model_id: "mock/model".into(),
+                skip_auto_title: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let turns = store.list_turns(&session.id).unwrap();
+        let result = agent.wait_result(&turns[0].agent_run_id).await.unwrap();
+        assert_eq!(result.status, "completed");
+        assert_eq!(
+            std::fs::read_to_string(docs.join("report.txt")).unwrap(),
+            "report\n"
+        );
+        let events =
+            crate::product::run_presentation_events(&agent, &turns[0].agent_run_id).unwrap();
+        for tool in ["workspace_list", "read_file", "write"] {
+            assert!(events
+                .iter()
+                .any(|event| { event.kind == "tool.completed" && event.payload["name"] == tool }));
+        }
     }
 }

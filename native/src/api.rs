@@ -714,6 +714,38 @@ pub struct ActivityDto {
     pub pending_approval_count: i64,
 }
 
+fn default_directory_access() -> String {
+    "read_only".to_owned()
+}
+
+/// An additional directory a project Agent may access through its alias.
+#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessibleDirectoryDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_directory_access")]
+    pub access: String,
+}
+
+impl Default for AccessibleDirectoryDto {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            alias: String::new(),
+            path: String::new(),
+            description: String::new(),
+            access: default_directory_access(),
+        }
+    }
+}
+
 /// Project summary from `GET /projects`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -723,6 +755,8 @@ pub struct ProjectDto {
     pub name: String,
     #[serde(default)]
     pub directory: String,
+    #[serde(default)]
+    pub accessible_directories: Vec<AccessibleDirectoryDto>,
     #[serde(default)]
     pub created_at: Option<String>,
 }
@@ -951,6 +985,21 @@ pub struct Api {
     base: String,
     agent: ureq::Agent,
     stream_agent: ureq::Agent,
+}
+
+fn create_project_body(
+    name: &str,
+    directory: &str,
+    accessible_directories: &[AccessibleDirectoryDto],
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "name": name,
+        "accessibleDirectories": accessible_directories,
+    });
+    if !directory.trim().is_empty() {
+        body["directory"] = serde_json::Value::String(directory.trim().to_owned());
+    }
+    body
 }
 
 impl Api {
@@ -2020,12 +2069,16 @@ impl Api {
         self.delete_url(&format!("/sessions/{session_id}"))
     }
 
-    pub fn create_project(&self, name: &str, directory: &str) -> Result<ProjectDto, String> {
-        let mut body = serde_json::json!({ "name": name });
-        if !directory.trim().is_empty() {
-            body["directory"] = serde_json::Value::String(directory.trim().to_owned());
-        }
-        self.post_json_typed("/projects", body)
+    pub fn create_project(
+        &self,
+        name: &str,
+        directory: &str,
+        accessible_directories: &[AccessibleDirectoryDto],
+    ) -> Result<ProjectDto, String> {
+        self.post_json_typed(
+            "/projects",
+            create_project_body(name, directory, accessible_directories),
+        )
     }
 
     pub fn rename_project(&self, project_id: &str, name: &str) -> Result<(), String> {
@@ -2384,5 +2437,53 @@ mod tests {
         assert_eq!(dto.agent_id, "team");
         assert_eq!(dto.model_id, "demo");
         assert_eq!(dto.attachments[0].name, "shot.png");
+    }
+
+    #[test]
+    fn project_accessible_directories_deserialize_and_default() {
+        let project: ProjectDto = serde_json::from_str(
+            r#"{"id":"p1","name":"Demo","directory":"/work","accessibleDirectories":[{"id":"d1","alias":"docs","path":"/docs","description":"Reference","access":"read_write"}]}"#,
+        )
+        .expect("project with accessible directories");
+        assert_eq!(project.accessible_directories.len(), 1);
+        let directory = &project.accessible_directories[0];
+        assert_eq!(directory.alias, "docs");
+        assert_eq!(directory.path, "/docs");
+        assert_eq!(directory.description, "Reference");
+        assert_eq!(directory.access, "read_write");
+
+        let legacy: ProjectDto = serde_json::from_str(r#"{"id":"p2"}"#).expect("legacy project");
+        assert!(legacy.accessible_directories.is_empty());
+        assert_eq!(AccessibleDirectoryDto::default().access, "read_only");
+    }
+
+    #[test]
+    fn create_project_body_includes_accessible_directories() {
+        let directories = [AccessibleDirectoryDto {
+            id: "d1".to_owned(),
+            alias: "docs".to_owned(),
+            path: "/docs".to_owned(),
+            description: "Reference".to_owned(),
+            access: "read_write".to_owned(),
+        }];
+        let body = create_project_body("Demo", " /work ", &directories);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "name": "Demo",
+                "directory": "/work",
+                "accessibleDirectories": [{
+                    "id": "d1",
+                    "alias": "docs",
+                    "path": "/docs",
+                    "description": "Reference",
+                    "access": "read_write"
+                }]
+            })
+        );
+
+        let empty = create_project_body("Demo", "", &[]);
+        assert_eq!(empty["accessibleDirectories"], serde_json::json!([]));
+        assert!(empty.get("directory").is_none());
     }
 }

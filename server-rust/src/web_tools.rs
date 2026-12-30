@@ -3098,6 +3098,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Images".into(),
                 directory: "images".into(),
+                ..Default::default()
             })
             .unwrap();
         let png = [
@@ -3196,6 +3197,7 @@ mod tests {
             .create(CreateProjectRequest {
                 name: "Images".into(),
                 directory: "images".into(),
+                ..Default::default()
             })
             .unwrap();
         let png = [

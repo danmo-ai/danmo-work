@@ -92,10 +92,12 @@ impl ToolHandler for DelegateAgentToolHandler {
             .agents
             .child_system_prompt(&worker)
             .map_err(product_error)?;
-        let work_dir = context
+        let workspace = context
             .workspace
             .as_ref()
-            .map(|workspace| workspace.context().root.to_string_lossy().into_owned())
+            .map(|workspace| workspace.context());
+        let work_dir = workspace
+            .map(|workspace| workspace.root.to_string_lossy().into_owned())
             .unwrap_or_default();
         let model_ref = if context.provider_id.is_empty() {
             context.model_id.clone()
@@ -123,11 +125,9 @@ impl ToolHandler for DelegateAgentToolHandler {
             );
             goal = format!("{hint}\n\n{goal}");
         }
-        let mut child_context = if work_dir.is_empty() {
-            String::new()
-        } else {
-            crate::product::format_turn_context(std::path::Path::new(&work_dir), &model_ref)
-        };
+        let mut child_context = workspace
+            .map(|workspace| crate::product::format_turn_context(workspace, &model_ref))
+            .unwrap_or_default();
         let mut ephemeral_parts = Vec::new();
         if let Some(knowledge) = self.knowledge.as_ref() {
             let top_k = self

@@ -902,6 +902,7 @@ mod tests {
             .create(crate::project::CreateProjectRequest {
                 name: "WeCom".into(),
                 directory: String::new(),
+                ..Default::default()
             })
             .unwrap();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
@@ -1115,6 +1116,7 @@ mod tests {
             .create(crate::project::CreateProjectRequest {
                 name: "QQ".into(),
                 directory: String::new(),
+                ..Default::default()
             })
             .unwrap();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
@@ -1383,6 +1385,7 @@ mod tests {
             .create(crate::project::CreateProjectRequest {
                 name: "Feishu".into(),
                 directory: String::new(),
+                ..Default::default()
             })
             .unwrap();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(
@@ -1617,6 +1620,7 @@ mod tests {
             .create(crate::project::CreateProjectRequest {
                 name: "Weixin".into(),
                 directory: String::new(),
+                ..Default::default()
             })
             .unwrap();
         let provider = Arc::new(agent_runtime::trace::TraceChatProvider::with_responses(

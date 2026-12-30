@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent_core::WorkspaceContext;
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
@@ -318,6 +319,7 @@ pub struct CreateOptions {
     pub name: String,
     pub image: String,
     pub work_dir: String,
+    pub work_dir_read_only: bool,
     pub mount: String,
     pub network: String,
     pub env: Vec<String>,
@@ -345,7 +347,12 @@ impl CreateOptions {
             "--workdir".into(),
             self.mount.clone(),
             "-v".into(),
-            format!("{}:{}:rw", self.work_dir, self.mount),
+            format!(
+                "{}:{}:{}",
+                self.work_dir,
+                self.mount,
+                if self.work_dir_read_only { "ro" } else { "rw" }
+            ),
         ];
         if !self.network.trim().is_empty() {
             args.push("--network".into());
@@ -400,7 +407,11 @@ impl CreateOptions {
             "--workdir".into(),
             self.mount.clone(),
             "-v".into(),
-            format!("{}:{}", self.work_dir, self.mount),
+            if self.work_dir_read_only {
+                format!("{}:{}:ro", self.work_dir, self.mount)
+            } else {
+                format!("{}:{}", self.work_dir, self.mount)
+            },
         ];
         for bind in &self.binds {
             let mode = if bind.read_only { "ro" } else { "rw" };
@@ -464,6 +475,7 @@ struct ContainerState {
     daemon_msg: String,
     active: BTreeSet<String>,
     endpoints: BTreeMap<String, DesktopEndpoints>,
+    configuration_fingerprints: BTreeMap<String, u64>,
     credential_dir: Option<String>,
 }
 
@@ -482,6 +494,7 @@ impl Default for ContainerState {
             daemon_msg: String::new(),
             active: BTreeSet::new(),
             endpoints: BTreeMap::new(),
+            configuration_fingerprints: BTreeMap::new(),
             credential_dir: None,
         }
     }
@@ -653,11 +666,45 @@ impl ContainerManager {
         project_id: &str,
         allowlist_proxy_url: Option<&str>,
     ) -> Result<(Command, Option<PathBuf>), String> {
+        let workspace = WorkspaceContext {
+            root: work_dir.to_path_buf(),
+            accessible_directories: Vec::new(),
+        };
+        self.exec_command_with_workspace(
+            selection,
+            cfg,
+            command,
+            work_dir,
+            &workspace,
+            project_id,
+            allowlist_proxy_url,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exec_command_with_workspace(
+        &self,
+        selection: &ContainerSelection,
+        cfg: &SandboxConfig,
+        command: &str,
+        work_dir: &Path,
+        workspace: &WorkspaceContext,
+        project_id: &str,
+        allowlist_proxy_url: Option<&str>,
+    ) -> Result<(Command, Option<PathBuf>), String> {
         let _guard = self.operations.lock().await;
         let setup = async {
             self.ensure_image(selection).await?;
-            self.ensure_project_container(selection, cfg, work_dir, project_id, allowlist_proxy_url)
-                .await
+            self.ensure_project_container(
+                selection,
+                cfg,
+                work_dir,
+                workspace,
+                project_id,
+                allowlist_proxy_url,
+            )
+            .await
         }
         .await;
         let (name, mount) = match setup {
@@ -758,6 +805,7 @@ impl ContainerManager {
         selection: &ContainerSelection,
         cfg: &SandboxConfig,
         work_dir: &Path,
+        workspace: &WorkspaceContext,
         project_id: &str,
         allowlist_proxy_url: Option<&str>,
     ) -> Result<(String, String), String> {
@@ -793,31 +841,53 @@ impl ContainerManager {
                 work_dir_abs.display()
             ));
         }
-        let work_dir_string = work_dir_abs.to_string_lossy().into_owned();
-        let mount = resolve_workspace_mount(&cfg.workspace_mount, &work_dir_string);
+        let root_abs = absolute_directory(&workspace.root)?;
+        let mount =
+            resolve_workspace_mount(&cfg.workspace_mount, root_abs.to_string_lossy().as_ref());
+        let exec_workdir = if let Ok(relative) = work_dir_abs.strip_prefix(&root_abs) {
+            if relative.as_os_str().is_empty() {
+                mount.clone()
+            } else {
+                Path::new(&mount)
+                    .join(relative)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        } else {
+            work_dir_abs.to_string_lossy().into_owned()
+        };
+        let workspace_binds = accessible_binds(workspace)?;
+        let fingerprint =
+            configuration_fingerprint(&root_abs, &mount, cfg.mode == "read-only", &workspace_binds);
         let network = container_network_mode(&cfg.network, &selection.engine.name);
 
         let state = selection.engine.inspect_state(&name).await;
-        match state.as_str() {
-            "running" => {
-                self.mark_active(project_id, &name, &profile);
-                self.refresh_endpoints(selection, project_id, &name, &profile)
-                    .await;
-                return Ok((name, mount));
-            }
-            "created" | "exited" | "paused" => {
-                if selection.engine.start(&name).await.is_ok() {
+        if !state.is_empty() && !self.configuration_matches(&name, fingerprint) {
+            let _ = selection.engine.stop(&name).await;
+            selection.engine.rm(&name).await?;
+            self.clear_configuration(&name);
+        } else {
+            match state.as_str() {
+                "running" => {
                     self.mark_active(project_id, &name, &profile);
                     self.refresh_endpoints(selection, project_id, &name, &profile)
                         .await;
-                    if profile == "desktop" {
-                        let _ = self.wait_desktop_ready(selection, &name, &mount).await;
-                    }
-                    return Ok((name, mount));
+                    return Ok((name, exec_workdir));
                 }
-                let _ = selection.engine.rm(&name).await;
+                "created" | "exited" | "paused" => {
+                    if selection.engine.start(&name).await.is_ok() {
+                        self.mark_active(project_id, &name, &profile);
+                        self.refresh_endpoints(selection, project_id, &name, &profile)
+                            .await;
+                        if profile == "desktop" {
+                            let _ = self.wait_desktop_ready(selection, &name, &mount).await;
+                        }
+                        return Ok((name, exec_workdir));
+                    }
+                    let _ = selection.engine.rm(&name).await;
+                }
+                _ => {}
             }
-            _ => {}
         }
 
         let mut env = Vec::new();
@@ -843,11 +913,11 @@ impl ContainerManager {
             env.push(format!("DISPLAY_WIDTH={width}"));
             env.push(format!("DISPLAY_HEIGHT={height}"));
         }
-        let mut binds = Vec::new();
+        let mut binds = workspace_binds;
         let home = crate::product_config::default_work_home()
             .to_string_lossy()
             .into_owned();
-        if !home.is_empty() && home != work_dir_string {
+        if !home.is_empty() && Path::new(&home) != root_abs {
             binds.push(Bind {
                 host: home.clone(),
                 container: home,
@@ -879,7 +949,8 @@ impl ContainerManager {
         let mut create = CreateOptions {
             name: name.clone(),
             image: selection.image.clone(),
-            work_dir: work_dir_string,
+            work_dir: root_abs.to_string_lossy().into_owned(),
+            work_dir_read_only: cfg.mode == "read-only",
             mount: mount.clone(),
             network,
             env,
@@ -908,12 +979,35 @@ impl ContainerManager {
         selection.engine.create_detached(&create).await?;
         selection.engine.start(&name).await?;
         self.mark_active(project_id, &name, &profile);
+        self.set_configuration_fingerprint(&name, fingerprint);
         self.refresh_endpoints(selection, project_id, &name, &profile)
             .await;
         if profile == "desktop" {
             let _ = self.wait_desktop_ready(selection, &name, &mount).await;
         }
-        Ok((name, mount))
+        Ok((name, exec_workdir))
+    }
+
+    fn configuration_matches(&self, name: &str, fingerprint: u64) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.configuration_fingerprints.get(name).copied())
+            == Some(fingerprint)
+    }
+
+    fn set_configuration_fingerprint(&self, name: &str, fingerprint: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .configuration_fingerprints
+                .insert(name.into(), fingerprint);
+        }
+    }
+
+    fn clear_configuration(&self, name: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.configuration_fingerprints.remove(name);
+        }
     }
 
     fn mark_active(&self, project_id: &str, name: &str, profile: &str) {
@@ -1051,6 +1145,52 @@ impl ContainerManager {
         }
         Ok(())
     }
+}
+
+fn absolute_directory(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| error.to_string())?
+            .join(path)
+    };
+    if !absolute.is_dir() {
+        return Err(format!(
+            "execution: workspace \"{}\" not a directory",
+            absolute.display()
+        ));
+    }
+    Ok(absolute)
+}
+
+fn accessible_binds(workspace: &WorkspaceContext) -> Result<Vec<Bind>, String> {
+    let mut binds = Vec::new();
+    for directory in &workspace.accessible_directories {
+        let path = absolute_directory(&directory.path)?;
+        let path = path.to_string_lossy().into_owned();
+        binds.push(Bind {
+            host: path.clone(),
+            container: path,
+            read_only: !directory.access.is_writable(),
+        });
+    }
+    binds.sort_by(|left, right| left.container.cmp(&right.container));
+    Ok(binds)
+}
+
+fn configuration_fingerprint(root: &Path, mount: &str, read_only: bool, binds: &[Bind]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    root.hash(&mut hasher);
+    mount.hash(&mut hasher);
+    read_only.hash(&mut hasher);
+    for bind in binds {
+        bind.host.hash(&mut hasher);
+        bind.container.hash(&mut hasher);
+        bind.read_only.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn is_fatal_engine_err(error: &str) -> bool {
@@ -1685,6 +1825,70 @@ mod tests {
         let lines = proxy_env_lines("http://127.0.0.1:9999", true);
         assert!(lines.contains(&"HTTP_PROXY=http://127.0.0.1:9999".to_string()));
         assert!(lines.contains(&"NO_PROXY=localhost,127.0.0.1,host.container.internal".to_string()));
+    }
+
+    #[test]
+    fn workspace_mounts_and_fingerprint_cover_access_permissions() {
+        let temp = tempfile::tempdir().unwrap();
+        let main = temp.path().join("main");
+        let read = temp.path().join("read");
+        let write = temp.path().join("write");
+        for path in [&main, &read, &write] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let workspace = WorkspaceContext {
+            root: main.clone(),
+            accessible_directories: vec![
+                agent_core::WorkspaceDirectory {
+                    alias: "write".into(),
+                    path: write,
+                    access: agent_core::WorkspaceAccess::ReadWrite,
+                    ..Default::default()
+                },
+                agent_core::WorkspaceDirectory {
+                    alias: "read".into(),
+                    path: read.clone(),
+                    access: agent_core::WorkspaceAccess::ReadOnly,
+                    ..Default::default()
+                },
+            ],
+        };
+        let binds = accessible_binds(&workspace).unwrap();
+        assert_eq!(binds.len(), 2);
+        assert_eq!(binds[0].container, read.to_string_lossy());
+        assert!(binds[0].read_only);
+        assert!(!binds[1].read_only);
+
+        let options = CreateOptions {
+            work_dir: main.to_string_lossy().into_owned(),
+            mount: "/workspace".into(),
+            binds: binds.clone(),
+            ..Default::default()
+        };
+        let args = options.args().join(" ");
+        assert!(args.contains(&format!("{}:/workspace:rw", main.display())));
+        assert!(args.contains(&format!("{}:{}:ro", read.display(), read.display())));
+        assert!(args.contains(&format!("{}:{}:rw", binds[1].host, binds[1].container)));
+        let read_only = CreateOptions {
+            work_dir_read_only: true,
+            ..options
+        };
+        assert!(read_only
+            .args()
+            .join(" ")
+            .contains(&format!("{}:/workspace:ro", main.display())));
+
+        let fingerprint = configuration_fingerprint(&main, "/workspace", false, &binds);
+        assert_eq!(
+            fingerprint,
+            configuration_fingerprint(&main, "/workspace", false, &binds)
+        );
+        let mut changed = binds;
+        changed[0].read_only = false;
+        assert_ne!(
+            fingerprint,
+            configuration_fingerprint(&main, "/workspace", false, &changed)
+        );
     }
 
     #[test]
