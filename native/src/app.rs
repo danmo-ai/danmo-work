@@ -4292,11 +4292,6 @@ impl NativeApp {
                 .painter()
                 .rect_filled(rect, egui::CornerRadius::ZERO, theme.palette.bg_elevated);
         }
-        header.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            egui::Stroke::new(1.0, theme.palette.border_hairline),
-        );
         let mut window_action = None;
         header.horizontal_centered(|ui| {
             if let Some(action) = Self::leading_window_controls(ui) {
@@ -4573,6 +4568,9 @@ impl NativeApp {
         if let Some(command) = window_action {
             ui.ctx().send_viewport_cmd(command);
         }
+        // Same edge as AppBar: the content toolbar sits on this line. The rail
+        // is a full-height column, so its header does not repeat the rule.
+        chrome_hairline(ui, rect, palette.border_hairline);
     }
 
     pub fn show_ui(&mut self, root: &mut egui::Ui) {
@@ -5650,7 +5648,9 @@ impl NativeApp {
                 let mut close = None;
                 let mut add = None;
                 let mut toggle_maximize = false;
-                ui.allocate_ui_with_layout(
+                let spacing_y = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let header = ui.allocate_ui_with_layout(
                     egui::Vec2::new(ui.available_width(), Self::titlebar_height()),
                     Layout::left_to_right(Align::Center),
                     |ui| {
@@ -5798,6 +5798,7 @@ impl NativeApp {
                         }
                     },
                 );
+                chrome_hairline(ui, header.response.rect, palette.border_hairline);
                 if let Some(tab) = activate {
                     self.open_right_tab(tab);
                 }
@@ -5810,10 +5811,10 @@ impl NativeApp {
                 if toggle_maximize {
                     self.right_maximized = !self.right_maximized;
                 }
-                horizontal_hairline(ui, palette.border_hairline);
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = spacing_y;
                         if !self.right_tabs.contains(&self.right_tab) {
                             EmptyState::new(Icon::PanelRight, t!("还没有打开的面板"))
                                 .description(t!("点击 + 添加面板"))
@@ -5872,7 +5873,7 @@ impl NativeApp {
             && (panel_fits || self.panel_keep_open);
         egui::Panel::top("native-titlebar")
             .exact_size(Self::titlebar_height())
-            .show_separator_line(true)
+            .show_separator_line(false)
             .frame(egui::Frame::new().fill(palette.bg_elevated))
             .show(root, |ui| {
                 self.titlebar(ui, &theme, rail_expanded, !panel_owns_trailing_edge)
@@ -16917,10 +16918,13 @@ fn split_model_effort(model: &str) -> (String, Option<String>) {
     }
 }
 
-fn horizontal_hairline(ui: &mut egui::Ui, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::ZERO, color);
+/// 1px rule on the bottom edge of a chrome row, matching `AppBar`.
+fn chrome_hairline(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, color),
+    );
 }
 
 fn panel_meta_label(ui: &mut egui::Ui, theme: &Theme, text: impl Into<String>) -> egui::Response {
