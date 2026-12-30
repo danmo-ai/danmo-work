@@ -273,6 +273,15 @@ fn right_panel_tab_strip_shares_one_vertical_centre() {
     for centre in [files, add, maximize] {
         assert!((plan - centre).abs() <= 1.0, "plan={plan}, other={centre}");
     }
+    let session = harness
+        .get_by_role_and_label(egui::Role::Button, "重构方案讨论")
+        .rect()
+        .center()
+        .y;
+    assert!(
+        (plan - session).abs() <= 1.0,
+        "panel tab and session tab should share the title row: plan={plan}, session={session}"
+    );
 }
 
 #[test]

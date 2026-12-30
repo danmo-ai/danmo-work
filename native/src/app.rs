@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use danmo_ui::code_view::{CodeView, Language};
+use danmo_ui::core::spec;
 use danmo_ui::document::DocumentKind;
 use danmo_ui::egui::{
     self, Align, Context, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Vec2,
@@ -118,59 +119,28 @@ fn panel_floor(tab: usize) -> f32 {
     }
 }
 
-/// Sidebar create action: same 30pt row, icon and hover wash as a project header.
+/// Sidebar action row. Same 28pt `ListRow` rhythm as the demo navigation.
 fn rail_action_row(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    _theme: &Theme,
     icon: Icon,
     label: &str,
     active: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::Vec2::new(ui.available_width(), 30.0),
-        egui::Sense::click(),
-    );
-    let hovered = response.hovered();
-    if hovered || active {
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(theme.radius.button),
-            theme.palette.surface_inset_hover,
-        );
-    }
-    let icon_color = if hovered || active {
-        theme.palette.label_primary
-    } else {
-        theme.palette.label_tertiary
-    };
-    let text_color = if hovered || active {
-        theme.palette.label_primary
-    } else {
-        theme.palette.label_secondary
-    };
-    icon.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::Pos2::new(rect.left() + 12.0, rect.center().y),
-            egui::Vec2::splat(14.0),
-        ),
-        icon_color,
-    );
-    let name = crate::modules::ellipsized(
-        ui,
-        label,
-        theme.font_id(TextRole::Nav),
-        text_color,
-        (rect.width() - 32.0).max(0.0),
-    );
-    ui.painter().galley(
-        egui::Pos2::new(rect.left() + 24.0, rect.center().y - name.size().y / 2.0),
-        name,
-        text_color,
-    );
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = ListRow::new(label)
+        .icon(icon)
+        .sidebar(true)
+        .selected(active)
+        .show(ui);
+    // ListRow announces a list item; the rail actions are buttons, and the
+    // smoke tests look them up by that role.
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.to_owned())
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            active,
+            label.to_owned(),
+        )
     });
     response
 }
@@ -4350,9 +4320,64 @@ impl NativeApp {
         }
     }
 
+    /// Windows caption buttons, drawn on whichever chrome row reaches the
+    /// window's trailing edge.
+    fn windows_caption_buttons(ui: &mut egui::Ui, theme: &Theme) -> Option<egui::ViewportCommand> {
+        if !cfg!(target_os = "windows") {
+            return None;
+        }
+        let maximized = ui
+            .ctx()
+            .input(|input| input.viewport().maximized.unwrap_or(false));
+        let is_fullscreen = ui
+            .ctx()
+            .input(|input| input.viewport().fullscreen.unwrap_or(false));
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut window_action = None;
+        if caption_button(ui, theme, Icon::Close, t!("关闭窗口"), true) {
+            window_action = Some(egui::ViewportCommand::Close);
+        }
+        if caption_button(
+            ui,
+            theme,
+            Icon::ExternalLink,
+            if is_fullscreen {
+                t!("退出全屏")
+            } else {
+                t!("全屏")
+            },
+            false,
+        ) {
+            window_action = Some(egui::ViewportCommand::Fullscreen(!is_fullscreen));
+        }
+        if caption_button(
+            ui,
+            theme,
+            Icon::Square,
+            if maximized {
+                t!("还原窗口")
+            } else {
+                t!("最大化窗口")
+            },
+            false,
+        ) {
+            window_action = Some(egui::ViewportCommand::Maximized(!maximized));
+        }
+        if caption_button(ui, theme, Icon::Minus, t!("最小化窗口"), false) {
+            window_action = Some(egui::ViewportCommand::Minimized(true));
+        }
+        window_action
+    }
+
     /// Content toolbar to the right of an open rail. When the rail is closed,
     /// this row also carries the window controls and the expand button.
-    fn titlebar(&mut self, ui: &mut egui::Ui, theme: &Theme, rail_open: bool) {
+    fn titlebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        rail_open: bool,
+        owns_window_trailing_edge: bool,
+    ) {
         let palette = theme.palette;
         let rect = ui.max_rect();
         Self::titlebar_drag(ui, "native-titlebar-drag");
@@ -4388,7 +4413,9 @@ impl NativeApp {
 
             let tabs = self.tabs.clone();
             let compose_open = self.compose_open;
-            let controls_w = if macos {
+            let controls_w = if !owns_window_trailing_edge {
+                72.0
+            } else if macos {
                 48.0
             } else if cfg!(target_os = "windows") {
                 190.0
@@ -4469,45 +4496,9 @@ impl NativeApp {
                 } else {
                     8.0
                 });
-                if cfg!(target_os = "windows") {
-                    let maximized = ui
-                        .ctx()
-                        .input(|input| input.viewport().maximized.unwrap_or(false));
-                    let is_fullscreen = ui
-                        .ctx()
-                        .input(|input| input.viewport().fullscreen.unwrap_or(false));
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    if caption_button(ui, theme, Icon::Close, t!("关闭窗口"), true) {
-                        window_action = Some(egui::ViewportCommand::Close);
-                    }
-                    if caption_button(
-                        ui,
-                        theme,
-                        Icon::ExternalLink,
-                        if is_fullscreen {
-                            t!("退出全屏")
-                        } else {
-                            t!("全屏")
-                        },
-                        false,
-                    ) {
-                        window_action = Some(egui::ViewportCommand::Fullscreen(!is_fullscreen));
-                    }
-                    if caption_button(
-                        ui,
-                        theme,
-                        Icon::Square,
-                        if maximized {
-                            t!("还原窗口")
-                        } else {
-                            t!("最大化窗口")
-                        },
-                        false,
-                    ) {
-                        window_action = Some(egui::ViewportCommand::Maximized(!maximized));
-                    }
-                    if caption_button(ui, theme, Icon::Minus, t!("最小化窗口"), false) {
-                        window_action = Some(egui::ViewportCommand::Minimized(true));
+                if owns_window_trailing_edge && cfg!(target_os = "windows") {
+                    if let Some(action) = Self::windows_caption_buttons(ui, theme) {
+                        window_action = Some(action);
                     }
                     ui.add_space(8.0);
                 }
@@ -4520,18 +4511,19 @@ impl NativeApp {
                     {
                         self.palette.toggle();
                     }
-                    if IconButton::new(
-                        Icon::PanelRight,
-                        if self.inspector_open {
-                            t!("收起右面板")
-                        } else {
-                            t!("展开右面板")
-                        },
-                    )
-                    .size(ControlSize::Medium)
-                    .shortcut(Keybinding::key(egui::Key::B).command().shift())
-                    .show(ui)
-                    .clicked()
+                    if !(self.right_maximized && self.inspector_open)
+                        && IconButton::new(
+                            Icon::PanelRight,
+                            if self.inspector_open {
+                                t!("收起右面板")
+                            } else {
+                                t!("展开右面板")
+                            },
+                        )
+                        .size(ControlSize::Medium)
+                        .shortcut(Keybinding::key(egui::Key::B).command().shift())
+                        .show(ui)
+                        .clicked()
                     {
                         toggle_panel = true;
                     }
@@ -4893,8 +4885,14 @@ impl NativeApp {
                 danmo_ui::widgets::with_scoped_theme(ui, &theme, |ui| {
                     self.rail_header(ui, &theme);
                     egui::Frame::new()
-                        .inner_margin(Margin::symmetric(8, 8))
+                        .inner_margin(Margin {
+                            left: 10,
+                            right: 10,
+                            top: theme.spacing.sm as i8,
+                            bottom: theme.spacing.sm as i8,
+                        })
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = theme.spacing.xxs;
                             let mut new_project_click = false;
                             // Read before the search field is drawn: a focused text field
                             // may consume the arrow keys while it lays out.
@@ -4914,13 +4912,12 @@ impl NativeApp {
                                 .show(ui)
                                 .id;
                             self.sidebar_search_id = Some(search_id);
-                            ui.add_space(8.0);
+                            ui.add_space(theme.spacing.xs);
                             if rail_action_row(ui, &theme, Icon::Plus, t!("新建会话"), false)
                                 .clicked()
                             {
                                 new_session_request = Some(None);
                             }
-                            ui.add_space(2.0);
                             if rail_action_row(ui, &theme, Icon::Folder, t!("新建项目"), false)
                                 .clicked()
                             {
@@ -4947,7 +4944,7 @@ impl NativeApp {
                                 self.open_module(Module::Sessions);
                                 self.refresh_sessions();
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(theme.spacing.xs);
 
                             let list_height = (ui.available_height() - 47.0).max(120.0);
                             let mut clear_search_request = false;
@@ -4956,11 +4953,11 @@ impl NativeApp {
                                 .auto_shrink([false, false])
                                 .max_height(list_height)
                                 .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.spacing_mut().item_spacing.y = theme.spacing.xxs;
                                     if self.loading_sessions && self.sessions.is_empty() {
                                         for _ in 0..5 {
                                             Skeleton::text().show(ui);
-                                            ui.add_space(8.0);
+                                            ui.add_space(theme.spacing.xxs);
                                         }
                                     } else if self.sessions.is_empty() {
                                         if self.show_archived_sessions {
@@ -5069,15 +5066,18 @@ impl NativeApp {
                                             let expanded = !filter.is_empty()
                                                 || self.expanded_projects.contains(&group.id);
                                             let (rect, response) = ui.allocate_exact_size(
-                                                egui::Vec2::new(ui.available_width(), 30.0),
+                                                egui::Vec2::new(
+                                                    ui.available_width(),
+                                                    spec::row::HEIGHT,
+                                                ),
                                                 egui::Sense::click(),
                                             );
                                             let row_hovered = response.hovered();
                                             if row_hovered {
                                                 ui.painter().rect_filled(
                                                     rect,
-                                                    egui::CornerRadius::same(theme.radius.button),
-                                                    palette.surface_inset_hover,
+                                                    egui::CornerRadius::same(theme.radius.row),
+                                                    palette.surface_inset,
                                                 );
                                             }
                                             let header_icon_color = if row_hovered {
@@ -5085,14 +5085,12 @@ impl NativeApp {
                                             } else {
                                                 palette.label_tertiary
                                             };
+                                            let icon_x = rect.left() + spec::row::PAD_X;
                                             Icon::Folder.paint(
                                                 ui.painter(),
                                                 egui::Rect::from_center_size(
-                                                    egui::Pos2::new(
-                                                        rect.left() + 12.0,
-                                                        rect.center().y,
-                                                    ),
-                                                    egui::Vec2::splat(14.0),
+                                                    egui::Pos2::new(icon_x + 8.0, rect.center().y),
+                                                    egui::Vec2::splat(spec::control::ICON),
                                                 ),
                                                 header_icon_color,
                                             );
@@ -5106,11 +5104,11 @@ impl NativeApp {
                                                 group.name.as_str(),
                                                 theme.font_id(TextRole::Nav),
                                                 name_color,
-                                                rect.width() - 24.0 - 44.0,
+                                                rect.width() - spec::row::PAD_X - 24.0 - 44.0,
                                             );
                                             ui.painter().galley(
                                                 egui::Pos2::new(
-                                                    rect.left() + 24.0,
+                                                    rect.left() + spec::row::PAD_X + 24.0,
                                                     rect.center().y - name.size().y / 2.0,
                                                 ),
                                                 name,
@@ -5402,7 +5400,7 @@ impl NativeApp {
                                                     );
                                                 }
                                             }
-                                            ui.add_space(4.0);
+                                            ui.add_space(theme.spacing.xs);
                                         }
                                         drop(groups);
                                         if clear_search_request {
@@ -5584,12 +5582,6 @@ impl NativeApp {
             self.rail_keep_open = true;
         }
 
-        egui::Panel::top("native-titlebar")
-            .exact_size(Self::titlebar_height())
-            .show_separator_line(true)
-            .frame(egui::Frame::new().fill(palette.bg_elevated))
-            .show(root, |ui| self.titlebar(ui, &theme, rail_expanded));
-
         if self.module == Module::Sessions {
             self.load_session_extras();
             // Every tab stays draggable; exact_size would disable the splitter
@@ -5649,9 +5641,10 @@ impl NativeApp {
                 WorkspacePane::new()
                     .column(true)
                     .fill(palette.bg_elevated)
-                    .padding(8, 0)
+                    .padding(0, 0)
                     .frame(&theme),
             );
+            let mut collapse_panel = false;
             right_panel.show_collapsible(root, &mut panel_open, |ui| {
                 let mut activate = None;
                 let mut close = None;
@@ -5661,10 +5654,21 @@ impl NativeApp {
                     egui::Vec2::new(ui.available_width(), Self::titlebar_height()),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        ui.add_space(8.0);
                         let open = self.right_tabs.clone();
                         // Scrolls only when the open tabs exceed the strip; + and
-                        // maximize stay pinned right.
-                        let tabs_max = (ui.available_width() - 112.0).max(120.0);
+                        // maximize stay pinned right. A maximized panel also
+                        // carries the window-edge controls, because the centre
+                        // titlebar has no width left.
+                        let caption_w = if cfg!(target_os = "windows") {
+                            184.0
+                        } else {
+                            0.0
+                        };
+                        let maximized_chrome = if self.right_maximized { 72.0 } else { 0.0 };
+                        let tabs_max =
+                            (ui.available_width() - 112.0 - caption_w - maximized_chrome)
+                                .max(120.0);
                         let centre_y = ui.max_rect().center().y;
                         // ScrollArea places its horizontal content four points below
                         // the supplied lane's centre; compensate at the viewport
@@ -5767,6 +5771,31 @@ impl NativeApp {
                         {
                             toggle_maximize = true;
                         }
+                        if self.right_maximized {
+                            if IconButton::new(Icon::Command, t!("命令面板"))
+                                .size(ControlSize::Medium)
+                                .shortcut(Keybinding::key(egui::Key::K).command())
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.palette.toggle();
+                            }
+                            if IconButton::new(Icon::PanelRight, t!("收起右面板"))
+                                .size(ControlSize::Medium)
+                                .shortcut(Keybinding::key(egui::Key::B).command().shift())
+                                .show(ui)
+                                .clicked()
+                            {
+                                collapse_panel = true;
+                            }
+                        }
+                        if cfg!(target_os = "windows") {
+                            if let Some(command) = Self::windows_caption_buttons(ui, &theme) {
+                                ui.ctx().send_viewport_cmd(command);
+                            }
+                        } else {
+                            ui.add_space(8.0);
+                        }
                     },
                 );
                 if let Some(tab) = activate {
@@ -5783,7 +5812,7 @@ impl NativeApp {
                 }
                 horizontal_hairline(ui, palette.border_hairline);
                 egui::Frame::new()
-                    .inner_margin(Margin::symmetric(0, 8))
+                    .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
                         if !self.right_tabs.contains(&self.right_tab) {
                             EmptyState::new(Icon::PanelRight, t!("还没有打开的面板"))
@@ -5813,6 +5842,10 @@ impl NativeApp {
                         }
                     });
             });
+            if collapse_panel {
+                panel_open = false;
+                self.right_maximized = false;
+            }
             if panel_fits {
                 self.inspector_open = panel_open;
                 self.panel_keep_open = false;
@@ -5833,6 +5866,18 @@ impl NativeApp {
                 }
             }
         }
+
+        let panel_owns_trailing_edge = self.module == Module::Sessions
+            && self.inspector_open
+            && (panel_fits || self.panel_keep_open);
+        egui::Panel::top("native-titlebar")
+            .exact_size(Self::titlebar_height())
+            .show_separator_line(true)
+            .frame(egui::Frame::new().fill(palette.bg_elevated))
+            .show(root, |ui| {
+                self.titlebar(ui, &theme, rail_expanded, !panel_owns_trailing_edge)
+            });
+
         let mut computer_open = self.computer_window;
         let (desktop_w, desktop_h) = self
             .env_status
@@ -19227,9 +19272,9 @@ fn window_resize_handles(ctx: &egui::Context) {
     }
 }
 
-/// One tab, shared by the session strip and the right-panel strip. Selection is
-/// the same underline as danmo-ui `Tabs`: primary label and a 2px indicator,
-/// with no accent fill. The close control is reserved in the width and painted
+/// One tab, shared by the session strip and the right-panel strip. Selection
+/// matches the demo sidebar: `accent_tint` wash and a primary label, with no
+/// floating underline. The close control is reserved in the width and painted
 /// on hover or focus.
 fn centred_lane(ui: &mut egui::Ui, centre_y: f32, width: f32, height: f32) -> egui::Ui {
     let (allocated, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -19305,24 +19350,16 @@ fn tab_chip(
     ui.data_mut(|data| data.insert_temp(active_id, active));
     let hovered = response.hovered() || response.has_focus();
     let painter = ui.painter();
-    if hovered && !active {
-        painter.rect_filled(
-            rect.shrink2(egui::vec2(4.0, 4.0)),
-            egui::CornerRadius::same(theme.radius.button),
-            theme.palette.surface_inset,
-        );
-    }
+    let radius = egui::CornerRadius::same(theme.radius.row);
     if active {
-        painter.hline(
-            rect.x_range().shrink(10.0),
-            rect.bottom() - 2.0,
-            Stroke::new(2.0, theme.palette.accent),
-        );
+        painter.rect_filled(rect, radius, theme.palette.accent_tint);
+    } else if hovered {
+        painter.rect_filled(rect, radius, theme.palette.surface_inset);
     }
     if response.has_focus() {
         painter.rect_stroke(
             rect.shrink(1.0),
-            egui::CornerRadius::same(6),
+            radius,
             Stroke::new(2.0, theme.palette.focus_ring),
             egui::StrokeKind::Inside,
         );
