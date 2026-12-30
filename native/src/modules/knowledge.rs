@@ -1,6 +1,6 @@
 //! Knowledge (知识库): master-detail base/doc list + Markdown editor.
 
-use danmo_ui::egui::{self, RichText, ScrollArea};
+use danmo_ui::egui::{self, ScrollArea};
 use danmo_ui::markdown::MarkdownView;
 use danmo_ui::prelude::*;
 
@@ -22,7 +22,6 @@ pub struct KnowledgeModule {
     edit_content: String,
     base_editor: Option<(Option<String>, String, String)>,
     doc_query: String,
-    heading_request: Option<usize>,
     doc_cache: Option<(String, String, MarkdownView)>,
     confirm_delete_doc: bool,
     confirm_delete_base: bool,
@@ -465,9 +464,6 @@ impl KnowledgeModule {
             // Counted after the field, so the badge reflects what was just typed.
             markdown.set_search(self.doc_query.clone());
             let hits = markdown.search_hits();
-            if let Some(index) = self.heading_request.take() {
-                markdown.scroll_to_heading(index);
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::widgets::row_action(Icon::ArrowDown, crate::i18n::tr("下一处"))
                     .enabled(hits > 0)
@@ -489,34 +485,6 @@ impl KnowledgeModule {
             });
         });
         ui.add_space(8.0);
-
-        let toc: Vec<(usize, String, usize)> = markdown
-            .toc()
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (index, entry.title.clone(), entry.level as usize))
-            .collect();
-        if !toc.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(crate::i18n::tr("章节"))
-                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                        .color(theme.palette.label_tertiary),
-                );
-                for (index, title, level) in &toc {
-                    let label = format!("{}{}", "· ".repeat(level.saturating_sub(1)), title);
-                    if Button::new(label.as_str())
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Small)
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.heading_request = Some(*index);
-                    }
-                }
-            });
-            ui.add_space(8.0);
-        }
         section(ui, theme, "", "", |ui| {
             ScrollArea::vertical()
                 .id_salt("native-knowledge-doc")

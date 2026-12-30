@@ -5,7 +5,7 @@ use danmo_ui::prelude::*;
 
 use super::dto::Plugin;
 use super::{
-    bottom_bar, detail_empty, detail_header, info_row, list_header, list_row, one_line,
+    bottom_bar, detail_empty, detail_header, group_label, info_row, list_row, one_line,
     page_shell_split, section, split_page, Module, ModuleCtx, Remote,
 };
 
@@ -17,12 +17,26 @@ pub struct PluginsModule {
     market: Remote<crate::api::MarketCatalogDto>,
     market_sources: Remote<Vec<crate::api::MarketSourceDto>>,
     market_selected: Option<String>,
+    pending_market_id: Option<String>,
     market_refresh: bool,
     market_ui: super::MarketUiState,
     confirm_uninstall: bool,
+    connectors_dirty: bool,
 }
 
 impl PluginsModule {
+    pub fn take_connectors_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.connectors_dirty)
+    }
+
+    pub fn focus_market(&mut self, id: Option<&str>) {
+        self.market_tab = true;
+        self.pending_market_id = id.map(str::to_owned);
+        if id.is_none() {
+            self.market_selected = None;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
         if !ctx.network {
             self.seed_demo();
@@ -68,6 +82,14 @@ impl PluginsModule {
         } else {
             Vec::new()
         };
+        if let Some(id) = self.pending_market_id.clone() {
+            if let Some(item) = market_items.iter().find(|item| item.id == id) {
+                self.market_selected = Some(format!("{}:{}", item.source_id, item.id));
+                self.pending_market_id = None;
+            } else if !market_loading && self.market.value().is_some() {
+                self.pending_market_id = None;
+            }
+        }
         let mut market_selected = self.market_selected.clone();
         let right_market_selected = market_selected.clone();
         let mut market_action = None;
@@ -128,7 +150,6 @@ impl PluginsModule {
                                 empty.as_str(),
                             );
                         } else {
-                            list_header(ui, theme, crate::i18n::tr("插件"), items.len(), None);
                             if items.is_empty() {
                                 super::list_empty(ui, theme, crate::i18n::tr("还没有插件"));
                             }
@@ -136,23 +157,50 @@ impl PluginsModule {
                                 .id_salt("native-plugins-list")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    for item in &items {
-                                        let active =
-                                            selected.as_deref() == Some(item.name.as_str());
-                                        let subtitle = plugin_row_subtitle(item);
-                                        let trailing = plugin_row_badge(item);
-                                        if list_row(
-                                            ui,
-                                            theme,
-                                            active,
-                                            item.name.as_str(),
-                                            item.name.as_str(),
-                                            subtitle.as_str(),
-                                            trailing,
-                                        )
-                                        .clicked()
-                                        {
-                                            select = Some(item.name.clone());
+                                    let builtin: Vec<&Plugin> = items
+                                        .iter()
+                                        .filter(|plugin| plugin_is_builtin(plugin))
+                                        .collect();
+                                    let market_plugins: Vec<&Plugin> = items
+                                        .iter()
+                                        .filter(|plugin| {
+                                            !plugin_is_builtin(plugin)
+                                                && !plugin.market_source.is_empty()
+                                        })
+                                        .collect();
+                                    let local: Vec<&Plugin> = items
+                                        .iter()
+                                        .filter(|plugin| {
+                                            !plugin_is_builtin(plugin)
+                                                && plugin.market_source.is_empty()
+                                        })
+                                        .collect();
+                                    for (label, group) in [
+                                        (crate::i18n::tr("内置插件"), builtin),
+                                        (crate::i18n::tr("市场插件"), market_plugins),
+                                        (crate::i18n::tr("本地插件"), local),
+                                    ] {
+                                        if group.is_empty() {
+                                            continue;
+                                        }
+                                        group_label(ui, theme, label);
+                                        for item in group {
+                                            let active =
+                                                selected.as_deref() == Some(item.name.as_str());
+                                            let subtitle = plugin_row_subtitle(item);
+                                            if list_row(
+                                                ui,
+                                                theme,
+                                                active,
+                                                item.name.as_str(),
+                                                item.name.as_str(),
+                                                subtitle.as_str(),
+                                                None,
+                                            )
+                                            .clicked()
+                                            {
+                                                select = Some(item.name.clone());
+                                            }
                                         }
                                     }
                                 });
@@ -225,15 +273,13 @@ impl PluginsModule {
                                         crate::i18n::tr("版本"),
                                         dash(plugin.version.as_str()),
                                     );
-                                    if plugin.builtin {
-                                        ui.add_space(8.0);
-                                        info_row(
-                                            ui,
-                                            theme,
-                                            crate::i18n::tr("来源"),
-                                            crate::i18n::tr("内置"),
-                                        );
-                                    }
+                                    ui.add_space(8.0);
+                                    info_row(
+                                        ui,
+                                        theme,
+                                        crate::i18n::tr("来源"),
+                                        plugin_source_label(plugin),
+                                    );
                                     ui.add_space(8.0);
                                     info_row(
                                         ui,
@@ -414,6 +460,7 @@ impl PluginsModule {
                         self.plugins.reset();
                         self.market.reset();
                         self.market_refresh = true;
+                        self.connectors_dirty = true;
                     }
                 }
                 super::MarketAction::Uninstall {
@@ -438,6 +485,7 @@ impl PluginsModule {
             self.plugins.reset();
             self.market.reset();
             self.market_refresh = true;
+            self.connectors_dirty = true;
         }
         if refresh {
             self.plugins.reset();
@@ -453,7 +501,7 @@ impl PluginsModule {
             let name = selected.clone().unwrap_or_default();
             let message = format!(
                 "{} {}",
-                crate::i18n::tr("卸载后，这个插件带来的技能和专家会一并移除："),
+                crate::i18n::tr("卸载后，这个插件带来的技能、专家和连接器会一并移除："),
                 name
             );
             if danmo_ui::widgets::confirm(
@@ -471,6 +519,7 @@ impl PluginsModule {
                         ctx.toasts.danger(ctx.ctx, error.as_str());
                     } else {
                         ctx.toasts.success(ctx.ctx, crate::i18n::tr("已卸载"));
+                        self.connectors_dirty = true;
                     }
                 }
                 self.plugins.reset();
@@ -487,36 +536,71 @@ impl PluginsModule {
         if self.plugins.value().is_some() {
             return;
         }
-        self.plugins.set(vec![Plugin {
-            name: "browser".to_owned(),
-            version: "1.0.0".to_owned(),
-            description: "Interactive browser expert: sticky browser_* tools + operator skill."
-                .to_owned(),
-            builtin: true,
-            market_source: "builtin".to_owned(),
-            license: "MIT".to_owned(),
-            homepage: String::new(),
-            repository: String::new(),
-            root_path: "~/.danmo-work/plugins/browser".to_owned(),
-            keywords: vec![
-                "browser".to_owned(),
-                "expert".to_owned(),
-                "builtin".to_owned(),
-                "web".to_owned(),
-            ],
-            components: super::dto::PluginComponents {
-                skills: vec!["browser".to_owned()],
-                experts: vec!["browser".to_owned()],
-                mcp: Vec::new(),
-                knowledge: Vec::new(),
-                workbenches: Vec::new(),
-            },
-            author: super::dto::PluginAuthor {
-                name: "Danmo".to_owned(),
+        self.plugins.set(vec![
+            Plugin {
+                name: "browser".to_owned(),
+                version: "1.0.0".to_owned(),
+                description: "Interactive browser expert: sticky browser_* tools + operator skill."
+                    .to_owned(),
+                builtin: true,
+                market_source: "builtin".to_owned(),
+                license: "MIT".to_owned(),
+                root_path: "~/.danmo-work/plugins/browser".to_owned(),
+                keywords: vec![
+                    "browser".to_owned(),
+                    "expert".to_owned(),
+                    "builtin".to_owned(),
+                    "web".to_owned(),
+                ],
+                components: super::dto::PluginComponents {
+                    skills: vec!["browser".to_owned()],
+                    experts: vec!["browser".to_owned()],
+                    ..Default::default()
+                },
+                author: super::dto::PluginAuthor {
+                    name: "Danmo".to_owned(),
+                    ..Default::default()
+                },
+                installed_at: "2026-08-23T13:08:12Z".to_owned(),
                 ..Default::default()
             },
-            installed_at: "2026-08-23T13:08:12Z".to_owned(),
-        }]);
+            Plugin {
+                name: "meeting-facilitator".to_owned(),
+                version: "1.2.0".to_owned(),
+                description: "会议纪要专家和 meeting-notes 技能。".to_owned(),
+                market_source: "danmo-curated".to_owned(),
+                license: "MIT".to_owned(),
+                root_path: "~/.danmo-work/plugins/meeting-facilitator".to_owned(),
+                components: super::dto::PluginComponents {
+                    skills: vec!["meeting-notes".to_owned()],
+                    experts: vec!["meeting-facilitator".to_owned()],
+                    ..Default::default()
+                },
+                author: super::dto::PluginAuthor {
+                    name: "Danmo".to_owned(),
+                    ..Default::default()
+                },
+                installed_at: "2026-08-23T13:08:12Z".to_owned(),
+                ..Default::default()
+            },
+            Plugin {
+                name: "workspace-notes".to_owned(),
+                version: "0.1.0".to_owned(),
+                description: "本地放入插件目录的笔记技能。".to_owned(),
+                license: "MIT".to_owned(),
+                root_path: "~/.danmo-work/plugins/workspace-notes".to_owned(),
+                components: super::dto::PluginComponents {
+                    skills: vec!["workspace-notes".to_owned()],
+                    ..Default::default()
+                },
+                author: super::dto::PluginAuthor {
+                    name: "Local".to_owned(),
+                    ..Default::default()
+                },
+                installed_at: "2026-08-23T13:08:12Z".to_owned(),
+                ..Default::default()
+            },
+        ]);
     }
 }
 
@@ -532,8 +616,8 @@ fn format_timestamp(value: &str) -> String {
     super::format_timestamp(value)
 }
 
-/// Prefer the plugin description in the list. Version and builtin stay on the
-/// detail pane, and builtin also keeps a trailing badge when a description is shown.
+/// Prefer the plugin description in the list. Version and source stay on the
+/// detail pane; the list groups by source.
 fn plugin_row_subtitle(plugin: &Plugin) -> String {
     let description = one_line(&plugin.description);
     if !description.is_empty() {
@@ -544,23 +628,15 @@ fn plugin_row_subtitle(plugin: &Plugin) -> String {
     } else {
         plugin.version.as_str()
     };
-    if plugin.builtin {
-        format!("v{version} · {}", crate::i18n::tr("内置"))
-    } else {
-        format!("v{version}")
-    }
+    format!("v{version}")
 }
 
-fn plugin_row_badge(plugin: &Plugin) -> Option<(&'static str, Tone)> {
-    if plugin.builtin && !one_line(&plugin.description).is_empty() {
-        Some((crate::i18n::tr("内置"), Tone::Neutral))
-    } else {
-        None
-    }
+fn plugin_is_builtin(plugin: &Plugin) -> bool {
+    plugin.builtin || plugin.market_source == "builtin"
 }
 
 fn plugin_source_label(plugin: &super::dto::Plugin) -> &'static str {
-    if plugin.builtin {
+    if plugin_is_builtin(plugin) {
         crate::i18n::tr("内置")
     } else if plugin.market_source.is_empty() {
         crate::i18n::tr("本地")
@@ -583,10 +659,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(plugin_row_subtitle(&plugin), "Interactive browser expert.");
-        assert_eq!(
-            plugin_row_badge(&plugin).map(|(label, _)| label),
-            Some(crate::i18n::tr("内置"))
-        );
+        assert_eq!(plugin_source_label(&plugin), crate::i18n::tr("内置"));
     }
 
     #[test]
@@ -598,6 +671,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(plugin_row_subtitle(&plugin), "v2.1.0");
-        assert!(plugin_row_badge(&plugin).is_none());
+        assert_eq!(plugin_source_label(&plugin), crate::i18n::tr("本地"));
     }
 }

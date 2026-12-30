@@ -1683,6 +1683,13 @@ impl MarketManager {
                 "connector" => {
                     entry.installed = self.mcp.find_by_catalog_id(&entry.item.id).is_some();
                 }
+                "plugin" => {
+                    entry.installed = self
+                        .plugins
+                        .list_installed()
+                        .iter()
+                        .any(|plugin| plugin.name == entry.item.id);
+                }
                 _ => {}
             }
         }
@@ -1997,6 +2004,9 @@ impl MarketManager {
         let installed = self
             .plugins
             .install_plugin_files(&package.path)
+            .map_err(|error| format!("install plugin {}: {error}", item.id))?;
+        self.plugins
+            .set_market_source(&installed.name, adapter.source_id())
             .map_err(|error| format!("install plugin {}: {error}", item.id))?;
         if !deps_script.is_empty() {
             let root = PathBuf::from(&installed.root_path);
@@ -2693,6 +2703,13 @@ mod tests {
             .join("plugin.json")
             .is_file());
         assert_eq!(installed_plugin.components.skills, vec!["plugin-skill"]);
+        assert_eq!(installed_plugin.market_source, "local");
+        let (items, _) = market.list_catalog(true).await.unwrap();
+        let plugin_listing = items
+            .iter()
+            .find(|listing| listing.item.kind == "plugin" && listing.item.id == "plugin-one")
+            .unwrap();
+        assert!(plugin_listing.installed);
 
         let uninstalled = market
             .uninstall(&UninstallMarketRequest {
@@ -2707,6 +2724,12 @@ mod tests {
             .list_installed()
             .iter()
             .any(|plugin| plugin.name == "plugin-one"));
+        let (items, _) = market.list_catalog(true).await.unwrap();
+        let plugin_listing = items
+            .iter()
+            .find(|listing| listing.item.kind == "plugin" && listing.item.id == "plugin-one")
+            .unwrap();
+        assert!(!plugin_listing.installed);
 
         market
             .uninstall(&UninstallMarketRequest {

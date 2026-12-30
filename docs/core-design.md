@@ -352,7 +352,7 @@ OpenAI-compat 路径上，模型常把 `write`/`edit` 等内容里的未转义�
 
 ### 7.1.0 能力三层（Core / Bound / Ambient）
 
-**产品名词**：UI 统一称 **连接器**（Connectors）；MCP 仅为协议/实现细节（tool 名仍可 `mcp_*`）。连接器 = 已安装实例（鉴权、开关、动作列表）；连接器目录 = 一键预设。
+**产品名词**：UI 统一称 **连接器**（Connectors）；MCP 仅为协议/实现细节（tool 名仍可 `mcp_*`）。连接器 = 已安装实例（鉴权、开关、动作列表）。官方连接器随插件安装，连接器页按内置 / 插件 / 自定义分组。
 
 Agent 可用能力按三层合成；磁盘技能与 Ambient 连接器均由 Agent `mode` 控制（主专家继承，子专家仅 Bound）。
 
@@ -387,7 +387,7 @@ Ambient 由 Agent `mode` 决定：主专家始终继承；子专家仅使用 Bou
 - 单个动作的启用/禁用在连接器配置里（discover 后 persist），不绑到 Agent。
 - Ambient 开：`MountAllMCP`（跳过 `ambientMount=false` 的连接器）；Ambient 关：仅 `MountServers(agent.MCPServers)`。
 - 连接器预设可声明 `ambientMount: false`（bound-only）与 `toolTimeout`；安装时写入实例，无按连接器 id 硬编码。
-- 产品内置连接器（如 `danmo-make`、`github`）由 bootstrap `ensureBuiltinConnectors` 以固定 server id 自动 seed；专家/技能/知识库走 embedded 资源 home `server-rust/resources/home`（`agents/` + `skills/` + `knowledge/`，UI「内置」= 存在 template）：启动时 `sync_builtin_to_fs` 按 manifest hash 同步到 `~/.danmo-work/{agents,skills,knowledge}`，专家/技能与用户资源同路径扫描，知识库目录与插件 KB 同构（`_meta.json` + `*.md`），经通用知识目录扫描摄入（seed-if-missing，新文档即时建索引）。**CodeGraph** 已迁到市场：安装专家时经 `skillDeps` + `connectorDeps` 拉齐技能与连接器；连接器安装会执行包内 **平台 deps 脚本**（脚本自行下载/解压 CLI、或 apt 等）；可单独安装连接器。`first_launch` 脚本保留作通用初始化钩子（不再解压 CodeGraph）。首次 `delegate_agent`→`codegraph`（已安装时）异步 `codegraph init`，完成前专家降级 `read_file`/`grep`。`github` 专家包 = 技能 + **绑定型**官方远程 MCP（server id `github`，`AmbientMount=false`，市场不再提供 `github-mcp`）+ 降级链 **MCP → `gh` → `git`**：`GitHubMCPReady` 为真用 `mcp_github_*`，否则 `gh`（`resolve_gh_bin`），再否则 `git`（`resolve_git_bin`，仅 remote/push/fetch；Issue/PR 仍报阻塞）；首次委派注入 `[github-access: mcp|gh|git|none]`。市场目录会过滤 内置 connector ID 列表 与遗留 `github-mcp`，并拒绝安装。
+- 产品内置连接器（如 `danmo-make`、`github`）由 bootstrap `ensureBuiltinConnectors` 以固定 server id 自动 seed；专家/技能/知识库走 embedded 资源 home `server-rust/resources/home`（`agents/` + `skills/` + `knowledge/`，UI「内置」= 存在 template）：启动时 `sync_builtin_to_fs` 按 manifest hash 同步到 `~/.danmo-work/{agents,skills,knowledge}`，专家/技能与用户资源同路径扫描，知识库目录与插件 KB 同构（`_meta.json` + `*.md`），经通用知识目录扫描摄入（seed-if-missing，新文档即时建索引）。**CodeGraph** 以市场插件安装：插件带专家、技能、连接器和 **平台 deps 脚本**（脚本自行下载/解压 CLI、或 apt 等）。`first_launch` 脚本保留作通用初始化钩子（不再解压 CodeGraph）。首次 `delegate_agent`→`codegraph`（已安装时）异步 `codegraph init`，完成前专家降级 `read_file`/`grep`。`github` 专家包 = 技能 + **绑定型**官方远程 MCP（server id `github`，`AmbientMount=false`，市场不再提供 `github-mcp`）+ 降级链 **MCP → `gh` → `git`**：`GitHubMCPReady` 为真用 `mcp_github_*`，否则 `gh`（`resolve_gh_bin`），再否则 `git`（`resolve_git_bin`，仅 remote/push/fetch；Issue/PR 仍报阻塞）；首次委派注入 `[github-access: mcp|gh|git|none]`。市场目录会过滤 内置 connector ID 列表 与遗留 `github-mcp`，并拒绝安装。
 
 | Tool / 能力 | 条件 |
 |------|------|

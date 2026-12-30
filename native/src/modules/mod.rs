@@ -57,7 +57,7 @@ impl Module {
             Module::Knowledge => crate::i18n::tr("知识库"),
             Module::Skills => crate::i18n::tr("技能"),
             Module::Plugins => crate::i18n::tr("插件"),
-            Module::Mcp => crate::i18n::tr("MCP"),
+            Module::Mcp => crate::i18n::tr("连接器"),
             Module::Automations => crate::i18n::tr("自动化"),
             Module::Usage => crate::i18n::tr("用量"),
             Module::Settings => crate::i18n::tr("设置"),
@@ -569,8 +569,8 @@ pub fn page_shell_split(
     content(ui);
 }
 
-/// Master-detail scaffold: a full-bleed chrome list on the left, the detail
-/// pane on the right. Both take the full height of the page.
+/// Master-detail scaffold: a list on the left, the detail pane on the right.
+/// Both take the full height of the page and share the content surface.
 pub fn split_page(
     ui: &mut egui::Ui,
     _id: &'static str,
@@ -587,8 +587,6 @@ pub fn split_page(
             ui.cursor().min,
             egui::Vec2::new(ui.available_width().max(0.0), list_height),
         );
-        ui.painter()
-            .rect_filled(band, egui::CornerRadius::ZERO, theme.palette.bg_elevated);
         egui::Frame::new()
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
@@ -621,11 +619,6 @@ pub fn split_page(
             |ui| {
                 let column =
                     egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::new(LIST_WIDTH, height));
-                ui.painter().rect_filled(
-                    column,
-                    egui::CornerRadius::ZERO,
-                    theme.palette.bg_elevated,
-                );
                 ui.painter().vline(
                     column.right(),
                     column.y_range(),
@@ -715,6 +708,47 @@ pub fn group_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
                 .font(theme.medium_font(11.0))
                 .color(theme.palette.label_tertiary),
         );
+    });
+    ui.add_space(4.0);
+}
+
+fn market_refresh_button(ui: &mut egui::Ui, loading: bool, refresh: &mut bool) {
+    if crate::widgets::row_action(Icon::Refresh, crate::i18n::tr("刷新市场"))
+        .enabled(!loading)
+        .show(ui)
+        .clicked()
+    {
+        *refresh = true;
+    }
+}
+
+fn market_refresh_row(ui: &mut egui::Ui, loading: bool, refresh: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            market_refresh_button(ui, loading, refresh);
+        });
+    });
+}
+
+fn market_group_header(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    text: &str,
+    refresh: Option<(bool, &mut bool)>,
+) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(text)
+                .font(theme.medium_font(11.0))
+                .color(theme.palette.label_tertiary),
+        );
+        if let Some((loading, refresh)) = refresh {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                market_refresh_button(ui, loading, refresh);
+            });
+        }
     });
     ui.add_space(4.0);
 }
@@ -1278,17 +1312,30 @@ pub fn demo_market(kind: &str) -> crate::api::MarketCatalogDto {
                 "需要 pdftotext",
             ),
         ],
-        "plugin" => Vec::new(),
-        _ => vec![
-            listing("blender", "blender", "Blender 3D via MCP.", true, ""),
+        "plugin" => vec![
             listing(
                 "codegraph",
-                "codegraph",
-                "把代码索引提供给 Agent。",
+                "CodeGraph",
+                "代码知识图谱：专家、技能、连接器和 CLI。",
                 false,
                 "需要 CodeGraph CLI",
             ),
+            listing(
+                "self-hosted-mcp",
+                "Self-Hosted MCP Tools",
+                "Composio、OpenConnector、Notion 和 Filesystem。",
+                false,
+                "",
+            ),
+            listing(
+                "meeting-facilitator",
+                "Meeting Facilitator",
+                "会议纪要专家和 meeting-notes 技能。",
+                true,
+                "",
+            ),
         ],
+        _ => Vec::new(),
     };
     crate::api::MarketCatalogDto {
         items,
@@ -1326,19 +1373,8 @@ pub fn market_items(
     items
 }
 
-/// Listing key for the CodeGraph connector in the catalog, preferring an
-/// uninstalled entry just like the Web connector page.
-pub fn market_codegraph_key(catalog: &crate::api::MarketCatalogDto) -> Option<String> {
-    let items = market_items(Some(catalog), "connector");
-    let item = items
-        .iter()
-        .find(|item| item.id == "codegraph" && !item.installed)
-        .or_else(|| items.iter().find(|item| item.id == "codegraph"))?;
-    Some(listing_key(item))
-}
-
-/// Market rows show the listing description. The source stays on the detail
-/// pane; install and compatibility badges stay on the trailing edge.
+/// Market rows show the listing description. The source and install state stay
+/// on the detail pane; compatibility warnings stay on the trailing edge.
 fn market_row_subtitle(item: &crate::api::MarketListingDto) -> String {
     let description = one_line(&item.description);
     if !description.is_empty() {
@@ -1351,8 +1387,8 @@ fn market_row_subtitle(item: &crate::api::MarketListingDto) -> String {
     }
 }
 
-/// Market catalog rail: refresh, available/installed groups. Returns true when
-/// the refresh action was clicked.
+/// Market catalog rail: available/installed groups, with refresh on the first
+/// group. Returns true when the refresh action was clicked.
 pub fn market_rail(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -1372,26 +1408,8 @@ pub fn market_rail(
             .map(listing_key);
     }
     let mut refresh = false;
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(crate::i18n::tr("市场"))
-                .font(theme.medium_font(13.0))
-                .color(theme.palette.label_primary),
-        );
-        Badge::new(items.len().to_string()).bordered(false).show(ui);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::row_action(Icon::Refresh, crate::i18n::tr("刷新市场"))
-                .enabled(!loading)
-                .show(ui)
-                .clicked()
-            {
-                refresh = true;
-            }
-        });
-    });
-    ui.add_space(8.0);
     if items.is_empty() {
+        market_refresh_row(ui, loading, &mut refresh);
         if loading {
             Skeleton::text().show(ui);
             Skeleton::text().show(ui);
@@ -1404,6 +1422,7 @@ pub fn market_rail(
         .id_salt("native-market-rail")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let mut first_group = true;
             for (label, installed) in [
                 (crate::i18n::tr("可安装"), false),
                 (crate::i18n::tr("已安装"), true),
@@ -1415,14 +1434,18 @@ pub fn market_rail(
                 if group.is_empty() {
                     continue;
                 }
-                group_label(ui, theme, label);
+                market_group_header(
+                    ui,
+                    theme,
+                    label,
+                    first_group.then_some((loading, &mut refresh)),
+                );
+                first_group = false;
                 for item in group {
                     let key = listing_key(item);
                     let active = selected.as_deref() == Some(key.as_str());
                     let subtitle = market_row_subtitle(item);
-                    let trailing = if item.installed {
-                        Some((crate::i18n::tr("已安装"), Tone::Success))
-                    } else if !item.compatibility.is_empty() {
+                    let trailing = if !item.compatibility.is_empty() {
                         Some((crate::i18n::tr("兼容性风险"), Tone::Warning))
                     } else {
                         None

@@ -3,26 +3,19 @@
 use danmo_ui::egui::{self, ScrollArea};
 use danmo_ui::prelude::*;
 
-use super::dto::{McpServer, McpTool};
+use super::dto::{McpServer, McpTool, Plugin};
 use super::{
-    bottom_bar, detail_empty, detail_header, field, list_header, list_row, page_shell_split,
-    section, setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
+    bottom_bar, detail_empty, detail_header, field, group_label, list_header, list_row,
+    page_shell_split, section, setting_row, setting_toggle, split_page, Module, ModuleCtx, Remote,
 };
 
 #[derive(Default)]
 pub struct McpModule {
     servers: Remote<Vec<McpServer>>,
+    plugins: Remote<Vec<Plugin>>,
     selected: Option<String>,
     form: Option<McpServer>,
-    market_tab: bool,
-    market: Remote<crate::api::MarketCatalogDto>,
-    market_sources: Remote<Vec<crate::api::MarketSourceDto>>,
-    market_selected: Option<String>,
-    market_ui: super::MarketUiState,
-    market_focus_codegraph: bool,
-    request_market: bool,
-    market_refresh: bool,
-    pending_view_installed: Option<String>,
+    plugin_market_request: Option<Option<String>>,
     headers_text: String,
     header_secrets_text: String,
     access_token: String,
@@ -32,47 +25,26 @@ pub struct McpModule {
 }
 
 impl McpModule {
+    pub fn take_plugin_market_request(&mut self) -> Option<Option<String>> {
+        self.plugin_market_request.take()
+    }
+
+    pub fn invalidate(&mut self) {
+        self.servers.reset();
+        self.plugins.reset();
+        self.form = None;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) -> bool {
         if !ctx.network {
             self.seed_demo();
-            if self.market.value().is_none() {
-                self.market.set(super::demo_market("connector"));
-            }
-            if self.market_sources.value().is_none() {
-                self.market_sources.set(super::demo_market_sources());
-            }
         }
         let back = std::cell::Cell::new(false);
         ctx.load(&mut self.servers, |api| api.get_json("/mcp/servers"));
-        if self.market_tab {
-            let force_refresh = std::mem::take(&mut self.market_refresh);
-            ctx.load(&mut self.market, move |api| {
-                if force_refresh {
-                    api.market_catalog_refresh()
-                } else {
-                    api.market_catalog()
-                }
-            });
-            ctx.load(&mut self.market_sources, |api| api.market_sources());
-        }
+        ctx.load(&mut self.plugins, |api| api.get_json("/plugins"));
         let mut servers = self.servers.value().cloned().unwrap_or_default();
         servers.sort_by_key(|server| server.name.to_lowercase());
-        if let Some(target) = self.pending_view_installed.clone() {
-            if let Some(server) = servers
-                .iter()
-                .find(|server| server.catalog_id == target || server.id == target)
-            {
-                self.selected = Some(server.id.clone());
-                self.form = Some(server.clone());
-                self.reset_secret_editors();
-                self.market_tab = false;
-                self.pending_view_installed = None;
-            } else if self.servers.value().is_some() {
-                self.pending_view_installed = None;
-                ctx.toasts
-                    .warning(ctx.ctx, crate::i18n::tr("未找到已安装的连接器"));
-            }
-        }
+        let plugins = self.plugins.value().cloned().unwrap_or_default();
         if self.form.is_none() {
             let preferred = self
                 .selected
@@ -86,32 +58,10 @@ impl McpModule {
             }
         }
         let selected_id = self.selected.clone();
-        let market_loading = self.market.loading();
-        let market_error = self.market.error().cloned();
-        let market_catalog = self.market.value().cloned().unwrap_or_default();
-        let market_sources = self.market_sources.value().cloned().unwrap_or_default();
-        let market_warnings = market_catalog.warnings.clone();
-        let market_log = self.market_ui.log.clone();
-        if self.market_tab && self.market_focus_codegraph && !market_catalog.items.is_empty() {
-            if let Some(key) = super::market_codegraph_key(&market_catalog) {
-                self.market_selected = Some(key);
-            }
-            self.market_focus_codegraph = false;
-        }
-        let market_items = if self.market_tab {
-            super::market_items(Some(&market_catalog), "connector")
-        } else {
-            Vec::new()
-        };
-        let mut market_selected = self.market_selected.clone();
-        let right_market_selected = market_selected.clone();
-        let mut market_action = None;
-        let mut market_refresh = false;
-        let mut focus_codegraph = false;
         let mut select: Option<String> = None;
         let mut new_request = false;
         let mut refresh_list = false;
-        let mut market = self.market_tab;
+        let open_plugin_market = std::cell::RefCell::new(None);
         let theme = ctx.theme;
         page_shell_split(
             ui,
@@ -137,181 +87,98 @@ impl McpModule {
                     ui,
                     "native-mcp-split",
                     |ui| {
-                        let tabs = [
-                            (false, crate::i18n::tr("本地")),
-                            (true, crate::i18n::tr("市场")),
-                        ];
-                        Segmented::new("native-mcp-source", &mut market, &tabs)
-                            .full_width(true)
-                            .show(ui);
-                        ui.add_space(8.0);
-                        if market {
-                            let empty = market_error
-                                .clone()
-                                .filter(|error| !error.is_empty())
-                                .or_else(|| market_warnings.first().cloned())
-                                .unwrap_or_else(|| {
-                                    crate::i18n::tr("暂无市场条目（请检查 market.sources 或网络）")
-                                        .to_owned()
-                                });
-                            market_refresh |= super::market_rail(
-                                ui,
-                                theme,
-                                &market_items,
-                                &mut market_selected,
-                                market_loading,
-                                empty.as_str(),
-                            );
-                        } else {
-                            new_request |= list_header(
-                                ui,
-                                theme,
-                                crate::i18n::tr("连接器"),
-                                servers.len(),
-                                Some(crate::i18n::tr("新建连接器")),
-                            );
-                            if servers.is_empty() {
-                                super::list_empty(ui, theme, crate::i18n::tr("还没有连接器"));
-                            }
-                            ScrollArea::vertical()
-                                .id_salt("native-mcp-list")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    for server in &servers {
-                                        let active =
-                                            selected_id.as_deref() == Some(server.id.as_str());
-                                        let state = match server.status.as_str() {
-                                            "connected" => {
-                                                (crate::i18n::tr("已连接"), Tone::Success)
-                                            }
-                                            "error" => (crate::i18n::tr("错误"), Tone::Danger),
-                                            _ => (crate::i18n::tr("未连接"), Tone::Neutral),
-                                        };
-                                        if list_row(
-                                            ui,
-                                            theme,
-                                            active,
-                                            server.name.as_str(),
-                                            server.name.as_str(),
-                                            server.transport.as_str(),
-                                            Some(state),
-                                        )
-                                        .clicked()
+                        new_request |= list_header(
+                            ui,
+                            theme,
+                            crate::i18n::tr("连接器"),
+                            servers.len(),
+                            Some(crate::i18n::tr("新建连接器")),
+                        );
+                        if servers.is_empty() {
+                            super::list_empty(ui, theme, crate::i18n::tr("还没有连接器"));
+                        }
+                        ScrollArea::vertical()
+                            .id_salt("native-mcp-list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let builtin_plugins: Vec<&str> = plugins
+                                    .iter()
+                                    .filter(|plugin| {
+                                        plugin.builtin || plugin.market_source == "builtin"
+                                    })
+                                    .map(|plugin| plugin.name.as_str())
+                                    .collect();
+                                let mut builtin = Vec::new();
+                                let mut plugin_servers = Vec::new();
+                                let mut custom = Vec::new();
+                                let mut market = Vec::new();
+                                for server in &servers {
+                                    match plugin_name(server) {
+                                        Some(name) if builtin_plugins.contains(&name) => {
+                                            builtin.push(server)
+                                        }
+                                        Some(_) => plugin_servers.push(server),
+                                        None if server.market_source.is_empty() => {
+                                            custom.push(server)
+                                        }
+                                        None => market.push(server),
+                                    }
+                                }
+                                for (label, group) in [
+                                    (crate::i18n::tr("内置连接器"), builtin),
+                                    (crate::i18n::tr("插件连接器"), plugin_servers),
+                                    (crate::i18n::tr("自定义连接器"), custom),
+                                    (crate::i18n::tr("市场连接器"), market),
+                                ] {
+                                    if group.is_empty() {
+                                        continue;
+                                    }
+                                    group_label(ui, theme, label);
+                                    for server in group {
+                                        if connector_row(ui, theme, server, selected_id.as_deref())
+                                            .clicked()
                                         {
                                             select = Some(server.id.clone());
                                         }
                                     }
-                                    if !servers.iter().any(|server| {
-                                        server.id == "codegraph" || server.catalog_id == "codegraph"
-                                    }) {
-                                        ui.add_space(12.0);
-                                        ui.label(
-                                            danmo_ui::egui::RichText::new(crate::i18n::tr(
-                                                "还没有安装 CodeGraph：它把代码索引提供给 Agent。",
-                                            ))
-                                            .font(
-                                                danmo_ui::theme(ui.ctx())
-                                                    .font_id(TextRole::Caption),
-                                            )
-                                            .color(theme.palette.label_tertiary),
-                                        );
-                                        ui.add_space(6.0);
-                                        if Button::new(crate::i18n::tr("安装 CodeGraph"))
-                                            .size(ControlSize::Small)
-                                            .full_width()
-                                            .show(ui)
-                                            .clicked()
-                                        {
-                                            market = true;
-                                            focus_codegraph = true;
-                                        }
+                                }
+                                if !servers.iter().any(|server| {
+                                    server.id == "codegraph" || server.catalog_id == "codegraph"
+                                }) {
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        danmo_ui::egui::RichText::new(crate::i18n::tr(
+                                            "还没有安装 CodeGraph：它把代码索引提供给 Agent。",
+                                        ))
+                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
+                                        .color(theme.palette.label_tertiary),
+                                    );
+                                    ui.add_space(6.0);
+                                    if Button::new(crate::i18n::tr("安装 CodeGraph"))
+                                        .size(ControlSize::Small)
+                                        .full_width()
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        *open_plugin_market.borrow_mut() =
+                                            Some(Some("codegraph".to_owned()));
                                     }
-                                });
-                        }
+                                }
+                            });
                     },
                     |ui| {
-                        if self.market_tab {
-                            let selected = right_market_selected.as_ref().and_then(|key| {
-                                market_items
-                                    .iter()
-                                    .find(|item| format!("{}:{}", item.source_id, item.id) == *key)
-                            });
-                            market_action = super::market_detail(
-                                ui,
-                                theme,
-                                selected,
-                                "connector",
-                                &market_sources,
-                                &market_warnings,
-                                market_log.as_ref(),
-                            );
-                        } else {
-                            self.detail(ui, ctx);
-                        }
+                        self.detail(ui, ctx, &open_plugin_market);
                     },
                 );
             },
         );
-        let requested_market = std::mem::take(&mut self.request_market);
-        self.market_tab = if requested_market { true } else { market };
-        if focus_codegraph {
-            self.market_focus_codegraph = true;
-        }
-        if self.market_selected != market_selected {
-            self.market_selected = market_selected;
-            self.market_ui.log = None;
-        }
-        if market_refresh {
-            self.market.reset();
-            self.market_refresh = true;
-        }
-        if let Some(action) = market_action {
-            match action {
-                super::MarketAction::Install {
-                    source_id,
-                    id,
-                    name,
-                    overwrite,
-                } => {
-                    if self
-                        .market_ui
-                        .install(ctx, "connector", &source_id, &id, &name, overwrite)
-                    {
-                        self.servers.reset();
-                        self.market.reset();
-                        self.market_refresh = true;
-                    }
-                }
-                super::MarketAction::Uninstall {
-                    id,
-                    name,
-                    source_id,
-                    has_uninstall_deps,
-                } => {
-                    self.market_ui.request_uninstall(
-                        "connector",
-                        &id,
-                        &name,
-                        &source_id,
-                        has_uninstall_deps,
-                    );
-                }
-                super::MarketAction::ViewInstalled { id } => {
-                    self.market_tab = false;
-                    self.pending_view_installed = Some(id);
-                    self.market_ui.log = None;
-                }
-                super::MarketAction::CloseLog => self.market_ui.log = None,
-            }
-        }
-        if self.market_ui.confirm_uninstall(ui, ctx) {
-            self.servers.reset();
-            self.market.reset();
-            self.market_refresh = true;
+        if let Some(request) = open_plugin_market.into_inner() {
+            self.plugin_market_request = Some(request);
         }
         if refresh_list {
             self.form = None;
             self.servers.reset();
+            self.plugins.reset();
         }
         if new_request {
             self.selected = None;
@@ -336,7 +203,12 @@ impl McpModule {
         back.get()
     }
 
-    fn detail(&mut self, ui: &mut egui::Ui, ctx: &mut ModuleCtx) {
+    fn detail(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &mut ModuleCtx,
+        open_plugin_market: &std::cell::RefCell<Option<Option<String>>>,
+    ) {
         let theme = ctx.theme;
         let Some(mut form) = self.form.clone() else {
             detail_empty(ui, theme, Icon::Terminal, crate::i18n::tr("选择连接器"));
@@ -346,15 +218,17 @@ impl McpModule {
                     let total = 320.0;
                     ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if Button::new(crate::i18n::tr("市场")).show(ui).clicked() {
-                        self.request_market = true;
+                    if Button::new(crate::i18n::tr("打开插件市场"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        *open_plugin_market.borrow_mut() = Some(None);
                     }
                     if Button::new(crate::i18n::tr("安装 CodeGraph"))
                         .show(ui)
                         .clicked()
                     {
-                        self.request_market = true;
-                        self.market_focus_codegraph = true;
+                        *open_plugin_market.borrow_mut() = Some(Some("codegraph".to_owned()));
                     }
                 });
             });
@@ -760,6 +634,7 @@ impl McpModule {
                     cancel = true;
                 }
                 if can_delete
+                    && !form.market_source.starts_with("plugin:")
                     && Button::danger(crate::i18n::tr("删除连接器"))
                         .icon(Icon::Trash)
                         .show(ui)
@@ -996,6 +871,14 @@ impl McpModule {
     }
 
     fn seed_demo(&mut self) {
+        if self.plugins.value().is_none() {
+            self.plugins.set(vec![Plugin {
+                name: "blender".to_owned(),
+                builtin: true,
+                market_source: "builtin".to_owned(),
+                ..Default::default()
+            }]);
+        }
         if self.servers.value().is_some() {
             return;
         }
@@ -1003,6 +886,8 @@ impl McpModule {
             McpServer {
                 id: "blender".to_owned(),
                 name: "Blender".to_owned(),
+                catalog_id: "blender".to_owned(),
+                market_source: "plugin:blender".to_owned(),
                 description: "Blender 3D via mcp-for-blender addon socket.".to_owned(),
                 transport: "stdio".to_owned(),
                 command: "uvx".to_owned(),
@@ -1038,6 +923,33 @@ impl McpModule {
             },
         ]);
     }
+}
+
+fn plugin_name(server: &McpServer) -> Option<&str> {
+    server.market_source.strip_prefix("plugin:")
+}
+
+fn connector_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    server: &McpServer,
+    selected_id: Option<&str>,
+) -> egui::Response {
+    let active = selected_id == Some(server.id.as_str());
+    let state = match server.status.as_str() {
+        "connected" => (crate::i18n::tr("已连接"), Tone::Success),
+        "error" => (crate::i18n::tr("错误"), Tone::Danger),
+        _ => (crate::i18n::tr("未连接"), Tone::Neutral),
+    };
+    list_row(
+        ui,
+        theme,
+        active,
+        server.name.as_str(),
+        server.name.as_str(),
+        server.transport.as_str(),
+        Some(state),
+    )
 }
 
 fn parse_secrets(text: &str) -> std::collections::BTreeMap<String, String> {

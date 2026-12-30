@@ -811,7 +811,7 @@ fn preview_modules() {
             println!("wrote {}", path.display());
         }
 
-        if matches!(name, "skills" | "plugins" | "mcp") {
+        if matches!(name, "skills" | "plugins") {
             harness.get_by_label("市场").click_accesskit();
             harness.run_steps(4);
             let image = harness.render().expect("render market");
@@ -2163,8 +2163,7 @@ fn preview_readme_gallery() {
             harness.run_steps(4);
         }
         save_readme_shot(&mut harness, name);
-        if matches!(name, "skills" | "plugins" | "connectors") && click_label(&mut harness, "市场")
-        {
+        if matches!(name, "skills" | "plugins") && click_label(&mut harness, "市场") {
             harness.run_steps(5);
             save_readme_shot(&mut harness, &format!("{name}-market"));
         }

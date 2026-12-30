@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
 use danmo_work_native::modules::Module;
@@ -40,6 +40,8 @@ fn module_menu_is_present_in_rail_footer() {
     harness.run_steps(2);
     assert!(harness.query_all_by_label("设置").next().is_some());
     assert!(harness.query_all_by_label("技能").next().is_some());
+    assert!(harness.query_all_by_label("连接器").next().is_some());
+    assert!(harness.query_all_by_label("MCP").next().is_none());
     // The launcher stays beside the menu and is not duplicated inside it.
     assert_eq!(harness.query_all_by_label("工作台").count(), 1);
 }
@@ -158,19 +160,16 @@ fn knowledge_module_lists_bases_then_docs() {
         .expect("doc row")
         .click_accesskit();
     harness.run_steps(3);
-    if harness.query_all_by_label("章节").next().is_none() {
-        let root = harness.root();
-        let labels: Vec<String> = root
-            .query_all(egui_kittest::kittest::By::new())
-            .filter_map(|node| node.accesskit_node().label().map(|l| l.to_owned()))
-            .collect();
-        panic!("knowledge labels: {labels:?}");
-    }
+    assert!(harness.query_all_by_label("文内搜索").next().is_some());
+    assert!(harness.query_all_by_label("章节").next().is_none());
 }
 
 #[test]
 fn skills_module_filters_and_expands() {
     let (mut harness, _app) = open(Module::Skills);
+    assert!(harness.query_all_by_label("内置技能").next().is_some());
+    assert!(harness.query_all_by_label("新建技能").next().is_some());
+    assert!(harness.query_all_by_label("导入技能").next().is_some());
     assert!(harness.query_all_by_label("brainstorming").next().is_some());
     harness
         .get_by_role_and_label(egui::Role::TextInput, "搜索技能")
@@ -219,6 +218,7 @@ fn skills_market_rail_and_detail_match_the_catalog() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("可安装").next().is_some());
     assert!(harness.query_all_by_label("已安装").next().is_some());
+    assert!(harness.query_all_by_label("刷新市场").next().is_some());
     harness.get_by_label("pdf-extract").click_accesskit();
     harness.run_steps(2);
     assert!(harness
@@ -240,6 +240,23 @@ fn plugins_module_shows_components() {
     assert!(harness.query_all_by_label("artcraft").next().is_none());
     assert!(harness.query_all_by_label("document").next().is_none());
     assert!(harness.query_all_by_label("kb-office-ir").next().is_none());
+}
+
+#[test]
+fn plugins_local_groups_installed_plugins_without_a_list_header() {
+    let (harness, _app) = open(Module::Plugins);
+    assert!(harness.query_all_by_label("内置插件").next().is_some());
+    assert!(harness.query_all_by_label("市场插件").next().is_some());
+    assert!(harness.query_all_by_label("本地插件").next().is_some());
+    assert!(harness.query_all_by_label("browser").next().is_some());
+    assert!(harness
+        .query_all_by_label("meeting-facilitator")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_label("workspace-notes")
+        .next()
+        .is_some());
 }
 
 #[test]
@@ -552,7 +569,7 @@ fn knowledge_base_menu_delete() {
 }
 
 #[test]
-fn knowledge_search_and_doc_toc() {
+fn knowledge_search_in_document() {
     let (mut harness, _app) = open(Module::Knowledge);
     harness
         .get_all_by_role_and_label(egui::Role::Button, "开源 Web UI 自动化路线与选型")
@@ -560,7 +577,7 @@ fn knowledge_search_and_doc_toc() {
         .expect("doc row")
         .click_accesskit();
     harness.run_steps(3);
-    assert!(harness.query_all_by_label("章节").next().is_some());
+    assert!(harness.query_all_by_label("章节").next().is_none());
     harness
         .get_by_role_and_label(egui::Role::TextInput, "文内搜索")
         .focus();
@@ -611,10 +628,51 @@ fn mcp_create_keeps_the_new_server_selected() {
 }
 
 #[test]
-fn mcp_market_uninstall_asks_for_confirmation() {
-    let (mut harness, _app) = open(Module::Mcp);
+fn connectors_group_installed_servers_without_a_market_tab() {
+    let (harness, _app) = open(Module::Mcp);
+    assert!(harness.query_all_by_label("市场").next().is_none());
+    assert!(harness.query_all_by_label("内置连接器").next().is_some());
+    assert!(harness.query_all_by_label("自定义连接器").next().is_some());
+    assert!(harness.query_all_by_label("Blender").next().is_some());
+    assert!(harness.query_all_by_label("远程文档").next().is_some());
+}
+
+#[test]
+fn codegraph_install_opens_the_plugin_market() {
+    let (mut harness, app) = open(Module::Mcp);
+    harness.get_by_label("安装 CodeGraph").click_accesskit();
+    harness.run_steps(4);
+    assert_eq!(
+        app.borrow().as_ref().unwrap().current_module(),
+        Module::Plugins
+    );
+    assert!(harness.query_all_by_label("CodeGraph").next().is_some());
+    assert!(harness.query_all_by_label("安装").next().is_some());
+}
+
+#[test]
+fn plugins_market_groups_installed_plugins() {
+    let (mut harness, _app) = open(Module::Plugins);
     harness.get_by_label("市场").click_accesskit();
     harness.run_steps(3);
+    assert!(harness.query_all_by_label("可安装").next().is_some());
+    assert!(harness.query_all_by_label("已安装").next().is_some());
+    assert!(harness.query_all_by_label("刷新市场").next().is_some());
+    assert!(harness
+        .query_all_by_label("Meeting Facilitator")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn plugins_market_uninstall_asks_for_confirmation() {
+    let (mut harness, _app) = open(Module::Plugins);
+    harness.get_by_label("市场").click_accesskit();
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Meeting Facilitator")
+        .click_accesskit();
+    harness.run_steps(2);
     harness
         .get_by_role_and_label(egui::Role::Button, "卸载")
         .click_accesskit();

@@ -34,7 +34,7 @@
 | **随时向你请示** | `ask_user` 带选项、带表单；危险 Shell、桌面控制或外部 MCP 执行前走审批门禁——桌面与 IM 同一套流程 |
 | **活着的计划** | `todowrite` 随进度更新状态，验证完才标完成，范围变了就重写计划 |
 | **记忆、表与知识库** | `memory_*` 按 user / project / agent 三级作用域；无 schema 的 `table_*` 流水在 `store.db`；Markdown 知识库按章节全文检索 |
-| **技能、插件与连接器** | 技能 / 插件市场（官方目录、Tech Leads Club、ClawHub）；内置 brainstorming、debugging、deep-research、TDD、git-workflow、writing-plans、requesting-code-review、skill-creator 等技能；磁盘 Ambient 技能；按 Agent 绑定的 MCP；Codex 风格插件 `hooks.json` |
+| **技能、插件与连接器** | 技能 / 插件市场（官方目录、Tech Leads Club、ClawHub）；连接器随插件安装；内置 brainstorming、debugging、deep-research、TDD、git-workflow、writing-plans、requesting-code-review、skill-creator 等技能；磁盘 Ambient 技能；按 Agent 绑定的 MCP；Codex 风格插件 `hooks.json` |
 | **实打实的沙箱** | OS 级隔离（Seatbelt / Landlock / bwrap / WSL2）或 Podman / Docker 容器；`cli` Alpine Shell 或 `desktop`（Xvfb + Chromium CDP + noVNC）配置；网络 deny / 全开 / 域名白名单；四种权限模式（`discuss` / `plan` / `interactive` / `auto`） |
 | **长程会话** | `agent.db` 只追加 Event Journal；回合 / 会话压缩检查点；崩溃后 `recover_running`；时间线回放；会话可跨天、跨周 |
 | **自动化与 IM** | cron 定时 + webhook 触发；飞书 / QQ / 微信 / 企微出站直连——进度卡片、提问、审批全在聊天里 |
@@ -87,7 +87,7 @@ server-rust (axum) + 内嵌 danmo-agent
 
 Composer 里 `@` 一下，或者干脆说一句「让 Office 专家改这份文档」，主专家就知道该委派了。勾选专家 chip 走 **透传（relay）**——主专家原文转发你的目标；不勾 chip，则由 Team 自己协调拆任务。主专家只看子专家交回来的报告，主链上下文保持精简。想在 **专家团** 里自建子专家也行，技能、工具、知识库、连接器随你绑。
 
-专家之外，同一个库里还装着**技能**（工作流：brainstorming、debugging、deep-research、git-workflow、mcp-connectors、requesting-code-review、skill-creator、skill-installer、test-driven-development、writing-plans，以及插件自带技能）和**连接器**（MCP 集成）。可以从市场装（官方目录 / Tech Leads Club / ClawHub），可以按 Agent 绑，也可以把技能丢进 `~/.danmo-work/skills/`、`~/.agents/skills/` 或项目技能目录。内置子专家以插件形式落在 `~/.danmo-work/plugins/`，可带 Codex 风格 `hooks.json` 做回合上下文注入。
+专家之外，同一个库里还装着**技能**（工作流：brainstorming、debugging、deep-research、git-workflow、mcp-connectors、requesting-code-review、skill-creator、skill-installer、test-driven-development、writing-plans，以及插件自带技能）和**连接器**（MCP 集成）。技能可以从市场装（官方目录 / Tech Leads Club / ClawHub），也可以丢进 `~/.danmo-work/skills/`、`~/.agents/skills/` 或项目技能目录。连接器随插件安装，并按 Agent 绑定。内置子专家以插件形式落在 `~/.danmo-work/plugins/`，可带 Codex 风格 `hooks.json` 做回合上下文注入。
 
 ### Plan 模式
 

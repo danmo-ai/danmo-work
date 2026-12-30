@@ -196,39 +196,6 @@ impl SkillsModule {
                                 empty.as_str(),
                             );
                         } else {
-                            ui.horizontal(|ui| {
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(crate::i18n::tr("技能"))
-                                        .font(theme.medium_font(13.0))
-                                        .color(theme.palette.label_primary),
-                                );
-                                Badge::new(items.len().to_string()).bordered(false).show(ui);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if crate::widgets::row_action(
-                                            Icon::Plus,
-                                            crate::i18n::tr("新建技能"),
-                                        )
-                                        .show(ui)
-                                        .clicked()
-                                        {
-                                            new_request = true;
-                                        }
-                                        if crate::widgets::row_action(
-                                            Icon::Folder,
-                                            crate::i18n::tr("导入技能"),
-                                        )
-                                        .show(ui)
-                                        .clicked()
-                                        {
-                                            import_request = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(8.0);
                             TextInput::new(&mut filter_input)
                                 .accessible_name(crate::i18n::tr("搜索技能"))
                                 .placeholder(crate::i18n::tr("搜索技能"))
@@ -236,6 +203,7 @@ impl SkillsModule {
                                 .show(ui);
                             ui.add_space(8.0);
                             if items.is_empty() {
+                                skill_actions_row(ui, &mut new_request, &mut import_request);
                                 list_empty(ui, theme, crate::i18n::tr("还没有技能"));
                             }
                             ScrollArea::vertical()
@@ -258,6 +226,7 @@ impl SkillsModule {
                                         .collect();
                                     let project_skills: Vec<&Skill> =
                                         items.iter().filter(|s| !s.project_id.is_empty()).collect();
+                                    let mut first_group = true;
                                     for (label, group) in [
                                         (crate::i18n::tr("内置技能"), builtin),
                                         (crate::i18n::tr("用户技能"), custom),
@@ -266,13 +235,26 @@ impl SkillsModule {
                                         if group.is_empty() {
                                             continue;
                                         }
-                                        group_label(ui, theme, label);
+                                        skill_group_header(
+                                            ui,
+                                            theme,
+                                            label,
+                                            first_group
+                                                .then_some((&mut new_request, &mut import_request)),
+                                        );
+                                        first_group = false;
                                         for item in group {
                                             skill_row(ui, theme, &selected_id, item, &mut select);
                                         }
                                     }
                                     if !project_skills.is_empty() {
-                                        group_label(ui, theme, crate::i18n::tr("项目技能"));
+                                        skill_group_header(
+                                            ui,
+                                            theme,
+                                            crate::i18n::tr("项目技能"),
+                                            first_group
+                                                .then_some((&mut new_request, &mut import_request)),
+                                        );
                                         let mut ordered: Vec<String> = projects
                                             .iter()
                                             .map(|project| project.id.clone())
@@ -1386,6 +1368,52 @@ impl SkillsModule {
             },
         ]);
     }
+}
+
+fn skill_list_actions(ui: &mut egui::Ui, new_request: &mut bool, import_request: &mut bool) {
+    if crate::widgets::row_action(Icon::Plus, crate::i18n::tr("新建技能"))
+        .show(ui)
+        .clicked()
+    {
+        *new_request = true;
+    }
+    if crate::widgets::row_action(Icon::Folder, crate::i18n::tr("导入技能"))
+        .show(ui)
+        .clicked()
+    {
+        *import_request = true;
+    }
+}
+
+fn skill_actions_row(ui: &mut egui::Ui, new_request: &mut bool, import_request: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            skill_list_actions(ui, new_request, import_request);
+        });
+    });
+}
+
+fn skill_group_header(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    text: &str,
+    actions: Option<(&mut bool, &mut bool)>,
+) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(text)
+                .font(theme.medium_font(11.0))
+                .color(theme.palette.label_tertiary),
+        );
+        if let Some((new_request, import_request)) = actions {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                skill_list_actions(ui, new_request, import_request);
+            });
+        }
+    });
+    ui.add_space(4.0);
 }
 
 fn skill_row(

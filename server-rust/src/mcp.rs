@@ -336,6 +336,7 @@ impl McpManager {
             for (id, spec) in doc.mcp_servers {
                 let mut server = mcp_spec_to_domain(&id, spec);
                 normalize_server(&mut server);
+                resolve_codegraph_command(&mut server);
                 server.enabled = true;
                 if server.market_source.is_empty() {
                     server.market_source = format!("plugin:{plugin_name}");
@@ -348,6 +349,23 @@ impl McpManager {
                 for (id, spec) in doc.mcp_servers {
                     let mut server = mcp_spec_to_domain(&id, spec);
                     normalize_server(&mut server);
+                    if let Some(plugin_server) = merged.get(&id) {
+                        if plugin_server.market_source.starts_with("plugin:") {
+                            let mut kept = plugin_server.clone();
+                            kept.enabled = server.enabled;
+                            if !server.enabled_tools.is_empty() {
+                                kept.enabled_tools = server.enabled_tools;
+                            }
+                            if !server.discovered_tools.is_empty() {
+                                kept.discovered_tools = server.discovered_tools;
+                            }
+                            if !server.status.is_empty() {
+                                kept.status = server.status;
+                            }
+                            merged.insert(id, kept);
+                            continue;
+                        }
+                    }
                     merged.insert(id, server);
                 }
             }
@@ -548,6 +566,13 @@ impl McpManager {
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), McpError> {
+        if let Ok(server) = self.get(id) {
+            if server.market_source.starts_with("plugin:") {
+                return Err(McpError(
+                    "plugin connectors are removed by uninstalling the plugin".into(),
+                ));
+            }
+        }
         self.close_session(id).await;
         if let Some(secrets) = &self.inner.secrets {
             let _ = secrets.delete_prefix(&format!("mcp/{id}/"));
@@ -1172,6 +1197,23 @@ impl McpClient for ServerMcpClient {
         self.manager
             .call_tool_for_client(&self.server_id, name, arguments, context, cancellation)
             .await
+    }
+}
+
+fn resolve_codegraph_command(server: &mut McpServer) {
+    let is_codegraph = server.id == CODE_GRAPH_SERVER_ID
+        || server.catalog_id == CODE_GRAPH_SERVER_ID
+        || server.command == "codegraph"
+        || server.command == "codegraph.exe";
+    if !is_codegraph {
+        return;
+    }
+    let bin = crate::experts::resolve_codegraph_bin();
+    if !bin.is_empty() {
+        server.command = bin;
+    }
+    if server.env.trim().is_empty() {
+        server.env = crate::experts::codegraph_mcp_env().to_string();
     }
 }
 
@@ -2205,6 +2247,28 @@ mod tests {
         assert!(!server.ambient_mount);
         assert_eq!(server.market_source, "plugin:demo");
         assert_eq!(server.tool_timeout, 60);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "demo-srv": {
+                        "type": "streamable-http",
+                        "url": "http://127.0.0.1:1/mcp/",
+                        "auth": "none"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        manager.set_plugin_mcp_files(vec![plugin_dir.join("mcp.json")]);
+        let kept = manager.get("demo-srv").unwrap();
+        assert_eq!(kept.market_source, "plugin:demo");
+        assert_eq!(kept.url, "http://127.0.0.1:9999/mcp/");
+        assert_eq!(kept.tool_timeout, 60);
+        let delete_err = manager.delete("demo-srv").await.unwrap_err();
+        assert!(delete_err.0.contains("uninstalling the plugin"));
         manager
             .create(UpsertMcpServerRequest {
                 id: "local".into(),

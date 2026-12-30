@@ -252,6 +252,18 @@ impl PluginManager {
             .unwrap_or_default())
     }
 
+    pub fn set_market_source(&self, name: &str, source_id: &str) -> Result<(), String> {
+        let mut plugins = self.installed_map();
+        let Some(plugin) = plugins.get_mut(name) else {
+            return Err(format!("plugin {name:?} not installed"));
+        };
+        if plugin.builtin || plugin.market_source == "builtin" {
+            return Err(format!("cannot retag builtin plugin {name:?}"));
+        }
+        plugin.market_source = source_id.to_owned();
+        self.save_installed_map(&plugins)
+    }
+
     pub fn uninstall_plugin(&self, name: &str) -> Result<(), String> {
         let mut plugins = self.installed_map();
         let Some(plugin) = plugins.remove(name) else {

@@ -1381,7 +1381,7 @@ impl NativeApp {
             .register(Command::new("module.knowledge", t!("模块：知识库")).category(t!("模块")))
             .register(Command::new("module.skills", t!("模块：技能")).category(t!("模块")))
             .register(Command::new("module.plugins", t!("模块：插件")).category(t!("模块")))
-            .register(Command::new("module.mcp", t!("模块：MCP")).category(t!("模块")))
+            .register(Command::new("module.mcp", t!("模块：连接器")).category(t!("模块")))
             .register(Command::new("module.automations", t!("模块：自动化")).category(t!("模块")))
             .register(Command::new("module.usage", t!("模块：用量")).category(t!("模块")))
             .register(Command::new("module.settings", t!("模块：设置")).category(t!("模块")));
@@ -9894,9 +9894,22 @@ impl NativeApp {
                     Module::Workers => self.modules.agents.ui(ui, &mut ctx),
                     Module::Knowledge => self.modules.knowledge.ui(ui, &mut ctx),
                     Module::Skills => self.modules.skills.ui(ui, &mut ctx),
-                    Module::Plugins => self.modules.plugins.ui(ui, &mut ctx),
+                    Module::Plugins => {
+                        let back = self.modules.plugins.ui(ui, &mut ctx);
+                        if self.modules.plugins.take_connectors_dirty() {
+                            self.modules.mcp.invalidate();
+                        }
+                        back
+                    }
                     Module::Workbench => self.modules.workbench.ui(ui, &mut ctx, workbench_project),
-                    Module::Mcp => self.modules.mcp.ui(ui, &mut ctx),
+                    Module::Mcp => {
+                        let back = self.modules.mcp.ui(ui, &mut ctx);
+                        if let Some(focus) = self.modules.mcp.take_plugin_market_request() {
+                            self.modules.plugins.focus_market(focus.as_deref());
+                            self.open_module(Module::Plugins);
+                        }
+                        back
+                    }
                     Module::Automations => self.modules.automations.ui(ui, &mut ctx),
                     Module::Usage => {
                         let back = self.modules.usage.ui(ui, &mut ctx);
