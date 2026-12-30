@@ -83,7 +83,6 @@ impl PluginsModule {
             theme,
             Module::Plugins.icon(),
             crate::i18n::tr("插件"),
-            crate::i18n::tr("插件把技能、专家和连接器打包分发；已安装的插件在这里查看。"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)

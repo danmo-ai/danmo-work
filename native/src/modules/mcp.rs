@@ -118,7 +118,6 @@ impl McpModule {
             theme,
             Module::Mcp.icon(),
             crate::i18n::tr("连接器"),
-            crate::i18n::tr("通过 MCP 接入外部工具服务；配置连接方式后刷新动作即可启用。"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)

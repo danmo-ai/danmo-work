@@ -85,6 +85,52 @@ fn all_module_pages_share_refresh_and_back_actions() {
 }
 
 #[test]
+fn module_pages_omit_header_descriptions() {
+    let cases = [
+        (Module::Workers, "主专家负责协调任务，专家团成员按需召集。"),
+        (
+            Module::Knowledge,
+            "把文档放进知识库，Agent 回答时按需检索。",
+        ),
+        (
+            Module::Skills,
+            "用 SKILL.md 教 Agent 新的做事方法；内置技能只读，用户技能可编辑。",
+        ),
+        (
+            Module::Plugins,
+            "插件把技能、专家和连接器打包分发；已安装的插件在这里查看。",
+        ),
+        (
+            Module::Mcp,
+            "通过 MCP 接入外部工具服务；配置连接方式后刷新动作即可启用。",
+        ),
+        (
+            Module::Automations,
+            "定时、事件或 Webhook 触发一次 Agent 任务。",
+        ),
+        (
+            Module::Usage,
+            "按项目 / 会话 / 模型 / Agent 累加的 API token（不含费用）",
+        ),
+        (
+            Module::Settings,
+            "提供商、模型、渠道与外观；密钥只保存在后端。",
+        ),
+        (
+            Module::Settings,
+            "管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。",
+        ),
+    ];
+    for (module, description) in cases {
+        let (harness, _app) = open(module);
+        assert!(
+            harness.query_all_by_label(description).next().is_none(),
+            "{module:?} still shows the page header description"
+        );
+    }
+}
+
+#[test]
 fn workers_module_lists_agents() {
     let (harness, _app) = open(Module::Workers);
     assert!(harness.query_all_by_label("专家团").next().is_some());

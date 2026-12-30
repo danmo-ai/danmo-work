@@ -104,7 +104,6 @@ impl KnowledgeModule {
             theme,
             Module::Knowledge.icon(),
             crate::i18n::tr("知识库"),
-            crate::i18n::tr("把文档放进知识库，Agent 回答时按需检索。"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)

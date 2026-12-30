@@ -148,22 +148,16 @@ impl ChannelsModule {
         let mut save =
             ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let label = if channel == "hub" { "Hub" } else { title };
-        modules::pane_title_action(
-            ui,
-            module.theme,
-            label,
-            channel_description(channel),
-            |ui| {
-                if Button::primary(t!("保存"))
-                    .enabled(!busy && self.forms.contains_key(channel))
-                    .loading(busy)
-                    .show(ui)
-                    .clicked()
-                {
-                    save = true;
-                }
-            },
-        );
+        modules::pane_title_action(ui, module.theme, label, |ui| {
+            if Button::primary(t!("保存"))
+                .enabled(!busy && self.forms.contains_key(channel))
+                .loading(busy)
+                .show(ui)
+                .clicked()
+            {
+                save = true;
+            }
+        });
         if let Some(error) = self.errors.get(channel).cloned() {
             let mut retry = false;
             Notice::danger(t!("渠道操作失败"))
@@ -974,17 +968,6 @@ fn save_path(channel: &str) -> String {
         format!("/channels/{channel}")
     }
 }
-fn channel_description(channel: &str) -> &'static str {
-    match channel {
-        "weixin" => t!("微信扫码账号、项目绑定与消息路由。"),
-        "feishu" => t!("配置飞书或 Lark 应用与消息路由。"),
-        "wecom" => t!("配置企业微信机器人、WebSocket 与消息路由。"),
-        "qq" => t!("配置 QQ 机器人、群聊策略与消息路由。"),
-        "hub" => t!("远程连接、TLS 与设备配对。"),
-        _ => "",
-    }
-}
-
 fn initial_form(
     channel: &str,
     status: &Value,

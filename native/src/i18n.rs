@@ -389,7 +389,6 @@ const EN: &[(&str, &str)] = &[
     ("至少启用一个模型后才能保存。", "Enable at least one model to save."),
     ("模型列表已刷新", "Model list refreshed"),
     ("联网搜索", "Web search"),
-    ("配置 Turn 循环、团队协作、沙箱、浏览器、桌面控制与上下文压缩。", "Configure the turn loop, team delegation, sandbox, browser, desktop control and compaction."),
     ("读取运行时配置失败", "Failed to load runtime config"),
     ("Turn 循环", "Turn loop"),
     ("控制每次 Turn 的最大步骤、LLM 失败上限和死循环阈值。", "Caps steps per turn, consecutive LLM failures and the repeated-tool threshold."),
@@ -494,7 +493,6 @@ const EN: &[(&str, &str)] = &[
     ("降级", "Degraded"),
     ("降级原因", "Degraded reason"),
     ("noVNC", "noVNC"),
-    ("搜索服务用于 web_search / web_fetch；配置后会替换内置的免费搜索。", "Search powers web_search / web_fetch; a configured provider replaces the built-in free search."),
     ("读取搜索配置失败", "Failed to load search config"),
     ("搜索提供商", "Search provider"),
     ("查看文档", "Docs"),
@@ -922,10 +920,6 @@ const EN: &[(&str, &str)] = &[
         "主专家可以直接对话；专家由主专家召集。",
         "A primary expert talks to you directly; experts are summoned by a primary.",
     ),
-    (
-        "主专家负责协调任务，专家团成员按需召集。",
-        "The primary expert coordinates the task and summons team members as needed.",
-    ),
     ("主题", "Theme"),
     ("配色方案", "Color scheme"),
     ("缩放", "Zoom"),
@@ -1006,10 +1000,6 @@ const EN: &[(&str, &str)] = &[
     ),
     ("安装时间", "Installed at"),
     ("定时", "Schedule"),
-    (
-        "定时、事件或 Webhook 触发一次 Agent 任务。",
-        "A schedule, an event or a webhook starts one agent task.",
-    ),
     ("市场来源", "Market sources"),
     ("平均每轮", "Avg per turn"),
     (
@@ -1026,10 +1016,6 @@ const EN: &[(&str, &str)] = &[
         "技能、插件与连接器的来源。",
         "Where skills, plugins and connectors come from.",
     ),
-    (
-        "把文档放进知识库，Agent 回答时按需检索。",
-        "Put documents in a base; agents search them when answering.",
-    ),
     ("挂载", "Mounting"),
     ("按会话", "By session"),
     (
@@ -1038,14 +1024,6 @@ const EN: &[(&str, &str)] = &[
     ),
     ("按天用量", "Daily usage"),
     ("提供商", "Providers"),
-    (
-        "提供商、模型、渠道与外观；密钥只保存在后端。",
-        "Providers, models, channels and appearance; keys stay on the backend.",
-    ),
-    (
-        "插件把技能、专家和连接器打包分发；已安装的插件在这里查看。",
-        "Plugins bundle skills, experts and connectors; installed plugins are listed here.",
-    ),
     ("搜索", "Search"),
     ("搜索服务", "Search service"),
     (
@@ -1071,18 +1049,10 @@ const EN: &[(&str, &str)] = &[
         "Click a session to jump to that conversation.",
     ),
     ("环境变量", "Environment"),
-    (
-        "用 SKILL.md 教 Agent 新的做事方法；内置技能只读，用户技能可编辑。",
-        "Teach the agent a new way of working with a SKILL.md; builtin skills are read-only.",
-    ),
     ("用户", "User"),
     ("由哪个专家执行。", "Which expert runs it."),
     ("界面", "Interface"),
     ("禁用", "Disable"),
-    (
-        "管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。",
-        "Manage LLM providers and their models; enabled models are available in tasks.",
-    ),
     ("缓存占比", "Cache share"),
     ("缓存读取", "Cache reads"),
     (
@@ -1101,7 +1071,6 @@ const EN: &[(&str, &str)] = &[
         "Set to 0 to follow the default max steps in settings.",
     ),
     ("详情", "Details"),
-    ("语言、缩放、动效与侧栏。", "Language, zoom, motion and the sidebar."),
     ("半透明侧栏", "Translucent sidebar"),
     (
         "在支持的系统上让左侧栏显示窗口材质。",
@@ -1114,10 +1083,6 @@ const EN: &[(&str, &str)] = &[
     (
         "系统已降低透明度，侧栏保持不透明。",
         "The system reduced transparency, so the sidebar stays opaque.",
-    ),
-    (
-        "连接状态、版本与更新。",
-        "Connection status, version and updates.",
     ),
     ("调用次数", "Calls"),
     ("轮次", "Turns"),
@@ -1160,10 +1125,6 @@ const EN: &[(&str, &str)] = &[
     (
         "连接器暴露给 Agent 的工具；刷新后逐个启用。",
         "Tools the connector exposes to agents; refresh, then enable them one by one.",
-    ),
-    (
-        "通过 MCP 接入外部工具服务；配置连接方式后刷新动作即可启用。",
-        "Connect external tool services over MCP; set the transport, then refresh tools.",
     ),
     (
         "配置该渠道的接入与消息转发。",
@@ -1257,10 +1218,6 @@ const EN: &[(&str, &str)] = &[
     ("已卸载", "Uninstalled"),
     ("未找到已安装的连接器", "Installed connector not found"),
     ("动作已刷新", "Tools refreshed"),
-    (
-        "按项目 / 会话 / 模型 / Agent 累加的 API token（不含费用）",
-        "API tokens accumulated by project / session / model / agent (no cost)",
-    ),
     ("按日", "Day"),
     ("总 token", "Total tokens"),
     ("输入 (prompt)", "Input (prompt)"),
@@ -1382,7 +1339,6 @@ const EN: &[(&str, &str)] = &[
     ("市场配置操作失败", "Market configuration action failed"),
     ("开始扫码登录", "Start QR login"),
     ("当前会话没有关联项目", "This session has no associated project"),
-    ("微信扫码账号、项目绑定与消息路由。", "WeChat QR accounts, project bindings and message routing."),
     ("微信账号", "WeChat accounts"),
     ("微信账号已连接", "WeChat account connected"),
     ("微信账号已连接（演示数据）", "WeChat account connected (demo data)"),
@@ -1392,7 +1348,6 @@ const EN: &[(&str, &str)] = &[
     ("打开二维码", "Open QR code"),
     ("扫码尚未完成，请重试。", "Scan not completed yet; please try again."),
     ("扫码连接账号，并绑定到项目。", "Scan to connect an account and bind it to a project."),
-    ("技能、插件与连接器来源及缓存。", "Skill, plugin and connector sources and cache."),
     ("技能在磁盘上的位置，只读。", "Location of the skill on disk (read-only)."),
     ("技能正文，支持 Markdown。", "Skill instructions (Markdown supported)."),
     ("技能运行时可以调用的内置工具 ID。", "Built-in tool IDs the skill may call at runtime."),
@@ -1505,7 +1460,6 @@ const EN: &[(&str, &str)] = &[
     ("还原", "Revert"),
     ("还没有市场来源，点击右上角“添加来源”。", "No market sources yet; use \"Add source\" in the top right."),
     ("还没有微信账号，扫码添加后可绑定项目。", "No WeChat accounts yet; scan to add one, then bind it to a project."),
-    ("远程连接、TLS 与设备配对。", "Remote connections, TLS and device pairing."),
     ("连接失败: {error}", "Connection failed: {error}"),
     ("连接设置", "Connection settings"),
     ("连接错误: {error}", "Connection error: {error}"),
@@ -1515,9 +1469,6 @@ const EN: &[(&str, &str)] = &[
     ("选择提供商", "Select provider"),
     ("选择渠道消息使用的主 Agent、模型和项目。", "Primary agent, model and project for channel messages."),
     ("通过远程 Hub 访问此 Work 实例。", "Access this Work instance through a remote Hub."),
-    ("配置 QQ 机器人、群聊策略与消息路由。", "Configure QQ bot, group policies and message routing."),
-    ("配置企业微信机器人、WebSocket 与消息路由。", "Configure WeCom bot, WebSocket and message routing."),
-    ("配置飞书或 Lark 应用与消息路由。", "Configure Feishu or Lark app and message routing."),
     ("重命名会话", "Rename session"),
     ("重命名项目", "Rename project"),
     ("重新读取状态", "Reload status"),

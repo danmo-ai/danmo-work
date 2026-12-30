@@ -85,7 +85,6 @@ impl WorkbenchModule {
                 ctx.theme,
                 Module::Workbench.icon(),
                 t!("工作台"),
-                "",
                 |ui| {
                     if crate::widgets::page_action(t!("刷新")).show(ui).clicked() {
                         refresh = true;

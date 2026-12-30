@@ -65,7 +65,6 @@ impl AutomationsModule {
             theme,
             Module::Automations.icon(),
             crate::i18n::tr("自动化"),
-            crate::i18n::tr("定时、事件或 Webhook 触发一次 Agent 任务。"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)

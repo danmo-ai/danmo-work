@@ -151,7 +151,6 @@ impl SkillsModule {
             theme,
             Module::Skills.icon(),
             crate::i18n::tr("技能库"),
-            crate::i18n::tr("用 SKILL.md 教 Agent 新的做事方法；内置技能只读，用户技能可编辑。"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)
