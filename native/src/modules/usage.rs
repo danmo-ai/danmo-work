@@ -39,7 +39,6 @@ impl UsageModule {
             theme,
             Module::Usage.icon(),
             crate::i18n::tr("用量"),
-            crate::i18n::tr("按项目 / 会话 / 模型 / Agent 累加的 API token（不含费用）"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)

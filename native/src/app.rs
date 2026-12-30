@@ -10007,7 +10007,6 @@ impl NativeApp {
             theme,
             Icon::Sliders,
             t!("设置"),
-            t!("提供商、模型、渠道与外观；密钥只保存在后端。"),
             |ui| {
                 if crate::widgets::page_action(t!("刷新")).show(ui).clicked() {
                     refresh = true;
@@ -10109,7 +10108,7 @@ impl NativeApp {
         }
     }
     fn settings_about(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("关于"), t!("连接状态、版本与更新。"));
+        crate::modules::pane_title(ui, theme, t!("关于"));
         crate::modules::section(ui, theme, t!("连接"), "", |ui| {
             crate::modules::info_row(ui, theme, t!("后端"), self.api.base());
             ui.add_space(8.0);
@@ -10223,22 +10222,16 @@ impl NativeApp {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let save_busy =
             self.search_saving || (self.network && self.search_form.provider.is_empty());
-        crate::modules::pane_title_action(
-            ui,
-            theme,
-            t!("联网搜索"),
-            t!("搜索服务用于 web_search / web_fetch；配置后会替换内置的免费搜索。"),
-            |ui| {
-                if Button::primary(t!("保存"))
-                    .enabled(!save_busy)
-                    .loading(self.search_saving)
-                    .show(ui)
-                    .clicked()
-                {
-                    save = true;
-                }
-            },
-        );
+        crate::modules::pane_title_action(ui, theme, t!("联网搜索"), |ui| {
+            if Button::primary(t!("保存"))
+                .enabled(!save_busy)
+                .loading(self.search_saving)
+                .show(ui)
+                .clicked()
+            {
+                save = true;
+            }
+        });
         if self.network {
             let api = self.api.clone();
             let ctx = self.ctx.clone();
@@ -10460,22 +10453,16 @@ impl NativeApp {
         let mut save =
             ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let save_busy = self.runtime_saving || (self.network && !self.runtime_loaded);
-        crate::modules::pane_title_action(
-            ui,
-            theme,
-            t!("运行时"),
-            t!("配置 Turn 循环、团队协作、沙箱、浏览器、桌面控制与上下文压缩。"),
-            |ui| {
-                if Button::primary(t!("保存"))
-                    .enabled(!save_busy)
-                    .loading(self.runtime_saving)
-                    .show(ui)
-                    .clicked()
-                {
-                    save = true;
-                }
-            },
-        );
+        crate::modules::pane_title_action(ui, theme, t!("运行时"), |ui| {
+            if Button::primary(t!("保存"))
+                .enabled(!save_busy)
+                .loading(self.runtime_saving)
+                .show(ui)
+                .clicked()
+            {
+                save = true;
+            }
+        });
         if self.network {
             let api = self.api.clone();
             let ctx = self.ctx.clone();
@@ -11647,21 +11634,15 @@ impl NativeApp {
                 self.provider_delete = None;
             }
         }
-        crate::modules::pane_title_action(
-            ui,
-            theme,
-            t!("提供商"),
-            t!("管理 LLM 提供商与模型列表，已启用的模型将在任务中可用。"),
-            |ui| {
-                if Button::primary(t!("添加提供商"))
-                    .enabled(!self.settings_loading)
-                    .show(ui)
-                    .clicked()
-                {
-                    add = true;
-                }
-            },
-        );
+        crate::modules::pane_title_action(ui, theme, t!("提供商"), |ui| {
+            if Button::primary(t!("添加提供商"))
+                .enabled(!self.settings_loading)
+                .show(ui)
+                .clicked()
+            {
+                add = true;
+            }
+        });
         if let Some(storage) = &self.model_secret_storage {
             let backend = match storage.backend.as_str() {
                 "system-keychain" => t!("系统钥匙串"),
@@ -12518,7 +12499,7 @@ impl NativeApp {
         }
     }
     fn settings_general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        crate::modules::pane_title(ui, theme, t!("外观"), t!("语言、缩放、动效与侧栏。"));
+        crate::modules::pane_title(ui, theme, t!("外观"));
         crate::modules::section(ui, theme, t!("界面"), "", |ui| {
             crate::modules::setting_row(ui, theme, t!("语言"), "", |ui| {
                 let mut locale = crate::i18n::locale();

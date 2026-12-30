@@ -83,7 +83,6 @@ impl AgentsModule {
             theme,
             Module::Workers.icon(),
             crate::i18n::tr("专家团"),
-            crate::i18n::tr("主专家负责协调任务，专家团成员按需召集。"),
             |ui| {
                 if crate::widgets::page_action(crate::i18n::tr("刷新"))
                     .show(ui)

@@ -65,30 +65,24 @@ impl MarketModule {
         let mut save =
             ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let mut add = false;
-        modules::pane_title_action(
-            ui,
-            module.theme,
-            t!("市场"),
-            t!("技能、插件与连接器来源及缓存。"),
-            |ui| {
-                if Button::primary(t!("保存"))
-                    .enabled(!self.saving && self.form.is_some())
-                    .loading(self.saving)
-                    .show(ui)
-                    .clicked()
-                {
-                    save = true;
-                }
-                if Button::new(t!("添加来源"))
-                    .icon(Icon::Plus)
-                    .enabled(self.form.is_some())
-                    .show(ui)
-                    .clicked()
-                {
-                    add = true;
-                }
-            },
-        );
+        modules::pane_title_action(ui, module.theme, t!("市场"), |ui| {
+            if Button::primary(t!("保存"))
+                .enabled(!self.saving && self.form.is_some())
+                .loading(self.saving)
+                .show(ui)
+                .clicked()
+            {
+                save = true;
+            }
+            if Button::new(t!("添加来源"))
+                .icon(Icon::Plus)
+                .enabled(self.form.is_some())
+                .show(ui)
+                .clicked()
+            {
+                add = true;
+            }
+        });
         if let Some(error) = self.error.clone() {
             Notice::danger(t!("市场配置操作失败"))
                 .body(error.as_str())

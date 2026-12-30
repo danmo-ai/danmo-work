@@ -488,7 +488,6 @@ fn page_header(
     theme: &Theme,
     icon: Icon,
     title: &str,
-    description: &str,
     actions: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
@@ -519,38 +518,15 @@ fn page_header(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
     });
-    if !description.is_empty() {
-        ui.add_space(2.0);
-        // Match the title's left edge: icon, the row gap after it,
-        // then the explicit gap before the title.
-        let indent = PAGE_ICON + ui.spacing().item_spacing.x + PAGE_ICON_GAP;
-        ui.horizontal(|ui| {
-            ui.add_space(indent);
-            let desc_width = (ui.available_width() - 220.0).max(120.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(desc_width);
-                ui.set_width(desc_width);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(description)
-                            .font(theme.font_id(TextRole::Caption))
-                            .color(theme.palette.label_secondary),
-                    )
-                    .wrap(),
-                );
-            });
-        });
-    }
 }
 
-/// Page shell for every module: padding, header (icon, title,
-/// description, actions), then the page content.
+/// Page shell for every module: padding, header (icon, title, actions),
+/// then the page content.
 pub fn page_shell(
     ui: &mut egui::Ui,
     theme: &Theme,
     icon: Icon,
     title: &str,
-    description: &str,
     actions: impl FnOnce(&mut egui::Ui),
     content: impl FnOnce(&mut egui::Ui),
 ) {
@@ -563,7 +539,7 @@ pub fn page_shell(
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            page_header(ui, theme, icon, title, description, actions);
+            page_header(ui, theme, icon, title, actions);
             ui.add_space(12.0);
             content(ui);
         });
@@ -575,7 +551,6 @@ pub fn page_shell_split(
     theme: &Theme,
     icon: Icon,
     title: &str,
-    description: &str,
     actions: impl FnOnce(&mut egui::Ui),
     content: impl FnOnce(&mut egui::Ui),
 ) {
@@ -589,7 +564,7 @@ pub fn page_shell_split(
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            page_header(ui, theme, icon, title, description, actions);
+            page_header(ui, theme, icon, title, actions);
         });
     let hairline = ui.max_rect();
     ui.painter().hline(
@@ -973,9 +948,9 @@ pub fn nav_row(
     response
 }
 
-/// Title and description at the top of a detail pane.
-pub fn pane_title(ui: &mut egui::Ui, theme: &Theme, title: &str, description: &str) {
-    pane_title_action(ui, theme, title, description, |_| {});
+/// Title at the top of a detail pane.
+pub fn pane_title(ui: &mut egui::Ui, theme: &Theme, title: &str) {
+    pane_title_action(ui, theme, title, |_| {});
 }
 
 /// Detail pane title with its page-level primary action aligned to the right.
@@ -983,7 +958,6 @@ pub fn pane_title_action(
     ui: &mut egui::Ui,
     theme: &Theme,
     title: &str,
-    description: &str,
     action: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
@@ -1007,17 +981,6 @@ pub fn pane_title_action(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
     });
-    if !description.is_empty() {
-        ui.add_space(2.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(description)
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                    .color(theme.palette.label_tertiary),
-            )
-            .wrap(),
-        );
-    }
     ui.add_space(12.0);
 }
 /// A settings row whose control is a switch, right-aligned. Returns `true`
