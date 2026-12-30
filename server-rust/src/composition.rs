@@ -8,7 +8,7 @@ use crate::{
     model_catalog::ModelCatalog,
     model_provider::{SecretResolver, WorkRunProviderFactory},
     model_settings::{FileModelSettingsStore, ModelSettingsManager},
-    secrets::WorkSecretResolver,
+    secrets::{WorkSecretResolver, WorkSecretStore},
     skills::WorkSkillProvider,
 };
 
@@ -68,6 +68,13 @@ pub fn build_embedded_agent(
 pub fn build_embedded_composition(
     config: &CompositionConfig,
 ) -> Result<EmbeddedComposition, Box<dyn std::error::Error>> {
+    build_embedded_composition_with_store(config, WorkSecretStore::new(&config.work_db_path))
+}
+
+pub fn build_embedded_composition_with_store(
+    config: &CompositionConfig,
+    secret_store: WorkSecretStore,
+) -> Result<EmbeddedComposition, Box<dyn std::error::Error>> {
     let catalog = match &config.models_dev_base_url {
         Some(base) => ModelCatalog::with_base_url(
             config.data_dir.join("model-catalog"),
@@ -86,7 +93,7 @@ pub fn build_embedded_composition(
         )?),
         catalog.clone(),
     ));
-    let secrets: Arc<dyn SecretResolver> = Arc::new(WorkSecretResolver::new(&config.work_db_path));
+    let secrets: Arc<dyn SecretResolver> = Arc::new(WorkSecretResolver::from_store(secret_store));
     let providers = Arc::new(WorkRunProviderFactory::new(
         settings.clone(),
         secrets.clone(),

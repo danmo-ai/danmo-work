@@ -2,7 +2,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use crate::model_provider::SecretResolver;
@@ -21,9 +21,10 @@ pub struct WorkSecretResolver {
 }
 impl WorkSecretResolver {
     pub fn new(db_path: impl Into<PathBuf>) -> Self {
-        Self {
-            store: WorkSecretStore::new(db_path),
-        }
+        Self::from_store(WorkSecretStore::new(db_path))
+    }
+    pub fn from_store(store: WorkSecretStore) -> Self {
+        Self { store }
     }
     pub fn resolve_sync(&self, secret_ref: &str) -> Result<String, AgentError> {
         if secret_ref.trim().is_empty() {
@@ -66,6 +67,8 @@ const SECRET_KEY_LEN: usize = 32;
 const SECRET_V2_MAGIC: &[u8; 4] = b"DWK2";
 const KEYCHAIN_SERVICE: &str = "work.danmo.secrets";
 static SECRET_KEY_FILE_LOCK: Mutex<()> = Mutex::new(());
+type ProcessMasterKeyCache = Vec<(PathBuf, &'static str, ActiveMasterKey)>;
+static PROCESS_MASTER_KEYS: OnceLock<Mutex<ProcessMasterKeyCache>> = OnceLock::new();
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretStoreError {
@@ -119,6 +122,19 @@ impl MasterKeyManager {
     }
 
     fn active(&self) -> Result<ActiveMasterKey, SecretStoreError> {
+        self.active_with_policy(false)
+    }
+
+    /// Settings and startup may retry a previously unavailable system keychain.
+    /// Composer sends and other hot-path secret reads keep using the cached key.
+    fn refresh_preferred(&self) -> Result<ActiveMasterKey, SecretStoreError> {
+        self.active_with_policy(true)
+    }
+
+    fn active_with_policy(
+        &self,
+        retry_fallback: bool,
+    ) -> Result<ActiveMasterKey, SecretStoreError> {
         if let Some(key) = configured_secret_key() {
             return Ok(ActiveMasterKey {
                 key: Zeroizing::new(key),
@@ -126,13 +142,10 @@ impl MasterKeyManager {
                 fallback: false,
             });
         }
-        if let Some(key) = self
-            .cached
-            .lock()
-            .map_err(|_| SecretStoreError::Crypto("master key cache lock is poisoned".into()))?
-            .clone()
-        {
-            return Ok(key);
+        if let Some(key) = self.cached_key()? {
+            if !(retry_fallback && key.fallback) {
+                return Ok(key);
+            }
         }
 
         match &self.backend {
@@ -146,49 +159,81 @@ impl MasterKeyManager {
                 self.cache(active.clone())?;
                 Ok(active)
             }
-            MasterKeyBackend::System => match load_or_create_system_key(&self.db_path) {
-                Ok(key) => {
-                    let active = ActiveMasterKey {
-                        key: Zeroizing::new(key),
-                        backend: "system-keychain",
-                        fallback: false,
-                    };
-                    self.cache(active.clone())?;
-                    Ok(active)
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        error = %error,
-                        "system keychain unavailable; using the local encrypted-secret key file"
-                    );
-                    // Do not cache a fallback: a temporarily locked/unavailable keychain
-                    // must be retried on the next access.
-                    Ok(ActiveMasterKey {
-                        key: Zeroizing::new(load_or_create_persistent_key(&self.db_path)?),
-                        backend: "local-file",
-                        fallback: true,
-                    })
-                }
-            },
+            MasterKeyBackend::System => self.load_system_or_fallback(load_or_create_system_key),
             #[cfg(test)]
             MasterKeyBackend::Mock(keychain) => {
-                match load_or_create_mock_key(&self.db_path, keychain) {
-                    Ok(key) => Ok(ActiveMasterKey {
-                        key: Zeroizing::new(key),
-                        backend: "system-keychain",
-                        fallback: false,
-                    }),
-                    Err(_) => Ok(ActiveMasterKey {
-                        key: Zeroizing::new(load_or_create_persistent_key(&self.db_path)?),
-                        backend: "local-file",
-                        fallback: true,
-                    }),
-                }
+                let keychain = keychain.clone();
+                self.load_system_or_fallback(move |db_path| {
+                    load_or_create_mock_key(db_path, &keychain)
+                })
             }
         }
     }
 
+    fn load_system_or_fallback(
+        &self,
+        load_system: impl FnOnce(&Path) -> Result<[u8; SECRET_KEY_LEN], SecretStoreError>,
+    ) -> Result<ActiveMasterKey, SecretStoreError> {
+        match load_system(&self.db_path) {
+            Ok(key) => {
+                let active = ActiveMasterKey {
+                    key: Zeroizing::new(key),
+                    backend: "system-keychain",
+                    fallback: false,
+                };
+                self.cache(active.clone())?;
+                Ok(active)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "system keychain unavailable; using the local encrypted-secret key file"
+                );
+                let active = ActiveMasterKey {
+                    key: Zeroizing::new(load_or_create_persistent_key(&self.db_path)?),
+                    backend: "local-file",
+                    fallback: true,
+                };
+                // Cache the fallback so a locked keychain is not prompted again
+                // on every composer send. Settings refresh and decrypt failure
+                // still retry the preferred backend.
+                self.cache(active.clone())?;
+                Ok(active)
+            }
+        }
+    }
+
+    fn cached_key(&self) -> Result<Option<ActiveMasterKey>, SecretStoreError> {
+        if let Some(key) = self
+            .cached
+            .lock()
+            .map_err(|_| SecretStoreError::Crypto("master key cache lock is poisoned".into()))?
+            .clone()
+        {
+            return Ok(Some(key));
+        }
+        if let Some(key) = process_cached_key(&self.db_path, self.backend_tag())? {
+            self.cache_local(key.clone())?;
+            return Ok(Some(key));
+        }
+        Ok(None)
+    }
+
     fn cache(&self, key: ActiveMasterKey) -> Result<(), SecretStoreError> {
+        self.cache_local(key.clone())?;
+        store_process_cached_key(&self.db_path, self.backend_tag(), key)
+    }
+
+    fn backend_tag(&self) -> &'static str {
+        match self.backend {
+            MasterKeyBackend::File => "file",
+            MasterKeyBackend::System => "system",
+            #[cfg(test)]
+            MasterKeyBackend::Mock(_) => "mock",
+        }
+    }
+
+    fn cache_local(&self, key: ActiveMasterKey) -> Result<(), SecretStoreError> {
         *self
             .cached
             .lock()
@@ -196,6 +241,64 @@ impl MasterKeyManager {
             Some(key);
         Ok(())
     }
+}
+
+fn process_master_keys() -> &'static Mutex<ProcessMasterKeyCache> {
+    PROCESS_MASTER_KEYS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn stable_db_path(db_path: &Path) -> PathBuf {
+    if let Ok(canonical) = db_path.canonicalize() {
+        return canonical;
+    }
+    let absolute = if db_path.is_absolute() {
+        db_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(db_path)
+    };
+    match (absolute.parent(), absolute.file_name()) {
+        (Some(parent), Some(name)) => parent
+            .canonicalize()
+            .map(|canonical| canonical.join(name))
+            .unwrap_or(absolute),
+        _ => absolute,
+    }
+}
+
+fn process_cached_key(
+    db_path: &Path,
+    backend: &str,
+) -> Result<Option<ActiveMasterKey>, SecretStoreError> {
+    let path = stable_db_path(db_path);
+    let keys = process_master_keys().lock().map_err(|_| {
+        SecretStoreError::Crypto("process master key cache lock is poisoned".into())
+    })?;
+    Ok(keys
+        .iter()
+        .find(|(cached_path, cached_backend, _)| cached_path == &path && *cached_backend == backend)
+        .map(|(_, _, key)| key.clone()))
+}
+
+fn store_process_cached_key(
+    db_path: &Path,
+    backend: &'static str,
+    key: ActiveMasterKey,
+) -> Result<(), SecretStoreError> {
+    let path = stable_db_path(db_path);
+    let mut keys = process_master_keys().lock().map_err(|_| {
+        SecretStoreError::Crypto("process master key cache lock is poisoned".into())
+    })?;
+    if let Some((_, _, cached)) = keys
+        .iter_mut()
+        .find(|(cached_path, cached_backend, _)| cached_path == &path && *cached_backend == backend)
+    {
+        *cached = key;
+    } else {
+        keys.push((path, backend, key));
+    }
+    Ok(())
 }
 
 /// AES-256-GCM secrets in work.db. Version 2 binds every ciphertext to its
@@ -254,7 +357,7 @@ impl WorkSecretStore {
     }
 
     pub fn storage_status(&self) -> Result<WorkSecretStorageStatus, SecretStoreError> {
-        let active = self.master_keys.active()?;
+        let active = self.master_keys.refresh_preferred()?;
         let conn = self.open()?;
         let mut statement = conn.prepare("SELECT value FROM secrets")?;
         let encoded = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -322,6 +425,16 @@ impl WorkSecretStore {
             match decrypt_raw_secret_v2(&raw, &active.key, key) {
                 Ok(secret) => return Ok(secret),
                 Err(error) => {
+                    if active.fallback {
+                        if let Ok(preferred) = self.master_keys.refresh_preferred() {
+                            if preferred.key.as_slice() != active.key.as_slice() {
+                                if let Ok(secret) = decrypt_raw_secret_v2(&raw, &preferred.key, key)
+                                {
+                                    return Ok(secret);
+                                }
+                            }
+                        }
+                    }
                     let Some(file_key) = read_persistent_key(&self.db_path)? else {
                         return Err(error);
                     };
@@ -698,7 +811,8 @@ fn decrypt_raw_secret_v2(
 #[derive(Default)]
 struct MockKeychain {
     key: Mutex<Option<[u8; SECRET_KEY_LEN]>>,
-    unavailable: bool,
+    unavailable: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -706,7 +820,13 @@ fn load_or_create_mock_key(
     _db_path: &Path,
     keychain: &MockKeychain,
 ) -> Result<[u8; SECRET_KEY_LEN], SecretStoreError> {
-    if keychain.unavailable {
+    keychain
+        .reads
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if keychain
+        .unavailable
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         return Err(SecretStoreError::Crypto("mock keychain unavailable".into()));
     }
     let mut stored = keychain.key.lock().unwrap();
@@ -778,7 +898,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("work.db");
         let keychain = Arc::new(MockKeychain {
-            unavailable: true,
+            unavailable: std::sync::atomic::AtomicBool::new(true),
             ..Default::default()
         });
         let store = WorkSecretStore::with_mock_keychain(path.clone(), keychain);
@@ -788,6 +908,101 @@ mod tests {
         let status = store.storage_status().unwrap();
         assert_eq!(status.backend, "local-file");
         assert!(status.fallback);
+    }
+
+    #[test]
+    fn cached_system_keychain_is_read_once_across_secret_accesses() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("work.db");
+        let keychain = Arc::new(MockKeychain::default());
+        let store = WorkSecretStore::with_mock_keychain(path.clone(), keychain.clone());
+        store.put("provider", "secret").unwrap();
+        assert_eq!(store.get("provider").unwrap().as_deref(), Some("secret"));
+        assert_eq!(store.get("provider").unwrap().as_deref(), Some("secret"));
+        let other = WorkSecretStore::with_mock_keychain(path, keychain.clone());
+        assert_eq!(other.get("provider").unwrap().as_deref(), Some("secret"));
+        assert_eq!(
+            keychain.reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "composer sends must reuse the process master key"
+        );
+    }
+
+    #[test]
+    fn fallback_master_key_is_cached_until_settings_refresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("work.db");
+        let keychain = Arc::new(MockKeychain {
+            unavailable: std::sync::atomic::AtomicBool::new(true),
+            ..Default::default()
+        });
+        let store = WorkSecretStore::with_mock_keychain(path.clone(), keychain.clone());
+        store.put("provider", "secret").unwrap();
+        assert_eq!(store.get("provider").unwrap().as_deref(), Some("secret"));
+        assert_eq!(store.get("provider").unwrap().as_deref(), Some("secret"));
+        assert_eq!(
+            keychain.reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a locked keychain must not be retried on every secret read"
+        );
+
+        keychain
+            .unavailable
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(store.get("provider").unwrap().as_deref(), Some("secret"));
+        assert_eq!(
+            keychain.reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "hot-path reads keep the cached fallback key"
+        );
+
+        let status = store.storage_status().unwrap();
+        assert_eq!(status.backend, "system-keychain");
+        assert!(!status.fallback);
+        assert_eq!(keychain.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(store.get("provider").unwrap().as_deref(), Some("secret"));
+        let active = store.master_keys.active().unwrap();
+        let raw = STANDARD
+            .decode(store.backup("provider").unwrap().encoded.unwrap())
+            .unwrap();
+        assert_eq!(
+            decrypt_raw_secret_v2(&raw, &active.key, "provider").unwrap(),
+            "secret"
+        );
+    }
+
+    #[test]
+    fn decrypt_retries_keychain_when_fallback_cannot_open_ciphertext() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("work.db");
+        let keychain = Arc::new(MockKeychain::default());
+        let writer = WorkSecretStore::with_mock_keychain(path.clone(), keychain.clone());
+        writer.put("provider", "secret").unwrap();
+        let encoded = writer.backup("provider").unwrap().encoded.unwrap();
+
+        // Simulate a new process that starts while the keychain is locked:
+        // the cached system key is gone, and the first read falls back.
+        let cache_path = stable_db_path(&path);
+        process_master_keys()
+            .lock()
+            .unwrap()
+            .retain(|(cached_path, backend, _)| {
+                !(cached_path == &cache_path && *backend == "mock")
+            });
+        keychain
+            .unavailable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let reader = WorkSecretStore::with_mock_keychain(path, keychain.clone());
+        assert!(reader.get("provider").is_err());
+
+        keychain
+            .unavailable
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(reader.get("provider").unwrap().as_deref(), Some("secret"));
+        assert_eq!(
+            reader.backup("provider").unwrap().encoded.as_deref(),
+            Some(encoded.as_str())
+        );
     }
 
     #[test]
