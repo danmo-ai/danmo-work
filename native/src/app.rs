@@ -7927,14 +7927,6 @@ impl NativeApp {
         });
     }
 
-    fn download_turn_log(&mut self) {
-        let Some(turn) = self.turns.last().map(|turn| turn.id.clone()) else {
-            self.toasts.danger(&self.ctx, t!("没有可下载的回合"));
-            return;
-        };
-        self.download_turn_log_for(turn);
-    }
-
     fn download_turn_log_for(&mut self, turn: String) {
         let Some(session) = self.selected.clone() else {
             return;
@@ -8461,11 +8453,6 @@ impl NativeApp {
                             .clicked()
                         {
                             self.download_session_export(session.id.clone());
-                        }
-                        if menu_item(ui, t!("下载回合日志"), Some(Icon::Download), None, true)
-                            .clicked()
-                        {
-                            self.download_turn_log();
                         }
                         menu_separator(ui);
                         if menu_item(ui, t!("创建快照"), Some(Icon::Check), None, true).clicked()
