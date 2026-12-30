@@ -435,7 +435,6 @@ enum FileUiAction {
 enum Loaded {
     Environment(crate::api::EnvironmentStatusDto),
     Sessions {
-        archived: bool,
         sessions: Vec<SessionDto>,
         projects: Vec<ProjectDto>,
         activity: Vec<ActivityDto>,
@@ -671,7 +670,6 @@ pub struct NativeApp {
     traj_zoom: f32,
     traj_expanded: HashSet<i64>,
     sidebar_filter: String,
-    show_archived_sessions: bool,
     rail_collapsed: bool,
     /// Collapse clicks land after the rail is drawn, so the toggle applies
     /// before the next layout instead of fighting this frame's rail state.
@@ -994,7 +992,6 @@ impl NativeApp {
             traj_zoom: 1.0,
             traj_expanded: HashSet::new(),
             sidebar_filter: String::new(),
-            show_archived_sessions: false,
             rail_collapsed: false,
             rail_toggle_requested: false,
             rail_keep_open: false,
@@ -1919,15 +1916,9 @@ impl NativeApp {
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        let archived = self.show_archived_sessions;
         std::thread::spawn(move || {
-            let message = match if archived {
-                api.sessions_by_archive(true)
-            } else {
-                api.sessions()
-            } {
+            let message = match api.sessions() {
                 Ok(sessions) => Loaded::Sessions {
-                    archived,
                     sessions,
                     projects: api.projects().unwrap_or_default(),
                     activity: api.activity().unwrap_or_default(),
@@ -2935,7 +2926,6 @@ impl NativeApp {
         while let Ok(message) = self.rx.try_recv() {
             match message {
                 Loaded::Sessions {
-                    archived,
                     sessions,
                     projects,
                     activity,
@@ -2943,10 +2933,6 @@ impl NativeApp {
                     models,
                 } => {
                     self.loading_sessions = false;
-                    if archived != self.show_archived_sessions {
-                        self.refresh_sessions();
-                        continue;
-                    }
                     let recovered =
                         self.sessions_retry_at.take().is_some() || self.sessions_retry_count > 0;
                     self.sessions_retry_count = 0;
@@ -3008,7 +2994,6 @@ impl NativeApp {
                     }
                 }
                 Loaded::Created { session } => {
-                    self.show_archived_sessions = false;
                     self.sending = false;
                     self.compose_busy = false;
                     self.compose_open = false;
@@ -4918,31 +4903,13 @@ impl NativeApp {
                             {
                                 new_session_request = Some(None);
                             }
-                            if rail_action_row(ui, &theme, Icon::Folder, t!("新建项目"), false)
+                            if rail_action_row(ui, &theme, Icon::Plus, t!("新建项目"), false)
                                 .clicked()
                             {
                                 new_project_click = true;
                             }
                             if new_project_click {
                                 new_project_request = true;
-                            }
-                            if self.network
-                                && !self.loading_sessions
-                                && rail_action_row(
-                                    ui,
-                                    &theme,
-                                    Icon::Folder,
-                                    t!("已归档会话"),
-                                    self.show_archived_sessions,
-                                )
-                                .clicked()
-                            {
-                                self.show_archived_sessions = !self.show_archived_sessions;
-                                self.sessions.clear();
-                                self.compose_open = false;
-                                self.selected = None;
-                                self.open_module(Module::Sessions);
-                                self.refresh_sessions();
                             }
                             ui.add_space(theme.spacing.xs);
 
@@ -4960,37 +4927,11 @@ impl NativeApp {
                                             ui.add_space(theme.spacing.xxs);
                                         }
                                     } else if self.sessions.is_empty() {
-                                        if self.show_archived_sessions {
-                                            ui.add_space(28.0);
-                                            ui.vertical_centered(|ui| {
-                                                ui.label(
-                                                    RichText::new(t!("没有已归档的会话"))
-                                                        .font(theme.font_id(TextRole::Nav))
-                                                        .color(palette.label_secondary),
-                                                );
-                                                ui.add_space(2.0);
-                                                ui.label(
-                                                    RichText::new(t!("归档的会话会显示在这里"))
-                                                        .font(theme.font_id(TextRole::Caption))
-                                                        .color(palette.label_tertiary),
-                                                );
-                                                ui.add_space(8.0);
-                                                if Button::new(t!("刷新"))
-                                                    .variant(ButtonVariant::Ghost)
-                                                    .size(ControlSize::Small)
-                                                    .show(ui)
-                                                    .clicked()
-                                                {
-                                                    self.refresh_sessions();
-                                                }
-                                            });
-                                        } else {
-                                            Notice::warning(t!("还没有会话"))
-                                                .body(t!("先创建一个会话。"))
-                                                .show(ui);
-                                            if Button::primary(t!("刷新")).show(ui).clicked() {
-                                                self.refresh_sessions();
-                                            }
+                                        Notice::warning(t!("还没有会话"))
+                                            .body(t!("先创建一个会话。"))
+                                            .show(ui);
+                                        if Button::primary(t!("刷新")).show(ui).clicked() {
+                                            self.refresh_sessions();
                                         }
                                     } else {
                                         let filter = self.sidebar_filter.trim().to_lowercase();
@@ -5311,11 +5252,7 @@ impl NativeApp {
                                                                 }
                                                                 if menu_item(
                                                                     ui,
-                                                                    if self.show_archived_sessions {
-                                                                        t!("取消归档")
-                                                                    } else {
-                                                                        t!("归档会话")
-                                                                    },
+                                                                    t!("归档会话"),
                                                                     Some(Icon::Folder),
                                                                     None,
                                                                     true,
@@ -5472,10 +5409,7 @@ impl NativeApp {
                                             self.session_rename = Some((id, title));
                                         }
                                         if let Some(id) = archive_request {
-                                            self.set_session_archived(
-                                                id,
-                                                !self.show_archived_sessions,
-                                            );
+                                            self.set_session_archived(id, true);
                                         }
                                         if let Some((id, title)) = delete_session_request {
                                             self.delete_target =
@@ -20374,7 +20308,6 @@ mod app_tests {
         };
         app.tx
             .send(Loaded::Sessions {
-                archived: false,
                 sessions: app.sessions.clone(),
                 projects: app.projects.clone(),
                 activity: Vec::new(),
@@ -20388,7 +20321,6 @@ mod app_tests {
 
         app.tx
             .send(Loaded::Sessions {
-                archived: false,
                 sessions: app.sessions.clone(),
                 projects: app.projects.clone(),
                 activity: Vec::new(),
