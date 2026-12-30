@@ -379,6 +379,16 @@ legacy",
         assert!(!data_dir.join("skills/sheet-writing").exists());
         assert!(data_dir.join(".builtin_version").is_file());
         assert!(work_home.join("plugins/browser/plugin.json").is_file());
+        assert!(work_home
+            .join("plugins/security-reviewer/ai.danmo.work/experts/security-reviewer.md")
+            .is_file());
+        assert!(work_home
+            .join("plugins/security-reviewer/skills/security-review/SKILL.md")
+            .is_file());
+        let skills = crate::skill_library::SkillManager::new(&data_dir);
+        let security_review = skills.get("security-review").unwrap();
+        assert_eq!(security_review.name, "security-review");
+        assert!(security_review.body.contains("Evidence standard"));
         assert!(!work_home.join("plugins/document").exists());
         let installed: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(work_home.join("plugins/installed.json")).unwrap(),
@@ -386,6 +396,11 @@ legacy",
         .unwrap();
         assert_eq!(installed["plugins"]["browser"]["builtin"], true);
         assert_eq!(installed["plugins"]["browser"]["marketSource"], "builtin");
+        assert_eq!(installed["plugins"]["security-reviewer"]["builtin"], true);
+        assert_eq!(
+            installed["plugins"]["security-reviewer"]["marketSource"],
+            "builtin"
+        );
         assert!(installed["plugins"].get("document").is_none());
         assert!(installed["plugins"].get("novel").is_none());
         // Second sync is hash-gated and preserves installed records.

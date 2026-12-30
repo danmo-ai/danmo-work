@@ -618,6 +618,44 @@ mod tests {
     }
 
     #[test]
+    fn security_reviewer_has_only_project_read_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new(temp.path());
+        let agent = parse_agent_markdown(include_str!(
+            "../resources/plugins/security-reviewer/ai.danmo.work/experts/security-reviewer.md"
+        ))
+        .unwrap();
+        assert_eq!(agent.id, "security-reviewer");
+        assert_eq!(agent.mode, "subagent");
+        assert_eq!(agent.category, "coding");
+        assert_eq!(agent.steps, 50);
+        assert_eq!(agent.skill_ids, Some(vec!["security-review".into()]));
+        assert!(!agent.can_delegate);
+        assert!(agent.mcp_servers.is_empty());
+        assert!(agent.knowledge_ids.as_deref().unwrap_or(&[]).is_empty());
+
+        let available: Vec<String> = [
+            "read_file",
+            "grep",
+            "glob",
+            "write",
+            "edit",
+            "apply_patch",
+            "file_op",
+            "exec_shell",
+            "web_search",
+            "http_request",
+            "delegate_agent",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            manager.tool_grants(&agent, &available),
+            vec!["read_file", "grep", "glob"]
+        );
+    }
+
+    #[test]
     fn office_tools_are_granted_only_to_the_office_expert() {
         let temp = tempfile::tempdir().unwrap();
         let manager = AgentManager::new(temp.path());

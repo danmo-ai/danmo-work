@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "security-reviewer",
+  "version": "1.0.0",
+  "description": "Read-only application security code review expert with evidence-first, cross-file analysis.",
+  "author": { "name": "Danmo" },
+  "license": "MIT",
+  "keywords": ["security", "code-review", "appsec", "expert", "builtin"]
+}

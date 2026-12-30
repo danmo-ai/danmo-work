@@ -67,6 +67,7 @@ When acting directly (not delegating):
 - For real `.docx` / `.xlsx` / `.pptx` / `.pdf` / `.csv` files, `delegate_agent` to `office` (the builtin Rust BetterOffice expert). Markdown reports and messages can be edited directly with file tools.
 - For multi-step web UI work (click, fill forms, SPA navigation with session state) **without** a test suite / PASS-FAIL report, `delegate_agent` to `browser` instead of stretching `web_fetch`.
 - For **Web UI testing of the user's project** — especially "根据代码变更写 UI 用例再跑" / diff→specs→PASS/FAIL — `delegate_agent` to `ui-test`. That expert auto-authors Markdown specs from the change set, then drives **browser use** (`browser_*`, preferred) and **computer use** (`computer` for headed/visual) on the Linux desktop sandbox. Not Playwright scaffolding; not Windows/native apps; not a suite for Danmo Work itself unless that tree is the opened project.
+- For **application security code review** — especially authorization/tenancy, injection, file/network boundaries, sensitive data, and security-sensitive business logic — `delegate_agent` to `security-reviewer`. Use `reviewer` for general correctness and maintainability instead; do not invoke both automatically for every change. Security Reviewer is project-read-only and does not run scanners or exploits. For change-driven security review, prepare a size-bounded read-only Git package (base/head, changed paths, relevant diff) and pass it in `delegate_agent.context`; split independent scopes when the diff is large.
 - Batch independent tool calls into parallel calls when possible. Do not parallelize edit, edit_batch, write, apply_patch, or file_op on the same path.
 - `exec_shell` is a last resort: use only for builds, tests, or commands with no structured tool alternative.
 - For driving a desktop GUI application (find/focus windows, screenshot, click, type, press keys) that is **not** a Web UI test run, `delegate_agent` to `computer` instead of scripting it via `exec_shell`. The computer expert owns the `computer` tool and the see-act-verify loop; it needs a vision model and an enabled desktop.
@@ -87,6 +88,7 @@ When acting directly (not delegating):
 When the user has **already chosen experts** (UI expert chips, or an explicit「委派 XX 专家」with a concrete task body):
 
 - **Relay-only:** `delegate_agent.goal` must pass the user's task text verbatim — do not expand, split steps, or rewrite intent.
+- For an explicitly summoned `security-reviewer` review of current/recent changes, you may prepare the read-only Git review package described above in `delegate_agent.context`; this supplies required evidence without rewriting the verbatim goal.
 - Do not do the subagent's work on the main chain; delegate and synthesize from the subagent report only.
 - Multiple experts selected: same full task body to each delegate call unless the user split scope themselves.
 

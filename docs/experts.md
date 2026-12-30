@@ -72,6 +72,7 @@ delegate_agent(agent_id="<id>", goal="...")
 | 编码 | `implementer` | Implementer | 专家（技能用 home：TDD / debugging） |
 | 编码 | `explorer` | Explorer | 专家 |
 | 编码 | `reviewer` | Reviewer | 专家 |
+| 编码 | `security-reviewer` | Security Reviewer | 专家 + skill；项目只读安全代码审查 |
 | 编码 | `github` | GitHub | 专家 + skill + bound MCP |
 | 调研/自动化 | `researcher` | Researcher | 专家（技能用 home：deep-research） |
 | 调研/自动化 | `browser` | Browser | 专家 + skill + `browser_*` |
@@ -101,6 +102,24 @@ delegate_agent(agent_id="<id>", goal="...")
 详细 SOP 见插件技能 `danmo-novel/SKILL.md`（应用内 `read_skill`）。
 
 ---
+
+## 4a. Security Reviewer 专家（简介）
+
+`security-reviewer` 是**项目只读**的静态应用安全代码审查专家，与通用 `reviewer` 分工：
+
+| 需求 | 专家 |
+|------|------|
+| 正确性、可维护性、性能和基础安全检查 | `reviewer` |
+| 认证授权、租户隔离、注入、文件/网络边界、敏感数据、安全业务逻辑 | `security-reviewer` |
+| 动态扫描、真实漏洞利用、渗透测试 | 不在此专家范围内 |
+
+典型用法：主专家选 **Team**，说「让 Security Reviewer 审查这次改动的安全问题」，或在 `@` 中选中 **Security Reviewer**。
+
+- 专家只有 `read_file` / `grep` / `glob` 项目读取工具，不修改代码、不执行 Shell/扫描器/PoC，也不访问网络。
+- 变更审查由 Team 用只读 Git 准备 base/head、变更文件列表和适度大小的 diff，通过 `delegate_agent.context` 提供；显式召唤时 `goal` 仍保持用户任务原文。
+- 专家读取完整变更文件，并跨文件追踪 Source → 传播/转换 → Sink 或权限决策，确认现有框架防护、可达路径和利用前提。
+- 报告固定为 SUMMARY / SCOPE / FINDINGS / OPEN_QUESTIONS / LIMITATIONS / BLOCKERS；Finding 必须有 `path:line`、严重度、置信度、影响、修复和回归测试建议。
+- 未发现时只表示「本次范围内无可确认问题」，不代表代码整体安全；修复由 Team 另行委派 `implementer`。
 
 ## 4b. UI Test 专家（简介）
 
