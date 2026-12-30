@@ -1388,6 +1388,7 @@ fn rail_create_rows_replace_the_list_board_switch() {
         .query_all_by_role_and_label(egui::Role::Button, "新建项目")
         .next()
         .is_some());
+    assert!(harness.query_all_by_label("已归档会话").next().is_none());
 
     harness
         .get_by_role_and_label(egui::Role::Button, "新建会话")
