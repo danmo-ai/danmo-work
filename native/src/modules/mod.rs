@@ -560,18 +560,12 @@ pub fn page_shell_split(
             left: PAGE_PAD as i8,
             right: PAGE_PAD as i8,
             top: 12,
-            bottom: 8,
+            bottom: 12,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             page_header(ui, theme, icon, title, actions);
         });
-    let hairline = ui.max_rect();
-    ui.painter().hline(
-        hairline.x_range(),
-        ui.cursor().top(),
-        egui::Stroke::new(1.0, theme.palette.border_hairline),
-    );
     content(ui);
 }
 
