@@ -47,6 +47,61 @@ fn preview_native() {
 }
 
 #[test]
+#[ignore = "renders the user-message branch menu"]
+fn preview_message_branch_menu() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..8 {
+        harness.step();
+    }
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/run");
+    std::fs::create_dir_all(&out).unwrap();
+    harness
+        .render()
+        .expect("render timeline")
+        .save(out.join("message-branch-closed.png"))
+        .unwrap();
+    harness.get_by_label("消息操作").click();
+    harness.run_steps(3);
+    harness
+        .render()
+        .expect("render message menu")
+        .save(out.join("message-branch-menu.png"))
+        .unwrap();
+    harness.get_by_label("从此消息分支").click();
+    harness.run_steps(4);
+    harness
+        .render()
+        .expect("render branch toast")
+        .save(out.join("message-branch-created.png"))
+        .unwrap();
+
+    let mut narrow_app: Option<NativeApp> = None;
+    let mut narrow = Harness::builder()
+        .with_size([900.0, 700.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = narrow_app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..8 {
+        narrow.step();
+    }
+    narrow
+        .render()
+        .expect("render narrow timeline")
+        .save(out.join("message-branch-narrow.png"))
+        .unwrap();
+}
+
+#[test]
 #[ignore = "renders context and model timeline system events"]
 fn preview_timeline_system_events() {
     std::env::set_var("DQ_NATIVE_NO_PREFS", "1");

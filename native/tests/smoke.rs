@@ -3160,3 +3160,25 @@ fn office_file_preview_toggles_editing_and_copies_content() {
     harness.run_steps(3);
     assert!(harness.query_all_by_label("撤销").next().is_none());
 }
+
+#[test]
+fn user_message_branch_lives_in_the_message_menu() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    clear_pending(&mut harness);
+    assert!(
+        harness.query_all_by_label("从此消息分支").next().is_none(),
+        "branch action should stay out of the reading flow until the message menu opens"
+    );
+    harness.get_by_label("消息操作").click();
+    harness.run_steps(3);
+    harness.get_by_label("从此消息分支").click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_all_by_label_contains("已创建会话分支")
+            .next()
+            .is_some(),
+        "choosing the menu item should create a branch"
+    );
+}

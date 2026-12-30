@@ -52,6 +52,18 @@ impl<'a> MessageBubble<'a> {
     }
 
     pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+        self.show_with_side(ui, add, |_| {}, false)
+    }
+
+    /// User bubbles can park a compact action immediately left of the bubble.
+    /// Other roles ignore `side` and keep the plain message layout.
+    pub fn show_with_side<R>(
+        self,
+        ui: &mut Ui,
+        add: impl FnOnce(&mut Ui) -> R,
+        side: impl FnOnce(&mut Ui),
+        reserve_side: bool,
+    ) -> egui::InnerResponse<R> {
         let theme = ui.danmo_theme();
         let palette = theme.palette;
         let ratio = self
@@ -61,12 +73,17 @@ impl<'a> MessageBubble<'a> {
             } else {
                 1.0
             });
-        let width = (ui.available_width() * ratio).max(160.0);
+        let side_reserve = if reserve_side && self.role == MessageRole::User {
+            36.0
+        } else {
+            0.0
+        };
+        let width = ((ui.available_width() - side_reserve) * ratio).max(160.0);
 
         match self.role {
             MessageRole::User => {
                 let inner = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    egui::Frame::new()
+                    let bubble = egui::Frame::new()
                         .fill(palette.user_bubble)
                         .corner_radius(CornerRadius {
                             nw: 10,
@@ -80,7 +97,15 @@ impl<'a> MessageBubble<'a> {
                             header(ui, self.author, self.time, true);
                             add(ui)
                         })
-                        .inner
+                        .inner;
+                    if reserve_side {
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(2.0);
+                            side(ui);
+                        });
+                    }
+                    bubble
                 });
                 egui::InnerResponse {
                     inner: inner.inner,
@@ -117,20 +142,36 @@ impl<'a> MessageBubble<'a> {
 
     /// Convenience for plain text content.
     pub fn text(self, ui: &mut Ui, text: &str) -> Response {
+        self.text_with_side(ui, text, |_| {}, false)
+    }
+
+    /// Plain user text with a compact action beside the bubble.
+    pub fn text_with_side(
+        self,
+        ui: &mut Ui,
+        text: &str,
+        side: impl FnOnce(&mut Ui),
+        reserve_side: bool,
+    ) -> Response {
         let role = self.role;
-        self.show(ui, |ui| {
-            let theme = ui.danmo_theme();
-            let color = if role == MessageRole::System {
-                theme.palette.label_secondary
-            } else {
-                theme.palette.label_primary
-            };
-            ui.add(
-                egui::Label::new(rich_text(&theme, TextRole::Body, color, text))
-                    .selectable(true)
-                    .wrap(),
-            )
-        })
+        self.show_with_side(
+            ui,
+            |ui| {
+                let theme = ui.danmo_theme();
+                let color = if role == MessageRole::System {
+                    theme.palette.label_secondary
+                } else {
+                    theme.palette.label_primary
+                };
+                ui.add(
+                    egui::Label::new(rich_text(&theme, TextRole::Body, color, text))
+                        .selectable(true)
+                        .wrap(),
+                )
+            },
+            side,
+            reserve_side,
+        )
         .inner
     }
 }
