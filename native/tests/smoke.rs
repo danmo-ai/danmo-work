@@ -1731,6 +1731,81 @@ fn settings_runtime_groups_and_save() {
 }
 
 #[test]
+fn settings_runtime_image_download_profile_selection() {
+    let (mut harness, app) = harness_with_size([1280.0, 2600.0]);
+    harness.run_steps(4);
+    harness.get_by_label("模块与设置").click();
+    harness.run_steps(2);
+    harness.get_by_label("设置").click();
+    harness.run_steps(4);
+    harness
+        .get_by_role_and_label(egui::Role::Button, "运行时")
+        .click_accesskit();
+    harness.run_steps(3);
+
+    // The bottom environment/image info block is gone.
+    assert!(harness.query_all_by_label("环境状态").next().is_none());
+
+    harness.get_by_label("沙箱").scroll_to_me();
+    harness.run_steps(3);
+
+    // Demo backend is seatbelt; switch to podman to expose container image controls.
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "seatbelt")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("podman").click_accesskit();
+    harness.run_steps(3);
+
+    // Download selection follows the environment profile (cli) by default.
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::ComboBox, "非桌面 (CLI)")
+        .next()
+        .is_some());
+    assert_eq!(
+        app.borrow().as_ref().unwrap().runtime_download_profile(),
+        None
+    );
+
+    // Switching the environment image to desktop carries the download selection along.
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "CLI")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("桌面").click_accesskit();
+    harness.run_steps(3);
+    assert_eq!(
+        harness
+            .query_all_by_role_and_label(egui::Role::ComboBox, "桌面")
+            .count(),
+        2
+    );
+
+    // An explicit download selection overrides the environment profile.
+    harness
+        .get_all_by_role_and_label(egui::Role::ComboBox, "桌面")
+        .last()
+        .expect("download profile select")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("非桌面 (CLI)").click_accesskit();
+    harness.run_steps(3);
+    assert_eq!(
+        app.borrow().as_ref().unwrap().runtime_download_profile(),
+        Some("cli".to_owned())
+    );
+
+    // Download buttons still work for the selected profile.
+    assert_eq!(harness.query_all_by_label_contains("下载镜像包").count(), 2);
+    harness.get_by_label("下载镜像包 arm64").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("镜像包已下载")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("环境状态").next().is_none());
+}
+#[test]
 fn add_image_attachment_then_send() {
     let dir = std::env::temp_dir().join("danmo-native-smoke-attach");
     std::fs::create_dir_all(&dir).unwrap();

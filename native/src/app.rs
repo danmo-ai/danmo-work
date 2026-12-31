@@ -660,6 +660,7 @@ pub struct NativeApp {
     runtime_loaded: bool,
     runtime_status: Remote<serde_json::Value>,
     runtime_downloading: Option<String>,
+    runtime_download_profile: Option<String>,
     channels_module: crate::settings::channels::ChannelsModule,
     market_module: crate::settings::market::MarketModule,
     provider_form: (String, String, String, String),
@@ -975,6 +976,7 @@ impl NativeApp {
             runtime_loaded: false,
             runtime_status: Remote::new(),
             runtime_downloading: None,
+            runtime_download_profile: None,
             channels_module: crate::settings::channels::ChannelsModule::default(),
             market_module: crate::settings::market::MarketModule::default(),
             provider_form: (
@@ -1431,6 +1433,10 @@ impl NativeApp {
 
     pub fn attachment_count(&self) -> usize {
         self.attachments.len()
+    }
+
+    pub fn runtime_download_profile(&self) -> Option<String> {
+        self.runtime_download_profile.clone()
     }
 
     pub fn tab_count(&self) -> usize {
@@ -10560,6 +10566,7 @@ impl NativeApp {
             self.runtime_json = serde_json::Value::Null;
             self.runtime_loaded = false;
             self.runtime_status.reset();
+            self.runtime_download_profile = None;
             self.channels_module.reset();
             self.market_module.reset();
             self.search_saving = false;
@@ -11539,7 +11546,36 @@ impl NativeApp {
                             }
                         });
                     });
-                    let (variants_key, profile) = if profile == "desktop" {
+                    ui.add_space(12.0);
+                    let download_profile = self
+                        .runtime_download_profile
+                        .clone()
+                        .unwrap_or_else(|| profile.clone());
+                    crate::modules::field(
+                        ui,
+                        theme,
+                        t!("镜像包下载"),
+                        t!("选择下载桌面或非桌面容器镜像。"),
+                        |ui| {
+                            let profiles = [
+                                ("cli".to_owned(), t!("非桌面 (CLI)")),
+                                ("desktop".to_owned(), t!("桌面")),
+                            ];
+                            let mut current = download_profile.clone();
+                            if Select::new(
+                                "native-runtime-download-profile",
+                                &mut current,
+                                &profiles,
+                            )
+                            .width(ui.available_width())
+                            .show(ui)
+                            .changed()
+                            {
+                                self.runtime_download_profile = Some(current);
+                            }
+                        },
+                    );
+                    let (variants_key, profile) = if download_profile == "desktop" {
                         ("desktopTarVariants", "desktop")
                     } else {
                         ("tarVariants", "cli")
@@ -11988,7 +12024,6 @@ impl NativeApp {
                 );
             },
         );
-        runtime_status_block(ui, theme, t!("环境状态"), status.get("environment"));
         let body = serde_json::json!({ "runtime": runtime });
         self.runtime_json = runtime;
         if save && !self.runtime_saving {
