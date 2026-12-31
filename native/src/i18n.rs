@@ -1678,6 +1678,7 @@ const EN: &[(&str, &str)] = &[
     ("已连接 · {}", "Connected · {}"),
     ("折叠 {} 条事件", "Fold {} events"),
     ("文件变更 · {} 个文件", "File changes · {} files"),
+    ("查看全部文件变更", "View all file changes"),
     ("是否同时运行「{}」的清理脚本？可能会删除已下载的 CLI/二进制。", "Also run the cleanup script for \"{}\"? This may delete downloaded CLI/binaries."),
     ("显示 {} / {} 行", "Showing {} / {} rows"),
     ("未命名项目 · {}", "Untitled project · {}"),

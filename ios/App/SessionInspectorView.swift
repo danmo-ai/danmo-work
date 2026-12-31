@@ -101,12 +101,17 @@ private struct RemoteDirectoryView: View {
     }
 
     private func icon(for name: String) -> String {
-        switch (name as NSString).pathExtension.lowercased() {
-        case "swift", "rs", "go", "ts", "js", "json", "yaml", "yml": "chevron.left.forwardslash.chevron.right"
-        case "md", "txt": "text.document"
-        case "png", "jpg", "jpeg", "gif", "webp": "photo"
-        default: "doc"
-        }
+        fileIconSymbol(for: name)
+    }
+}
+
+/// Shared file-type symbol for browsers, change lists and turn-end file cards.
+func fileIconSymbol(for name: String) -> String {
+    switch (name as NSString).pathExtension.lowercased() {
+    case "swift", "rs", "go", "ts", "js", "json", "yaml", "yml": "chevron.left.forwardslash.chevron.right"
+    case "md", "txt": "text.document"
+    case "png", "jpg", "jpeg", "gif", "webp": "photo"
+    default: "doc"
     }
 }
 
@@ -117,7 +122,7 @@ private extension HubFileContent {
     }
 }
 
-private struct RemoteFileContentView: View {
+struct RemoteFileContentView: View {
     @EnvironmentObject private var model: AppModel
     let project: HubProject
     let path: String
@@ -263,6 +268,18 @@ private struct SessionChangesView: View {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(change.op, systemImage: "pencil")
+                        if change.op != "delete", let project = model.selectedProject {
+                            let relative = change.projectRelativePath(directory: project.directory)
+                            NavigationLink {
+                                RemoteFileContentView(
+                                    project: project,
+                                    path: relative,
+                                    name: (relative as NSString).lastPathComponent
+                                )
+                            } label: {
+                                Label("查看文件", systemImage: "doc.text.magnifyingglass")
+                            }
+                        }
                         if let diff = change.diff, !diff.isEmpty {
                             CodeBlockView(code: diff, language: "diff")
                         } else {

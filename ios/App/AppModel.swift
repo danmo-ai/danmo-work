@@ -43,6 +43,7 @@ final class AppModel: ObservableObject {
     private var token = ""
     private var drafts: [String: String] = [:]
     private var timelineCache: [String: TimelineSnapshot] = [:]
+    private var sessionFileChanges: [HubFileChange] = []
     private var items: [TimelineItem] = []
     private var streamTask: Task<Void, Never>?
     private var decided: Set<String> = []
@@ -65,6 +66,13 @@ final class AppModel: ObservableObject {
     var client: HubClient? {
         guard let url = try? HubURL.normalize(hubURLText) else { return nil }
         return HubClient(baseURL: url, token: token)
+    }
+
+    /// Deep link / QR pairing: danmowork://pair?hub=...&code=...
+    func handlePairURL(_ url: URL) {
+        guard let link = PairLink.parse(url.absoluteString) else { return }
+        hubURLText = link.hub
+        Task { await pair(code: link.code) }
     }
 
     func pair(code: String) async {
@@ -101,6 +109,7 @@ final class AppModel: ObservableObject {
         timelineCache = [:]
         drafts = [:]
         draft = ""
+        sessionFileChanges = []
     }
 
     func loadProjects() async {
@@ -174,6 +183,7 @@ final class AppModel: ObservableObject {
         items = []
         decided = []
         resolvedAsks = []
+        sessionFileChanges = []
         draft = drafts[session.id] ?? ""
         timeline = timelineCache[session.id] ?? TimelineSnapshot()
         guard let client else { return }
@@ -186,8 +196,23 @@ final class AppModel: ObservableObject {
             error = ""
             startStream(sessionId: session.id)
             await loadPendingMessages()
+            await loadFileChanges()
         } catch {
             handle(error)
+        }
+    }
+
+    /// The turn-end changed-files lists come from the same journal the IM
+    /// channels report; reload once per session and after each turn settles.
+    func loadFileChanges() async {
+        guard let client, let session = selectedSession else { return }
+        do {
+            let changes = try await client.sessionFileChanges(sessionId: session.id)
+            guard session.id == selectedSession?.id else { return }
+            sessionFileChanges = changes
+            publishTimeline()
+        } catch {
+            // Auxiliary data: keep the last known list instead of banner noise.
         }
     }
 
@@ -302,6 +327,7 @@ final class AppModel: ObservableObject {
                     guard !Task.isCancelled, sessionId == self.selectedSession?.id else { return }
                     self.items = refreshed
                     self.publishTimeline()
+                    await self.loadFileChanges()
                 }
             }
         }
@@ -319,12 +345,18 @@ final class AppModel: ObservableObject {
 
     private func publishTimeline() {
         let wasWorking = timeline.working
-        timeline = TimelineProjection.snapshot(items: items, decided: decided, resolvedAsks: resolvedAsks)
+        timeline = TimelineProjection.snapshot(
+            items: items,
+            decided: decided,
+            resolvedAsks: resolvedAsks,
+            fileChanges: TimelineProjection.aggregateFileChanges(sessionFileChanges)
+        )
         if let sessionID = selectedSession?.id { timelineCache[sessionID] = timeline }
         if wasWorking, !timeline.working {
             notice = timeline.pendingApprovals.isEmpty && timeline.pendingAsks.isEmpty
                 ? "任务已更新"
                 : "任务等待你的处理"
+            Task { await loadFileChanges() }
         }
     }
 
@@ -332,9 +364,16 @@ final class AppModel: ObservableObject {
     private func installPreview() {
         paired = true
         let project = HubProject(id: "preview-project", name: "Danmo Work", directory: "/Users/danmo/work")
-        let session = HubSession(id: "preview-session", title: "适配 iPhone Duo", status: "running", projectId: project.id)
+        let now = ISO8601DateFormatter().string(from: .now)
+        let earlier = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(-90_000))
+        let session = HubSession(id: "preview-session", title: "适配 iPhone Duo", status: "running", projectId: project.id, updatedAt: now)
+        let older = HubSession(id: "preview-session-2", title: "整理发布清单", status: "idle", projectId: project.id, updatedAt: earlier)
         projects = [project]
-        sessions = [session]
+        sessions = [session, older]
+        activities = [
+            HubSessionActivity(sessionId: "preview-session", state: "running", runningTurnId: "preview-turn"),
+            HubSessionActivity(sessionId: "preview-session-2", state: "awaiting_approval", pendingApprovalCount: 1),
+        ]
         agents = [
             HubAgent(id: "general", name: "通用 Agent", description: "完整的电脑工作助手", mode: "primary"),
             HubAgent(id: "expert", name: "代码专家", description: "代码审查与修复", mode: "subagent"),
@@ -348,8 +387,11 @@ final class AppModel: ObservableObject {
         selectedEffort = "medium"
         selectedProject = project
         selectedProjectID = project.id
-        selectedSession = session
-        selectedSessionID = session.id
+        // -DanmoPreviewList keeps the session list on screen for visual checks.
+        if !ProcessInfo.processInfo.arguments.contains("-DanmoPreviewList") {
+            selectedSession = session
+            selectedSessionID = session.id
+        }
         timeline = TimelineSnapshot(
             rows: [
                 .message(id: "u1", role: .user, text: "把会话界面适配到 iPhone Duo 的内外屏。"),
@@ -360,6 +402,16 @@ final class AppModel: ObservableObject {
                         callId: "preview-tool", name: "build", description: "验证 iOS 模拟器构建",
                         status: "completed", input: "{\"scheme\":\"Danmo\"}",
                         output: "** BUILD SUCCEEDED **", error: "", cursor: 30
+                    ),
+                ]),
+                .files(id: "files-preview-turn", turnId: "preview-turn", files: [
+                    HubFileChange(
+                        seq: 1, turnId: "preview-turn", callId: "preview-tool", tool: "edit",
+                        path: "ios/App/SessionView.swift", op: "update", bytes: 2048
+                    ),
+                    HubFileChange(
+                        seq: 2, turnId: "preview-turn", callId: "preview-tool", tool: "write",
+                        path: "ios/App/FoldAvoidingSession.swift", op: "create", bytes: 1536
                     ),
                 ]),
                 .approval(

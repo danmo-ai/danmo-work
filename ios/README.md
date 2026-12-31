@@ -11,16 +11,18 @@ open ios/Danmo.xcodeproj
 
 Default Hub is `https://hub.danmo.work`. For a local Hub, enter `http://127.0.0.1:8443`. Pairing tokens remain in Keychain.
 
+Pairing is typing-free: the desktop Hub settings show a **QR code** and a `danmowork://pair?hub=…&code=…` **pairing link** alongside the numeric code. Scan the QR in the app (扫码配对), paste the link (粘贴配对链接), or tap the link on the phone (URL scheme deep link) — hub URL and code are filled and pairing starts automatically. Manual entry still works.
+
 A Debug build launched with `-DanmoPreview` opens a local sample workspace without pairing. The generated Debug configuration defines `DEBUG`, so this also works from `simctl launch`.
 
 ## Mobile workspace
 
 - Projects: create, rename/move, delete, search, browse directories and files.
-- Sessions: first-prompt creation, rename, archive, delete, search, per-session drafts and timeline cache.
+- Sessions: first-prompt creation, rename, archive (swipe or context menu), swipe-to-delete, search, live running/awaiting-approval status with friendly timestamps, per-session drafts and timeline cache.
 - Composer: primary Agent, enabled model, reasoning effort, Plan Mode, multiline text, image-only or text+image turns, on-device image resizing.
 - Active work: pause, resume, stop, retry the latest failed or cancelled root turn, pending-message queue, delete or steer queued messages, in-app completion/waiting notices.
-- Timeline: Markdown, fenced code with copy, selectable messages, thinking, expandable tool input/output/error, structured ask options plus free text, responsive approvals, reconnecting v2 SSE.
-- Session inspector: live plan/todos, project files, image preview, guarded remote text editing, Agent file changes and diffs, usage totals/model breakdown.
+- Timeline: Markdown, fenced code with copy, selectable messages, thinking, expandable tool input/output/error, structured ask options plus free text, responsive approvals, reconnecting v2 SSE, pull-to-refresh, jump-to-latest with an unread-row count, completion haptics, and a turn-end changed-files card (tap to read the file on the PC, tap a deletion for its diff) mirroring the IM channel report.
+- Session inspector: live plan/todos, project files, image preview, guarded remote text editing, Agent file changes and diffs with one-tap file viewing, usage totals/model breakdown.
 - Resource library: cross-session activity, primary agents and experts, skill details, user/project/agent memories with deletion, connection and model information.
 
 Image attachments use the existing inline API contract (PNG/JPEG/WebP/GIF, decoded size at most 10 MiB). No mobile model key or local agent runtime is installed.

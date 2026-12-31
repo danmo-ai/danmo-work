@@ -3397,6 +3397,9 @@ impl NativeApp {
                                     }
                                     self.activity.remove(&id);
                                     self.session_usage.reset();
+                                    // The turn footer lists this turn's changed
+                                    // files; reload them once the turn settles.
+                                    self.file_changes.reset();
                                     if event_kind != "turn.ended" {
                                         self.refresh_sessions();
                                     }
@@ -9915,6 +9918,108 @@ impl NativeApp {
                 }
             }
         });
+        let changes = turn_file_changes(
+            &self.file_changes.value().cloned().unwrap_or_default(),
+            turn_id,
+        );
+        if !changes.is_empty() {
+            self.render_turn_file_changes(ui, theme, turn_id, &changes, actions);
+        }
+    }
+
+    /// Turn-end changed-files list, the desktop counterpart of the IM channel
+    /// final report: every path this turn touched, one click to open it.
+    fn render_turn_file_changes(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        turn_id: &str,
+        changes: &[FileChangeDto],
+        actions: &mut Vec<UiAction>,
+    ) {
+        let title = t!("文件变更 · {} 个文件").replace("{}", &changes.len().to_string());
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(theme.palette.bg_group)
+            .stroke(Stroke::new(1.0, theme.palette.border_subtle))
+            .corner_radius(egui::CornerRadius::same(theme.radius.control))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    Icon::FileText.paint(
+                        ui.painter(),
+                        egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(13.0)),
+                        theme.palette.label_tertiary,
+                    );
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme.font_id(TextRole::Caption))
+                            .color(theme.palette.label_secondary),
+                    );
+                });
+                ui.add_space(4.0);
+                for change in changes.iter().take(8) {
+                    if change.op == "delete" {
+                        // A deleted file has nothing to open; its recorded diff
+                        // stays available behind a fold.
+                        let row_title = format!("{} {}", t!("删除"), change.path);
+                        let row_id = format!("native-turn-file-{}-{}", turn_id, change.path);
+                        Collapse::new(row_id.as_str(), row_title.as_str())
+                            .open(false)
+                            .show(ui, |ui| {
+                                if change.diff.trim().is_empty() {
+                                    ui.label(
+                                        RichText::new(t!("文件已删除"))
+                                            .font(theme.font_id(TextRole::Caption))
+                                            .color(theme.palette.label_tertiary),
+                                    );
+                                    return;
+                                }
+                                let diff = GitDiffDto {
+                                    patch: change.diff.clone(),
+                                    ..Default::default()
+                                };
+                                render_patch(ui, theme, &diff);
+                            });
+                        ui.add_space(2.0);
+                        continue;
+                    }
+                    let (op_label, tone) = match change.op.as_str() {
+                        "create" => (t!("新建"), Tone::Success),
+                        _ => (t!("修改"), Tone::Warning),
+                    };
+                    let response = ListRow::new(change.path.as_str())
+                        .icon(DocumentKind::from_path(&change.path).icon())
+                        .badge(op_label, tone)
+                        .show(ui);
+                    let (add, del) = diff_counts(&change.diff);
+                    let hover = if add + del > 0 {
+                        format!("{} · +{add} -{del}", change.tool)
+                    } else if change.bytes > 0 {
+                        format!("{} · {} B", change.tool, change.bytes)
+                    } else {
+                        change.tool.clone()
+                    };
+                    let response = response.on_hover_text(hover);
+                    if response.clicked() {
+                        actions.push(UiAction::OpenFile {
+                            path: change.path.clone(),
+                        });
+                    }
+                    ui.add_space(2.0);
+                }
+                if changes.len() > 8
+                    && Button::new(t!("查看全部文件变更"))
+                        .variant(ButtonVariant::Link)
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    self.open_right_tab(TAB_INSPECTOR);
+                }
+            });
     }
     fn system_event_row(
         &mut self,
@@ -20635,6 +20740,37 @@ fn parent_file_path(path: &str) -> String {
 /// A tool's path relative to the project directory, which is what the file
 /// endpoints take. Absolute paths inside the project are trimmed; anything
 /// else is passed through and the backend decides.
+/// One turn's file changes aggregated per path in first-touch order: the
+/// latest record wins, and a file created then deleted inside the turn drops
+/// out, matching the checkpoint journal and the IM channel report.
+fn turn_file_changes(changes: &[FileChangeDto], turn_id: &str) -> Vec<FileChangeDto> {
+    let mut order: Vec<String> = Vec::new();
+    let mut latest: HashMap<String, FileChangeDto> = HashMap::new();
+    let mut created: HashSet<String> = HashSet::new();
+    for change in changes.iter().filter(|change| change.turn_id == turn_id) {
+        if change.path.is_empty() {
+            continue;
+        }
+        if !latest.contains_key(&change.path) {
+            order.push(change.path.clone());
+        }
+        if change.op == "create" {
+            created.insert(change.path.clone());
+        }
+        latest.insert(change.path.clone(), change.clone());
+    }
+    order
+        .into_iter()
+        .filter_map(|path| {
+            let change = latest.get(&path)?;
+            if change.op == "delete" && created.contains(&path) {
+                return None;
+            }
+            Some(change.clone())
+        })
+        .collect()
+}
+
 fn project_relative(path: &str, directory: &str) -> String {
     let path = path.replace('\\', "/");
     let directory = directory.replace('\\', "/");
@@ -20659,6 +20795,54 @@ mod app_tests {
             created_at: None,
             ..Default::default()
         }
+    }
+
+    fn change(seq: i64, turn: &str, path: &str, op: &str) -> FileChangeDto {
+        FileChangeDto {
+            seq,
+            turn_id: turn.to_owned(),
+            path: path.to_owned(),
+            op: op.to_owned(),
+            tool: "edit".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn turn_file_changes_keep_latest_op_per_path_in_first_touch_order() {
+        let changes = vec![
+            change(1, "t1", "b.rs", "create"),
+            change(2, "t1", "a.rs", "update"),
+            change(3, "t1", "b.rs", "update"),
+            change(4, "t2", "c.rs", "update"),
+        ];
+        let listed = turn_file_changes(&changes, "t1");
+        assert_eq!(
+            listed.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+            vec!["b.rs", "a.rs"]
+        );
+        assert_eq!(listed[0].op, "update");
+        assert_eq!(listed[0].seq, 3);
+        assert!(turn_file_changes(&changes, "t2").len() == 1);
+        assert!(turn_file_changes(&changes, "missing").is_empty());
+    }
+
+    #[test]
+    fn turn_file_changes_drop_files_created_and_deleted_inside_the_turn() {
+        let changes = vec![
+            change(1, "t1", "tmp.rs", "create"),
+            change(2, "t1", "tmp.rs", "delete"),
+            change(3, "t1", "old.rs", "update"),
+            change(4, "t1", "old.rs", "delete"),
+        ];
+        let listed = turn_file_changes(&changes, "t1");
+        // tmp.rs never survived the turn; old.rs existed before it, so its
+        // deletion stays visible.
+        assert_eq!(
+            listed.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+            vec!["old.rs"]
+        );
+        assert_eq!(listed[0].op, "delete");
     }
 
     #[test]

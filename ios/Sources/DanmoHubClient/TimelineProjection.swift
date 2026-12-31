@@ -18,10 +18,11 @@ public enum TimelineRow: Equatable, Identifiable, Sendable {
     case tools(id: String, cards: [ToolCard])
     case approval(id: String, approvalId: String, payload: JSONValue, decided: Bool)
     case ask(id: String, askId: String, question: String)
+    case files(id: String, turnId: String, files: [HubFileChange])
 
     public var id: String {
         switch self {
-        case .message(let id, _, _), .thinking(let id, _, _), .tools(let id, _), .approval(let id, _, _, _), .ask(let id, _, _):
+        case .message(let id, _, _), .thinking(let id, _, _), .tools(let id, _), .approval(let id, _, _, _), .ask(let id, _, _), .files(let id, _, _):
             return id
         }
     }
@@ -64,9 +65,44 @@ public struct TimelineSnapshot: Equatable, Sendable {
 public enum TimelineProjection {
     /// Flatten v2 timeline items into the same presentation events the desktop shell uses,
     /// then shape them into phone rows.
-    public static func snapshot(items: [TimelineItem], decided: Set<String> = [], resolvedAsks: Set<String> = []) -> TimelineSnapshot {
+    public static func snapshot(
+        items: [TimelineItem],
+        decided: Set<String> = [],
+        resolvedAsks: Set<String> = [],
+        fileChanges: [String: [HubFileChange]] = [:]
+    ) -> TimelineSnapshot {
         let events = items.flatMap(presentationEvents)
-        return snapshot(events: events, decided: decided, resolvedAsks: resolvedAsks)
+        return snapshot(events: events, decided: decided, resolvedAsks: resolvedAsks, fileChanges: fileChanges)
+    }
+
+    /// Group a session's file-change journal per turn, aggregated per path in
+    /// first-touch order: the latest record wins, and a file created then
+    /// deleted inside the turn drops out. Mirrors the desktop checkpoint
+    /// journal and the IM channel turn-end report.
+    public static func aggregateFileChanges(_ changes: [HubFileChange]) -> [String: [HubFileChange]] {
+        var order: [String: [String]] = [:]
+        var latest: [String: [String: HubFileChange]] = [:]
+        var created: [String: Set<String>] = [:]
+        for change in changes.sorted(by: { $0.seq < $1.seq }) {
+            guard !change.path.isEmpty, !change.turnId.isEmpty else { continue }
+            if latest[change.turnId]?[change.path] == nil {
+                order[change.turnId, default: []].append(change.path)
+            }
+            if change.op == "create" {
+                created[change.turnId, default: []].insert(change.path)
+            }
+            latest[change.turnId, default: [:]][change.path] = change
+        }
+        var result: [String: [HubFileChange]] = [:]
+        for (turnId, paths) in order {
+            let files = paths.compactMap { path -> HubFileChange? in
+                guard let change = latest[turnId]?[path] else { return nil }
+                if change.op == "delete", created[turnId]?.contains(path) == true { return nil }
+                return change
+            }
+            if !files.isEmpty { result[turnId] = files }
+        }
+        return result
     }
 
     public static func presentationEvents(_ item: TimelineItem) -> [PresentationEvent] {
@@ -102,7 +138,12 @@ public enum TimelineProjection {
         }
     }
 
-    static func snapshot(events: [PresentationEvent], decided: Set<String>, resolvedAsks: Set<String>) -> TimelineSnapshot {
+    static func snapshot(
+        events: [PresentationEvent],
+        decided: Set<String>,
+        resolvedAsks: Set<String>,
+        fileChanges: [String: [HubFileChange]] = [:]
+    ) -> TimelineSnapshot {
         var toolCards: [String: ToolCard] = [:]
         var kept: [PresentationEvent] = []
         var decidedIds = decided
@@ -131,6 +172,11 @@ public enum TimelineProjection {
                 working = true
                 activeTurnId = event.turnId ?? activeTurnId
             case "turn.ended", "turn.failed":
+                // Keep the end marker when this turn has changed files, so the
+                // transcript can show the turn-end file list after the answer.
+                if let id = event.turnId, let files = fileChanges[id], !files.isEmpty {
+                    kept.append(event)
+                }
                 if let activeTurnId, let id = event.turnId, id != activeTurnId { continue }
                 paused = false
                 pausing = false
@@ -237,6 +283,10 @@ public enum TimelineProjection {
                     } ?? []
                     if !options.isEmpty { askOptions[id] = options }
                     rows.append(.ask(id: "ask-\(event.seq)", askId: id, question: question.isEmpty ? "请输入回答" : question))
+                }
+            case "turn.ended", "turn.failed":
+                if let id = event.turnId, let files = fileChanges[id], !files.isEmpty {
+                    rows.append(.files(id: "files-\(id)", turnId: id, files: files))
                 }
             case "error":
                 rows.append(.message(id: "err-\(event.seq)", role: .system, text: payload.text().isEmpty ? event.type : payload.text()))

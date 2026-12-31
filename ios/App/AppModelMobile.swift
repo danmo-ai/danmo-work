@@ -100,7 +100,10 @@ extension AppModel {
     func refreshActivity() async {
         guard let client else { return }
         do { activities = try await client.sessionActivity() }
-        catch { self.error = error.localizedDescription }
+        catch {
+            // Auxiliary status: keep the last known activity instead of
+            // turning a transient polling failure into a banner.
+        }
     }
 
     func renameSession(_ session: HubSession, title: String) async {

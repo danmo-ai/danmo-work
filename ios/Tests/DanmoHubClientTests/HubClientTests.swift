@@ -151,6 +151,69 @@ final class HubClientTests: XCTestCase {
         let snap = TimelineProjection.snapshot(items: items)
         XCTAssertTrue(snap.pendingApprovals.isEmpty)
     }
+
+    func testAggregateFileChangesDedupesPerPathAndCancelsCreateDelete() {
+        let changes = [
+            HubFileChange(seq: 1, turnId: "t1", callId: "c1", tool: "write", path: "b.swift", op: "create"),
+            HubFileChange(seq: 2, turnId: "t1", callId: "c2", tool: "edit", path: "a.swift", op: "update"),
+            HubFileChange(seq: 3, turnId: "t1", callId: "c3", tool: "edit", path: "b.swift", op: "update", bytes: 12),
+            HubFileChange(seq: 4, turnId: "t1", callId: "c4", tool: "write", path: "tmp.swift", op: "create"),
+            HubFileChange(seq: 5, turnId: "t1", callId: "c5", tool: "delete_file", path: "tmp.swift", op: "delete"),
+            HubFileChange(seq: 6, turnId: "t2", callId: "c6", tool: "edit", path: "old.swift", op: "delete"),
+        ]
+        let grouped = TimelineProjection.aggregateFileChanges(changes)
+        XCTAssertEqual(grouped["t1"]?.map(\.path), ["b.swift", "a.swift"])
+        XCTAssertEqual(grouped["t1"]?.first?.op, "update")
+        XCTAssertEqual(grouped["t1"]?.first?.bytes, 12)
+        XCTAssertEqual(grouped["t2"]?.map(\.path), ["old.swift"])
+        XCTAssertNil(grouped["t3"])
+    }
+
+    func testTurnEndEmitsChangedFilesRowAfterTheAnswer() {
+        let items = [
+            TimelineItem(id: "j_1", cursor: "1", type: "user", payload: .object(["content": .string("改文件")])),
+            TimelineItem(
+                id: "j_2", cursor: "2", turnId: "t1", type: "assistant",
+                blocks: [TimelineBlock(key: "text", type: "text", text: "改好了。")]
+            ),
+            TimelineItem(id: "j_3", cursor: "3", turnId: "t1", type: "turn.ended"),
+            TimelineItem(
+                id: "j_4", cursor: "4", turnId: "t1", type: "delegate.started",
+                payload: .object(["childTurnId": .string("child")])
+            ),
+            TimelineItem(id: "j_5", cursor: "5", turnId: "child", type: "turn.ended"),
+        ]
+        let fileChanges = [
+            "t1": [HubFileChange(seq: 1, turnId: "t1", callId: "c1", tool: "edit", path: "a.swift", op: "update")],
+            "child": [HubFileChange(seq: 2, turnId: "child", callId: "c2", tool: "write", path: "b.swift", op: "create")],
+        ]
+        let snap = TimelineProjection.snapshot(items: items, fileChanges: fileChanges)
+        XCTAssertFalse(snap.working)
+        XCTAssertEqual(snap.rows.count, 3)
+        guard case .files(let id, let turnId, let files) = snap.rows[2] else {
+            return XCTFail("expected a turn-end files row, got \(snap.rows)")
+        }
+        XCTAssertEqual(id, "files-t1")
+        XCTAssertEqual(turnId, "t1")
+        XCTAssertEqual(files.map(\.path), ["a.swift"])
+        // Without the journal the end marker stays invisible, as before.
+        let plain = TimelineProjection.snapshot(items: items)
+        XCTAssertEqual(plain.rows.count, 2)
+    }
+
+    func testFileChangeProjectRelativePathMatchesDesktop() {
+        let change = HubFileChange(
+            seq: 1, turnId: "t1", callId: "c1", tool: "edit",
+            path: "/Users/me/proj/src/a.swift", op: "update"
+        )
+        XCTAssertEqual(change.projectRelativePath(directory: "/Users/me/proj"), "src/a.swift")
+        XCTAssertEqual(change.projectRelativePath(directory: "/Users/me/proj/"), "src/a.swift")
+        XCTAssertEqual(change.projectRelativePath(directory: nil), "/Users/me/proj/src/a.swift")
+        let relative = HubFileChange(
+            seq: 2, turnId: "t1", callId: "c2", tool: "edit", path: "./docs/b.md", op: "update"
+        )
+        XCTAssertEqual(relative.projectRelativePath(directory: "/Users/me/proj"), "docs/b.md")
+    }
 }
 
 

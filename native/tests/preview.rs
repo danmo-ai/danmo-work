@@ -2275,3 +2275,62 @@ fn preview_about_update() {
     image.save(&path).expect("save preview");
     println!("wrote {}", path.display());
 }
+
+#[test]
+#[ignore = "renders the turn-end changed-files footer"]
+fn preview_turn_footer_files() {
+    std::env::set_var("DQ_NATIVE_NO_PREFS", "1");
+    let mut app: Option<NativeApp> = None;
+    let mut harness = Harness::builder()
+        .with_size([1280.0, 860.0])
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
+            app.show_ui(ui);
+        });
+    for _ in 0..6 {
+        harness.step();
+    }
+    // Settle the demo turn like the smoke test: answer pending requests, stop.
+    for _ in 0..6 {
+        let approve = harness.query_all_by_label("允许一次").last();
+        let had = approve.is_some();
+        if let Some(b) = approve {
+            b.click();
+        }
+        if had {
+            harness.run_steps(12);
+        }
+        if !had {
+            break;
+        }
+    }
+    let stop = harness.query_all_by_label("停止").next();
+    if let Some(stop) = stop {
+        stop.click_accesskit();
+        harness.run_steps(3);
+    }
+    harness.run_steps(12);
+    let clear = harness.query_all_by_label("清空队列").next();
+    if let Some(clear) = clear {
+        clear.click_accesskit();
+        harness.run_steps(4);
+    }
+    // Let the stop toast fade so it does not cover the footer.
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(std::time::Duration::from_millis(350));
+    }
+    let footer = harness
+        .get_all_by_label_contains("文件变更 · 1 个文件")
+        .next()
+        .expect("turn footer changed-files list");
+    footer.scroll_to_me();
+    harness.run_steps(3);
+    let image = harness.render().expect("render turn footer");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../out/run/preview-native-turn-files.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(&path).expect("save preview");
+    println!("wrote {}", path.display());
+}

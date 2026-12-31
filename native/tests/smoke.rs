@@ -1346,6 +1346,18 @@ fn completed_turn_footer_copies_and_downloads() {
         .query_all_by_label_contains("已下载日志")
         .next()
         .is_some());
+    // The turn footer lists the turn's changed files; clicking one opens it
+    // in the Files panel, matching the IM channel final report.
+    assert!(
+        harness
+            .query_all_by_label_contains("文件变更 · 1 个文件")
+            .next()
+            .is_some(),
+        "missing turn footer changed-files list"
+    );
+    harness.get_by_label("native/src/app.rs").click_accesskit();
+    harness.run_steps(4);
+    assert!(harness.query_all_by_label("文件").next().is_some());
 }
 
 #[test]

@@ -540,6 +540,24 @@ public struct HubFileChangesResponse: Codable, Equatable, Sendable {
     }
 }
 
+public extension HubFileChange {
+    /// Project-relative form of the recorded path, matching the desktop
+    /// shell: strip the project directory prefix, otherwise trim ./ and
+    /// leading slashes so the files API can resolve it.
+    func projectRelativePath(directory: String?) -> String {
+        let path = path.replacingOccurrences(of: "\\", with: "/")
+        let directory = (directory ?? "").replacingOccurrences(of: "\\", with: "/")
+        let trimmedDirectory = directory.hasSuffix("/") ? String(directory.dropLast()) : directory
+        if !trimmedDirectory.isEmpty, path.hasPrefix(trimmedDirectory) {
+            let rest = path.dropFirst(trimmedDirectory.count)
+            return String(rest.drop(while: { $0 == "/" }))
+        }
+        var rest = Substring(path)
+        while rest.hasPrefix("./") { rest = rest.dropFirst(2) }
+        return String(rest)
+    }
+}
+
 public struct HubMemory: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var scope: String

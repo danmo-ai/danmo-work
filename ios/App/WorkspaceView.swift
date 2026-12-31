@@ -268,16 +268,18 @@ private struct SessionColumn: View {
     var body: some View {
         List(selection: $model.selectedSessionID) {
             ForEach(filteredSessions) { session in
+                let status = liveStatus(session)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(session.displayTitle).lineLimit(2)
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusColor(session.status))
-                            .frame(width: 6, height: 6)
-                        Text(statusTitle(session.status))
-                        if let updatedAt = session.updatedAt, !updatedAt.isEmpty {
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 6))
+                            .foregroundStyle(status.color)
+                            .symbolEffect(.pulse, options: .repeating, isActive: status.live)
+                        Text(status.title)
+                        if let time = sessionTimeText(session.updatedAt), !time.isEmpty {
                             Text("·")
-                            Text(updatedAt.prefix(10))
+                            Text(time)
                         }
                     }
                     .font(.caption)
@@ -302,7 +304,11 @@ private struct SessionColumn: View {
                     Button(model.showingArchivedSessions ? "取消归档" : "归档") {
                         Task { await model.setSessionArchived(session, archived: !model.showingArchivedSessions) }
                     }
-                        .tint(.orange)
+                    .tint(.orange)
+                    Button("删除", role: .destructive) {
+                        deleteSession = session
+                    }
+                    .tint(.red)
                 }
             }
         }
@@ -371,6 +377,23 @@ private struct SessionColumn: View {
             Button("取消", role: .cancel) { deleteSession = nil }
         }
         .refreshable { await model.loadSessions() }
+        .task(id: "\(model.selectedProjectID ?? "")-\(model.showingArchivedSessions)") {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-DanmoPreview") { return }
+            #endif
+            guard model.selectedProjectID != nil, !model.showingArchivedSessions else { return }
+            while !Task.isCancelled {
+                let before = Set(model.activities.map(\.sessionId))
+                await model.refreshActivity()
+                let after = Set(model.activities.map(\.sessionId))
+                // A finished turn drops its activity entry; refresh the
+                // persisted statuses so rows do not stay "运行中".
+                if !before.subtracting(after).isEmpty {
+                    await model.loadSessions()
+                }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .overlay {
             if model.selectedProjectID == nil {
                 ContentUnavailableView("选择项目", systemImage: "folder", description: Text("从项目列表里选一个项目。"))
@@ -378,6 +401,42 @@ private struct SessionColumn: View {
                 ContentUnavailableView("暂无会话", systemImage: "bubble.left.and.bubble.right", description: Text("新建会话，或在电脑上开始一个会话。"))
             }
         }
+    }
+
+    /// Live activity wins over the persisted session status: the list shows
+    /// running/waiting state without reopening the session.
+    private func liveStatus(_ session: HubSession) -> (title: String, color: Color, live: Bool) {
+        if let activity = model.activities.first(where: { $0.sessionId == session.id }) {
+            if activity.state == "awaiting_approval" {
+                return ("待确认", .orange, false)
+            }
+            if activity.state == "running" {
+                return ("运行中", .green, true)
+            }
+        }
+        let status = session.status
+        return (statusTitle(status), statusColor(status), status == "running" || status == "queued")
+    }
+
+    private func sessionTimeText(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var date = parser.date(from: raw)
+        if date == nil {
+            parser.formatOptions = [.withInternetDateTime]
+            date = parser.date(from: raw)
+        }
+        guard let date else { return String(raw.prefix(10)) }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if calendar.isDateInYesterday(date) { return "昨天" }
+        if calendar.isDate(date, equalTo: .now, toGranularity: .year) {
+            return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
+        }
+        return date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits))
     }
 
     private func statusColor(_ status: String?) -> Color {

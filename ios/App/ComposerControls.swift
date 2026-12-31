@@ -203,7 +203,6 @@ struct PendingQueueView: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.systemBackground))
         }
     }
 }
