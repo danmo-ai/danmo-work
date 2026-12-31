@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "danmo-sec",
+  "version": "0.1.0",
+  "description": "Native entry to the Danmo Sec AppSec control plane: authorized passive scans, findings, cancellation, audit and SARIF.",
+  "author": { "name": "Danmo" },
+  "license": "MIT",
+  "keywords": ["security", "appsec", "danmo-sec", "expert", "builtin"]
+}

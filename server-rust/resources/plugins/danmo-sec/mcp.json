@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "danmo-sec": {
+      "type": "stdio",
+      "command": "danmo-sec-mcp",
+      "name": "Danmo Sec",
+      "description": "Danmo Sec control plane via the local stdio bridge (bound-only; use with danmo-sec expert).",
+      "auth": "none",
+      "catalogId": "danmo-sec",
+      "ambientMount": false,
+      "toolTimeout": 300,
+      "env": {
+        "SEC_SERVER_URL": "http://127.0.0.1:7901"
+      }
+    }
+  }
+}

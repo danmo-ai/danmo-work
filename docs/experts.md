@@ -73,6 +73,7 @@ delegate_agent(agent_id="<id>", goal="...")
 | 编码 | `explorer` | Explorer | 专家 |
 | 编码 | `reviewer` | Reviewer | 专家 |
 | 编码 | `security-reviewer` | Security Reviewer | 专家 + skill；项目只读安全代码审查 |
+| 编码 | `danmo-sec` | Danmo Sec | 专家 + skill + bound MCP；企业 AppSec 控制面 Native 入口 |
 | 编码 | `github` | GitHub | 专家 + skill + bound MCP |
 | 调研/自动化 | `researcher` | Researcher | 专家（技能用 home：deep-research） |
 | 调研/自动化 | `browser` | Browser | 专家 + skill + `browser_*` |
@@ -187,6 +188,18 @@ python3 .../previz.py verify build/previz_manifest.json exports --master exports
 `ingest` 的每个推导都写进 `inferred` / `assumptions[]` 并生成 `ingest_review.md`；专家必须先把这些假设回述给用户再建模。`--strict` 可禁止任何推导。
 
 ---
+
+## 4d. Danmo Sec 专家（Native 控制面入口）
+
+`danmo-sec` 把独立 Danmo Sec 控制面接入 Danmo Work Native，不复制其业务：
+
+- 轻量、一次性本地代码安全审查仍用 `security-reviewer`；需要组织级持久 Scan、Finding 台账、审计或 SARIF 时用 `danmo-sec`。
+- 插件绑定 stdio MCP `danmo-sec-mcp`，默认连接 `http://127.0.0.1:7901`。需要先把 Danmo Sec 构建产物放到 PATH，并启动其 PostgreSQL + Server。
+- 支持 `project_list/create`、`engagement_create`、`scan_list/start/get/cancel`、`finding_list`、`audit_list`、`sarif_get`，完整工具名为 `mcp_danmo_sec_<action>`。
+- M0 只做被动只读审查；Connector、认证、脏 Git 工作区和 Engagement 过期都应作为真实 BLOCKER，不得用 Shell/HTTP 绕过。
+- 专家不修改代码；报告 Finding 后由 Team 另行委派 `implementer` 修复，再按需复测。
+
+OIDC Token 通过 Danmo Sec MCP 进程的 `SEC_ACCESS_TOKEN` 环境变量提供；本机开发身份沿用 `SEC_ORGANIZATION_ID` / `SEC_SUBJECT` / `SEC_ROLES`。内置插件不保存 Token。
 
 ## 5. 市场、内置插件与自定义专家
 

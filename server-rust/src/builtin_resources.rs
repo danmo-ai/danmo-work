@@ -385,6 +385,10 @@ legacy",
         assert!(work_home
             .join("plugins/security-reviewer/skills/security-review/SKILL.md")
             .is_file());
+        assert!(work_home.join("plugins/danmo-sec/mcp.json").is_file());
+        assert!(work_home
+            .join("plugins/danmo-sec/ai.danmo.work/experts/danmo-sec.md")
+            .is_file());
         let skills = crate::skill_library::SkillManager::new(&data_dir);
         let security_review = skills.get("security-review").unwrap();
         assert_eq!(security_review.name, "security-review");
@@ -401,6 +405,7 @@ legacy",
             installed["plugins"]["security-reviewer"]["marketSource"],
             "builtin"
         );
+        assert_eq!(installed["plugins"]["danmo-sec"]["builtin"], true);
         assert!(installed["plugins"].get("document").is_none());
         assert!(installed["plugins"].get("novel").is_none());
         // Second sync is hash-gated and preserves installed records.
