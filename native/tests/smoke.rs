@@ -1731,8 +1731,8 @@ fn settings_runtime_groups_and_save() {
 }
 
 #[test]
-fn settings_runtime_image_download_profile_selection() {
-    let (mut harness, app) = harness_with_size([1280.0, 2600.0]);
+fn settings_runtime_container_image_selection_and_downloads() {
+    let (mut harness, _app) = harness_with_size([1280.0, 2600.0]);
     harness.run_steps(4);
     harness.get_by_label("模块与设置").click();
     harness.run_steps(2);
@@ -1757,47 +1757,64 @@ fn settings_runtime_image_download_profile_selection() {
     harness.get_by_label("podman").click_accesskit();
     harness.run_steps(3);
 
-    // Download selection follows the environment profile (cli) by default.
+    // Container image defaults to the non-desktop profile; no address input needed.
     assert!(harness
         .query_all_by_role_and_label(egui::Role::ComboBox, "非桌面 (CLI)")
         .next()
         .is_some());
-    assert_eq!(
-        app.borrow().as_ref().unwrap().runtime_download_profile(),
-        None
-    );
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "镜像")
+        .next()
+        .is_none());
 
-    // Switching the environment image to desktop carries the download selection along.
+    // Both profiles expose their own download buttons.
+    assert_eq!(harness.query_all_by_label_contains("下载镜像包").count(), 4);
+
+    // Switching to the desktop image reveals desktop size settings.
     harness
-        .get_by_role_and_label(egui::Role::ComboBox, "CLI")
+        .get_by_role_and_label(egui::Role::ComboBox, "非桌面 (CLI)")
         .click_accesskit();
     harness.run_steps(2);
-    harness.get_by_label("桌面").click_accesskit();
+    harness.get_by_label("桌面 · 未下载").click_accesskit();
     harness.run_steps(3);
-    assert_eq!(
-        harness
-            .query_all_by_role_and_label(egui::Role::ComboBox, "桌面")
-            .count(),
-        2
-    );
+    assert!(harness.query_all_by_label("桌面宽度").next().is_some());
 
-    // An explicit download selection overrides the environment profile.
+    // Custom mode reveals the manual image/tar inputs.
     harness
-        .get_all_by_role_and_label(egui::Role::ComboBox, "桌面")
-        .last()
-        .expect("download profile select")
+        .get_by_role_and_label(egui::Role::ComboBox, "桌面")
         .click_accesskit();
     harness.run_steps(2);
-    harness.get_by_label("非桌面 (CLI)").click_accesskit();
+    harness.get_by_label("自定义镜像").click_accesskit();
     harness.run_steps(3);
-    assert_eq!(
-        app.borrow().as_ref().unwrap().runtime_download_profile(),
-        Some("cli".to_owned())
-    );
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "镜像")
+        .next()
+        .is_some());
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "离线镜像包")
+        .next()
+        .is_some());
 
-    // Download buttons still work for the selected profile.
-    assert_eq!(harness.query_all_by_label_contains("下载镜像包").count(), 2);
-    harness.get_by_label("下载镜像包 arm64").click_accesskit();
+    // Back to a standard image hides the overrides again.
+    harness
+        .get_by_role_and_label(egui::Role::ComboBox, "自定义镜像")
+        .click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_label("非桌面 (CLI) · 未下载")
+        .click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_role_and_label(egui::Role::TextInput, "镜像")
+        .next()
+        .is_none());
+
+    // Download buttons still work.
+    harness
+        .get_all_by_label("下载镜像包 arm64")
+        .next()
+        .expect("cli arm64 download")
+        .click_accesskit();
     harness.run_steps(3);
     assert!(harness
         .query_all_by_label_contains("镜像包已下载")

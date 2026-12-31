@@ -345,7 +345,8 @@ pub(crate) async fn environment_status_value(
     let version = app_version();
     let arch = linux_arch();
     let info = inspect_tar_profile(&version, &profile, &arch);
-    let tar_variants = list_tar_variants_profile(&version, &profile);
+    // tarVariants always describes the CLI image so clients can show both profiles.
+    let tar_variants = list_tar_variants_profile(&version, "cli");
     let desktop_variants = list_tar_variants_profile(&version, "desktop");
     let mut map = serde_json::Map::new();
     map.insert("backend".into(), json!("local"));

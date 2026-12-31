@@ -660,7 +660,7 @@ pub struct NativeApp {
     runtime_loaded: bool,
     runtime_status: Remote<serde_json::Value>,
     runtime_downloading: Option<String>,
-    runtime_download_profile: Option<String>,
+    runtime_custom_image: bool,
     channels_module: crate::settings::channels::ChannelsModule,
     market_module: crate::settings::market::MarketModule,
     provider_form: (String, String, String, String),
@@ -976,7 +976,7 @@ impl NativeApp {
             runtime_loaded: false,
             runtime_status: Remote::new(),
             runtime_downloading: None,
-            runtime_download_profile: None,
+            runtime_custom_image: false,
             channels_module: crate::settings::channels::ChannelsModule::default(),
             market_module: crate::settings::market::MarketModule::default(),
             provider_form: (
@@ -1433,10 +1433,6 @@ impl NativeApp {
 
     pub fn attachment_count(&self) -> usize {
         self.attachments.len()
-    }
-
-    pub fn runtime_download_profile(&self) -> Option<String> {
-        self.runtime_download_profile.clone()
     }
 
     pub fn tab_count(&self) -> usize {
@@ -10566,7 +10562,7 @@ impl NativeApp {
             self.runtime_json = serde_json::Value::Null;
             self.runtime_loaded = false;
             self.runtime_status.reset();
-            self.runtime_download_profile = None;
+            self.runtime_custom_image = false;
             self.channels_module.reset();
             self.market_module.reset();
             self.search_saving = false;
@@ -11384,38 +11380,80 @@ impl NativeApp {
                         crate::modules::field(
                             &mut columns[0],
                             theme,
-                            t!("环境镜像"),
-                            "",
+                            t!("容器镜像"),
+                            t!("选择要使用的容器镜像；下载后自动使用，无需填写镜像地址。"),
                             |ui| {
-                                let profiles = [
-                                    ("cli".to_owned(), "CLI"),
-                                    ("desktop".to_owned(), t!("桌面")),
-                                ];
-                                let mut current = rt_string(&runtime, "sandbox.profile", "cli");
-                                if Select::new(
-                                    "native-runtime-env-profile",
-                                    &mut current,
-                                    &profiles,
-                                )
-                                .width(ui.available_width())
-                                .show(ui)
-                                .changed()
+                                let mut current = if self.runtime_custom_image
+                                    || !rt_string(&runtime, "sandbox.image", "").trim().is_empty()
                                 {
-                                    rt_set(
-                                        &mut runtime,
-                                        "sandbox.profile",
-                                        serde_json::json!(current.clone()),
-                                    );
-                                    // Profiles use different images; never carry a stale CLI image into Desktop.
-                                    rt_set(&mut runtime, "sandbox.image", serde_json::json!(""));
-                                    if current == "desktop"
-                                        && rt_string(&runtime, "sandbox.network", "deny") == "deny"
-                                    {
+                                    "custom".to_owned()
+                                } else {
+                                    rt_string(&runtime, "sandbox.profile", "cli")
+                                };
+                                let cli_label = format!(
+                                    "{} · {}",
+                                    t!("非桌面 (CLI)"),
+                                    if tar_profile_present(&status, "tarVariants") {
+                                        t!("已下载")
+                                    } else {
+                                        t!("未下载")
+                                    }
+                                );
+                                let desktop_label = format!(
+                                    "{} · {}",
+                                    t!("桌面"),
+                                    if tar_profile_present(&status, "desktopTarVariants") {
+                                        t!("已下载")
+                                    } else {
+                                        t!("未下载")
+                                    }
+                                );
+                                let options = [
+                                    ("cli".to_owned(), cli_label.as_str()),
+                                    ("desktop".to_owned(), desktop_label.as_str()),
+                                    ("custom".to_owned(), t!("自定义镜像")),
+                                ];
+                                let trigger = match current.as_str() {
+                                    "desktop" => t!("桌面"),
+                                    "custom" => t!("自定义镜像"),
+                                    _ => t!("非桌面 (CLI)"),
+                                };
+                                if Select::new("native-runtime-env-profile", &mut current, &options)
+                                    .trigger_label(trigger)
+                                    .width(ui.available_width())
+                                    .show(ui)
+                                    .changed()
+                                {
+                                    if current == "custom" {
+                                        self.runtime_custom_image = true;
+                                    } else {
+                                        self.runtime_custom_image = false;
                                         rt_set(
                                             &mut runtime,
-                                            "sandbox.network",
-                                            serde_json::json!("allow"),
+                                            "sandbox.profile",
+                                            serde_json::json!(current.clone()),
                                         );
+                                        // Profiles use different images; never carry stale overrides across profiles.
+                                        rt_set(
+                                            &mut runtime,
+                                            "sandbox.image",
+                                            serde_json::json!(""),
+                                        );
+                                        rt_set(
+                                            &mut runtime,
+                                            "sandbox.tarPath",
+                                            serde_json::json!(""),
+                                        );
+                                        if current == "desktop"
+                                            && rt_string(&runtime, "sandbox.network", "deny")
+                                                == "deny"
+                                        {
+                                            rt_set(
+                                                &mut runtime,
+                                                "sandbox.network",
+                                                serde_json::json!("allow"),
+                                            );
+                                        }
                                     }
                                 }
                             },
@@ -11478,41 +11516,45 @@ impl NativeApp {
                             1.0,
                         );
                     }
-                    ui.add_space(12.0);
-                    ui.columns(2, |columns| {
-                        crate::modules::field(&mut columns[0], theme, t!("镜像"), "", |ui| {
-                            let mut value = rt_string(&runtime, "sandbox.image", "");
-                            if TextInput::new(&mut value)
-                                .accessible_name(t!("镜像"))
-                                .placeholder("danmo-work-env:latest")
-                                .show(ui)
-                                .changed()
-                            {
-                                rt_set(&mut runtime, "sandbox.image", serde_json::json!(value));
-                            }
-                        });
-                        crate::modules::field(
-                            &mut columns[1],
-                            theme,
-                            t!("离线镜像包"),
-                            "",
-                            |ui| {
-                                let mut value = rt_string(&runtime, "sandbox.tarPath", "");
+                    let custom_image = self.runtime_custom_image
+                        || !rt_string(&runtime, "sandbox.image", "").trim().is_empty();
+                    if custom_image {
+                        ui.add_space(12.0);
+                        ui.columns(2, |columns| {
+                            crate::modules::field(&mut columns[0], theme, t!("镜像"), "", |ui| {
+                                let mut value = rt_string(&runtime, "sandbox.image", "");
                                 if TextInput::new(&mut value)
-                                    .accessible_name(t!("离线镜像包"))
-                                    .placeholder("~/.danmo-work/env/*.tar.gz")
+                                    .accessible_name(t!("镜像"))
+                                    .placeholder("localhost/danmo-work-env:bundled")
                                     .show(ui)
                                     .changed()
                                 {
-                                    rt_set(
-                                        &mut runtime,
-                                        "sandbox.tarPath",
-                                        serde_json::json!(value),
-                                    );
+                                    rt_set(&mut runtime, "sandbox.image", serde_json::json!(value));
                                 }
-                            },
-                        );
-                    });
+                            });
+                            crate::modules::field(
+                                &mut columns[1],
+                                theme,
+                                t!("离线镜像包"),
+                                "",
+                                |ui| {
+                                    let mut value = rt_string(&runtime, "sandbox.tarPath", "");
+                                    if TextInput::new(&mut value)
+                                        .accessible_name(t!("离线镜像包"))
+                                        .placeholder("~/.danmo-work/env/*.tar.gz")
+                                        .show(ui)
+                                        .changed()
+                                    {
+                                        rt_set(
+                                            &mut runtime,
+                                            "sandbox.tarPath",
+                                            serde_json::json!(value),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    }
                     ui.add_space(12.0);
                     ui.columns(2, |columns| {
                         crate::modules::field(&mut columns[0], theme, t!("CPU"), "", |ui| {
@@ -11547,116 +11589,102 @@ impl NativeApp {
                         });
                     });
                     ui.add_space(12.0);
-                    let download_profile = self
-                        .runtime_download_profile
-                        .clone()
-                        .unwrap_or_else(|| profile.clone());
-                    crate::modules::field(
-                        ui,
-                        theme,
-                        t!("镜像包下载"),
-                        t!("选择下载桌面或非桌面容器镜像。"),
-                        |ui| {
-                            let profiles = [
-                                ("cli".to_owned(), t!("非桌面 (CLI)")),
-                                ("desktop".to_owned(), t!("桌面")),
-                            ];
-                            let mut current = download_profile.clone();
-                            if Select::new(
-                                "native-runtime-download-profile",
-                                &mut current,
-                                &profiles,
-                            )
-                            .width(ui.available_width())
-                            .show(ui)
-                            .changed()
-                            {
-                                self.runtime_download_profile = Some(current);
-                            }
-                        },
-                    );
-                    let (variants_key, profile) = if download_profile == "desktop" {
-                        ("desktopTarVariants", "desktop")
-                    } else {
-                        ("tarVariants", "cli")
-                    };
-                    let variants = status
-                        .get("environment")
-                        .and_then(|value| value.get(variants_key))
-                        .and_then(|value| value.as_array())
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            ["amd64", "arm64"].into_iter().map(|arch| {
-                                let asset = if profile == "desktop" {
-                                    format!("danmo-work-env-desktop-linux-{arch}.tar.gz")
+                    for (group_profile, group_label, variants_key) in [
+                        ("cli", t!("非桌面 (CLI)"), "tarVariants"),
+                        ("desktop", t!("桌面"), "desktopTarVariants"),
+                    ] {
+                        ui.label(
+                            RichText::new(group_label)
+                                .font(theme.medium_font(13.0))
+                                .color(theme.palette.label_primary),
+                        );
+                        let variants = status
+                            .get("environment")
+                            .and_then(|value| value.get(variants_key))
+                            .and_then(|value| value.as_array())
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                ["amd64", "arm64"].into_iter().map(|arch| {
+                                    let asset = if group_profile == "desktop" {
+                                        format!("danmo-work-env-desktop-linux-{arch}.tar.gz")
+                                    } else {
+                                        format!("danmo-work-env-linux-{arch}.tar.gz")
+                                    };
+                                    serde_json::json!({
+                                        "arch":arch,
+                                        "profile":group_profile,
+                                        "recommended":arch == std::env::consts::ARCH || (arch == "arm64" && std::env::consts::ARCH == "aarch64"),
+                                        "downloadUrl":format!("https://github.com/danmo-ai/danmo-work/releases/latest/download/{asset}"),
+                                    })
+                                }).collect()
+                            });
+                        for variant in &variants {
+                            let arch = variant.get("arch").and_then(|v| v.as_str()).unwrap_or("");
+                            let present = variant
+                                .get("present")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let recommended = variant
+                                .get("recommended")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            ui.horizontal(|ui| {
+                                let label = if present {
+                                    format!("{} {arch}", t!("重新下载镜像包"))
                                 } else {
-                                    format!("danmo-work-env-linux-{arch}.tar.gz")
+                                    format!("{} {arch}", t!("下载镜像包"))
                                 };
-                                serde_json::json!({
-                                    "arch":arch,
-                                    "profile":profile,
-                                    "recommended":arch == std::env::consts::ARCH || (arch == "arm64" && std::env::consts::ARCH == "aarch64"),
-                                    "downloadUrl":format!("https://github.com/danmo-ai/danmo-work/releases/latest/download/{asset}"),
-                                })
-                            }).collect()
-                        });
-                    for variant in &variants {
-                        let arch = variant.get("arch").and_then(|v| v.as_str()).unwrap_or("");
-                        let present = variant
-                            .get("present")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        let recommended = variant
-                            .get("recommended")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            let label = if present {
-                                format!("{} {arch}", t!("重新下载镜像包"))
-                            } else {
-                                format!("{} {arch}", t!("下载镜像包"))
-                            };
-                            if Button::new(label.as_str())
-                                .size(ControlSize::Small)
-                                .enabled(self.runtime_downloading.is_none())
-                                .show(ui)
-                                .clicked()
+                                if Button::new(label.as_str())
+                                    .size(ControlSize::Small)
+                                    .enabled(self.runtime_downloading.is_none())
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    download_tar =
+                                        Some((arch.to_owned(), group_profile.to_owned()));
+                                }
+                                if recommended {
+                                    Badge::new(t!("推荐")).bordered(false).show(ui);
+                                }
+                                if present {
+                                    if let Some(bytes) =
+                                        variant.get("bytes").and_then(|v| v.as_i64())
+                                    {
+                                        ui.label(
+                                            RichText::new(format_size_bytes(bytes))
+                                                .font(
+                                                    danmo_ui::theme(ui.ctx())
+                                                        .font_id(TextRole::Caption),
+                                                )
+                                                .color(theme.palette.label_tertiary),
+                                        );
+                                    }
+                                }
+                                if let Some(url) =
+                                    variant.get("downloadUrl").and_then(|v| v.as_str())
+                                {
+                                    ui.hyperlink_to(t!("发布包"), url);
+                                }
+                            });
+                            if let Some(path) = variant
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .filter(|path| !path.is_empty())
                             {
-                                download_tar = Some((arch.to_owned(), profile.to_owned()));
-                            }
-                            if recommended {
-                                Badge::new(t!("推荐")).bordered(false).show(ui);
-                            }
-                            if present {
-                                if let Some(bytes) = variant.get("bytes").and_then(|v| v.as_i64()) {
-                                    ui.label(
-                                        RichText::new(format_size_bytes(bytes))
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(path)
                                             .font(
                                                 danmo_ui::theme(ui.ctx())
                                                     .font_id(TextRole::Caption),
                                             )
                                             .color(theme.palette.label_tertiary),
-                                    );
-                                }
+                                    )
+                                    .truncate(),
+                                );
                             }
-                            if let Some(url) = variant.get("downloadUrl").and_then(|v| v.as_str()) {
-                                ui.hyperlink_to(t!("发布包"), url);
-                            }
-                        });
-                        if let Some(path) = variant
-                            .get("path")
-                            .and_then(|v| v.as_str())
-                            .filter(|path| !path.is_empty())
-                        {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(path)
-                                        .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                                        .color(theme.palette.label_tertiary),
-                                )
-                                .truncate(),
-                            );
                         }
+                        ui.add_space(8.0);
                     }
                 }
                 runtime_status_block(ui, theme, t!("沙箱状态"), status.get("sandbox"));
@@ -11780,7 +11808,11 @@ impl NativeApp {
                 }
                 if enabled {
                     ui.add_space(12.0);
-                    ui.strong(t!("轻量裁剪"));
+                    ui.label(
+                        RichText::new(t!("轻量裁剪"))
+                            .font(theme.medium_font(13.0))
+                            .color(theme.palette.label_primary),
+                    );
                     ui.label(t!(
                         "先缩短旧工具输出。超过 4 KiB 的已完成文件修改入参可换成可召回的短记录。"
                     ));
@@ -11824,7 +11856,11 @@ impl NativeApp {
                     );
 
                     ui.add_space(16.0);
-                    ui.strong(t!("深度摘要"));
+                    ui.label(
+                        RichText::new(t!("深度摘要"))
+                            .font(theme.medium_font(13.0))
+                            .color(theme.palette.label_primary),
+                    );
                     ui.label(t!(
                         "轻量裁剪后重新估算。同一会话串行生成增量摘要，保存检查点后继续。"
                     ));
@@ -20404,6 +20440,25 @@ fn runtime_status_block(
         }
         ui.add_space(4.0);
     }
+}
+
+fn tar_profile_present(status: &serde_json::Value, variants_key: &str) -> bool {
+    status
+        .get("environment")
+        .and_then(|value| value.get(variants_key))
+        .and_then(|value| value.as_array())
+        .is_some_and(|variants| {
+            variants.iter().any(|variant| {
+                variant
+                    .get("present")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    && variant
+                        .get("recommended")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            })
+        })
 }
 
 fn format_size_bytes(bytes: i64) -> String {
