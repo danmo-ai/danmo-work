@@ -1412,6 +1412,72 @@ const EN: &[(&str, &str)] = &[
     ("渠道操作失败", "Channel action failed"),
     ("渠道配置已保存", "Channel configuration saved"),
     ("渠道配置已保存（演示数据）", "Channel configuration saved (demo data)"),
+    ("配对码已生成", "Pairing code generated"),
+    ("用户白名单", "User allowlist"),
+    (
+        "逗号分隔的用户 ID，留空不限制",
+        "Comma-separated user IDs; leave empty to allow everyone",
+    ),
+    ("复制配对链接", "Copy pairing link"),
+    ("配对码已过期，请重新生成", "Pairing code expired; generate a new one"),
+    (
+        "手机扫码或点击配对链接即可连接，无需手输。",
+        "Scan the QR or tap the pairing link on your phone — no typing needed.",
+    ),
+    ("曾断线重连", "Reconnected after a disconnect"),
+    (
+        "离线期间的消息可能丢失（微信按游标补收，飞书自动补齐历史）。",
+        "Messages sent while offline may be lost (WeChat recovers via cursor; Feishu backfills history).",
+    ),
+    ("连接与配对", "Connection & pairing"),
+    ("测试连接", "Test connection"),
+    (
+        "在任意渠道会话发送 /pair <配对码>，即可把该会话绑定到所选项目。",
+        "Send /pair <code> in any channel chat to bind it to the selected project.",
+    ),
+    ("配对码生成失败", "Failed to generate pairing code"),
+    ("复制指令", "Copy command"),
+    ("5 分钟内有效，一次性使用。", "Valid for 5 minutes, single use."),
+    ("配置指引", "Setup guide"),
+    ("飞书开放平台", "Feishu Open Platform"),
+    (
+        "1. 创建企业自建应用，启用机器人能力",
+        "1. Create a custom enterprise app and enable the bot capability",
+    ),
+    (
+        "2. 权限：im:message、im:message:send_as_bot、im:resource（文件上传下载）；流式打字机另需 cardkit:card:write",
+        "2. Scopes: im:message, im:message:send_as_bot, im:resource (file upload/download); streaming typewriter also needs cardkit:card:write",
+    ),
+    (
+        "3. 事件订阅选长连接模式：im.message.receive_v1、card.action.trigger",
+        "3. Event subscription in long-connection mode: im.message.receive_v1, card.action.trigger",
+    ),
+    (
+        "4. 发布应用后，将 App ID / App Secret 填入上方",
+        "4. Publish the app, then enter App ID / App Secret above",
+    ),
+    ("企业微信管理后台", "WeCom admin console"),
+    (
+        "应用管理 → 智能机器人 → 创建机器人，连接方式选长连接",
+        "App management → Smart bot → create a bot with long-connection mode",
+    ),
+    (
+        "将 Bot ID / Secret 填入上方；私有部署企业可自定义 WebSocket URL",
+        "Enter Bot ID / Secret above; private deployments can customize the WebSocket URL",
+    ),
+    ("QQ 机器人开放平台", "QQ Bot Open Platform"),
+    (
+        "创建机器人后获取 App ID / Client Secret",
+        "Create a bot to get App ID / Client Secret",
+    ),
+    (
+        "正式环境默认启用 IP 白名单：把本机出口 IP 加入白名单，否则无法连接",
+        "Production enables an IP allowlist by default: add this machine's egress IP or connections will fail",
+    ),
+    (
+        "沙箱联调可用环境变量 WORK_QQ_API_BASE 覆盖接入域名",
+        "For sandbox testing, override the API domain via WORK_QQ_API_BASE",
+    ),
     ("现有配对令牌将失效，需要重新配对。", "Existing pairing tokens will be invalidated; pairing will be required again."),
     ("生成配对码", "Generate pairing code"),
     ("申请权限", "Permission required"),

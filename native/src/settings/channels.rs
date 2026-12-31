@@ -44,6 +44,15 @@ enum Event {
         generation: u64,
         result: Result<Value, String>,
     },
+    ChannelTest {
+        channel: String,
+        generation: u64,
+        result: Result<Value, String>,
+    },
+    ChannelPairCode {
+        generation: u64,
+        result: Result<Value, String>,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -76,6 +85,13 @@ pub struct ChannelsModule {
     logout_account: Option<String>,
     pair_code: String,
     pair_expires: Option<i64>,
+    pair_uri: String,
+    pair_qr: Option<egui::TextureHandle>,
+    pair_deadline: Option<Instant>,
+    test_results: HashMap<String, Value>,
+    channel_pair_code: String,
+    channel_pair_project: String,
+    channel_pair_error: String,
     revoke_open: bool,
     last_hub_poll: Option<Instant>,
     tx: Sender<Event>,
@@ -97,6 +113,13 @@ impl Default for ChannelsModule {
             logout_account: None,
             pair_code: String::new(),
             pair_expires: None,
+            pair_uri: String::new(),
+            pair_qr: None,
+            pair_deadline: None,
+            test_results: HashMap::new(),
+            channel_pair_code: String::new(),
+            channel_pair_project: String::new(),
+            channel_pair_error: String::new(),
             revoke_open: false,
             last_hub_poll: None,
             tx,
@@ -118,6 +141,13 @@ impl ChannelsModule {
         self.logout_account = None;
         self.pair_code.clear();
         self.pair_expires = None;
+        self.pair_uri.clear();
+        self.pair_qr = None;
+        self.pair_deadline = None;
+        self.test_results.clear();
+        self.channel_pair_code.clear();
+        self.channel_pair_project.clear();
+        self.channel_pair_error.clear();
         self.revoke_open = false;
         self.last_hub_poll = None;
     }
@@ -222,6 +252,8 @@ impl ChannelsModule {
                     "weixin" => self.weixin_accounts(ui, module, &form, catalog.projects),
                     _ => {}
                 }
+                ui.add_space(12.0);
+                self.connection_pair_section(ui, module, channel, &form);
             }
         }
         self.forms.insert(channel.to_owned(), form);
@@ -287,6 +319,15 @@ impl ChannelsModule {
             return;
         }
         let mut body = form.clone();
+        if channel != "hub" {
+            let users = text(&form, "allowedUsers", "")
+                .split([',', '\n'])
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            body["allowedUsers"] = json!(users);
+        }
         if channel == "qq" {
             let deny = text(&form, "groupDenyTools", "")
                 .split([',', '\n'])
@@ -387,9 +428,18 @@ impl ChannelsModule {
                         continue;
                     };
                     login.waiting = false;
+                    let mut refreshed_qr = false;
                     match result {
                         Ok(value) => {
                             login.message = string(&value, "message");
+                            let qrcode_url = string(&value, "qrcodeUrl");
+                            if !qrcode_url.is_empty() {
+                                login.qrcode_url = qrcode_url.clone();
+                                if let Some(image) = decode_data_image(&qrcode_url, module.ctx) {
+                                    login.qrcode = Some(image);
+                                }
+                                refreshed_qr = true;
+                            }
                             if boolean(&value, "needsVerifyCode", false) {
                                 login.needs_verify = true;
                             } else if boolean(&value, "connected", false)
@@ -404,6 +454,39 @@ impl ChannelsModule {
                         }
                         Err(error) => login.message = error,
                     }
+                    if refreshed_qr && self.login.is_some() {
+                        self.wait_login(module, false);
+                    }
+                }
+                Event::ChannelTest {
+                    channel,
+                    generation,
+                    result,
+                } if generation == self.generation => {
+                    self.busy.remove(&format!("test-{channel}"));
+                    let value = match result {
+                        Ok(value) => value,
+                        Err(error) => json!({
+                            "ok": false,
+                            "steps": [{"name": "请求", "ok": false, "detail": error}],
+                        }),
+                    };
+                    self.test_results.insert(channel, value);
+                }
+                Event::ChannelPairCode { generation, result } if generation == self.generation => {
+                    self.busy.remove("channel-pair");
+                    match result {
+                        Ok(value) => {
+                            self.channel_pair_code = string(&value, "code");
+                            self.channel_pair_project = string(&value, "projectName");
+                            self.channel_pair_error.clear();
+                            module.toasts.success(module.ctx, t!("配对码已生成"));
+                        }
+                        Err(error) => {
+                            self.channel_pair_code.clear();
+                            self.channel_pair_error = error;
+                        }
+                    }
                 }
                 Event::PairCode { generation, result } if generation == self.generation => {
                     self.busy.remove("hub-pair");
@@ -411,6 +494,16 @@ impl ChannelsModule {
                         Ok(value) => {
                             self.pair_code = string(&value, "code");
                             self.pair_expires = value.get("expiresIn").and_then(Value::as_i64);
+                            self.pair_uri = string(&value, "pairUri");
+                            let qr_url = string(&value, "qrcodeUrl");
+                            self.pair_qr = if qr_url.is_empty() {
+                                None
+                            } else {
+                                decode_data_image(&qr_url, module.ctx)
+                            };
+                            self.pair_deadline = self.pair_expires.map(|secs| {
+                                Instant::now() + Duration::from_secs(secs.max(0) as u64)
+                            });
                         }
                         Err(error) => {
                             self.errors.insert("hub".into(), error);
@@ -462,6 +555,18 @@ impl ChannelsModule {
                     .show(ui);
                 }
             });
+            let last_disconnect = status
+                .get("lastDisconnect")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if last_disconnect > 0 {
+                ui.add_space(8.0);
+                Notice::warning(t!("曾断线重连"))
+                    .body(t!(
+                        "离线期间的消息可能丢失（微信按游标补收，飞书自动补齐历史）。"
+                    ))
+                    .show(ui);
+            }
         });
     }
 
@@ -777,6 +882,133 @@ impl ChannelsModule {
         }
     }
 
+    fn test_connection(&mut self, channel: &str, module: &mut ModuleCtx<'_>) {
+        if !module.network || self.busy.contains(&format!("test-{channel}")) {
+            return;
+        }
+        self.busy.insert(format!("test-{channel}"));
+        let api = module.api.clone();
+        let generation = self.generation;
+        let channel = channel.to_owned();
+        spawn(&self.tx, module.ctx, move || {
+            let result = api.post_value(&format!("/channels/{channel}/test"), json!({}));
+            Event::ChannelTest {
+                channel,
+                generation,
+                result,
+            }
+        });
+    }
+
+    fn generate_channel_pair_code(&mut self, module: &mut ModuleCtx<'_>, project_id: &str) {
+        if !module.network || project_id.is_empty() || self.busy.contains("channel-pair") {
+            return;
+        }
+        self.busy.insert("channel-pair".into());
+        self.channel_pair_error.clear();
+        let api = module.api.clone();
+        let generation = self.generation;
+        let project_id = project_id.to_owned();
+        spawn(&self.tx, module.ctx, move || {
+            let result = api.post_value("/channels/pair/code", json!({"projectId": project_id}));
+            Event::ChannelPairCode { generation, result }
+        });
+    }
+
+    fn connection_pair_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        module: &mut ModuleCtx<'_>,
+        channel: &str,
+        form: &Value,
+    ) {
+        let test_key = format!("test-{channel}");
+        let test_busy = self.busy.contains(&test_key);
+        let test_result = self.test_results.get(channel).cloned();
+        let project_id = text(form, "projectId", "");
+        let pair_busy = self.busy.contains("channel-pair");
+        let pair_code = self.channel_pair_code.clone();
+        let pair_project = self.channel_pair_project.clone();
+        let pair_error = self.channel_pair_error.clone();
+        let mut do_test = false;
+        let mut do_pair = false;
+        let mut do_copy = false;
+        modules::section(ui, module.theme, t!("连接与配对"), "", |ui| {
+            if Button::new(t!("测试连接"))
+                .loading(test_busy)
+                .enabled(!test_busy)
+                .show(ui)
+                .clicked()
+            {
+                do_test = true;
+            }
+            if let Some(result) = &test_result {
+                ui.add_space(8.0);
+                if let Some(steps) = result.get("steps").and_then(Value::as_array) {
+                    for step in steps {
+                        let ok = boolean(step, "ok", false);
+                        let name = string(step, "name");
+                        let detail = string(step, "detail");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(if ok { "✓" } else { "✗" }).strong());
+                            ui.label(format!("{name}：{detail}"));
+                        });
+                    }
+                }
+            }
+            ui.add_space(12.0);
+            if Button::new(t!("生成配对码"))
+                .enabled(!project_id.is_empty() && !pair_busy)
+                .loading(pair_busy)
+                .show(ui)
+                .clicked()
+            {
+                do_pair = true;
+            }
+            ui.label(
+                RichText::new(t!(
+                    "在任意渠道会话发送 /pair <配对码>，即可把该会话绑定到所选项目。"
+                ))
+                .small()
+                .color(module.theme.palette.label_secondary),
+            );
+            if !pair_error.is_empty() {
+                ui.add_space(8.0);
+                Notice::danger(t!("配对码生成失败"))
+                    .body(pair_error.as_str())
+                    .show(ui);
+            }
+            if !pair_code.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&pair_code).strong().size(22.0));
+                    if Button::new(t!("复制指令")).show(ui).clicked() {
+                        do_copy = true;
+                    }
+                    if !pair_project.is_empty() {
+                        ui.label(
+                            RichText::new(format!("→ {pair_project}"))
+                                .color(module.theme.palette.label_secondary),
+                        );
+                    }
+                });
+                ui.label(
+                    RichText::new(t!("5 分钟内有效，一次性使用。"))
+                        .small()
+                        .color(module.theme.palette.label_secondary),
+                );
+            }
+        });
+        if do_test {
+            self.test_connection(channel, module);
+        }
+        if do_pair {
+            self.generate_channel_pair_code(module, &project_id);
+        }
+        if do_copy {
+            module.ctx.copy_text(format!("/pair {pair_code}"));
+        }
+    }
     fn hub_form(&mut self, ui: &mut egui::Ui, module: &mut ModuleCtx<'_>, form: &mut Value) {
         let status = self.status.get("hub").cloned().unwrap_or_default();
         modules::section(
@@ -868,18 +1100,46 @@ impl ChannelsModule {
             }
             if !self.pair_code.is_empty() {
                 ui.add_space(12.0);
+                if let Some(texture) = &self.pair_qr {
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::new((texture.id(), egui::vec2(180.0, 180.0))));
+                    });
+                    ui.add_space(8.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&self.pair_code).strong().size(22.0));
                     if Button::new(t!("复制配对码")).show(ui).clicked() {
                         module.ctx.copy_text(self.pair_code.clone());
                     }
-                    if let Some(expires) = self.pair_expires {
-                        ui.label(crate::i18n::fill(
-                            t!("{expires} 秒内有效"),
-                            &[("expires", expires.to_string())],
-                        ));
+                    if !self.pair_uri.is_empty()
+                        && Button::new(t!("复制配对链接")).show(ui).clicked()
+                    {
+                        module.ctx.copy_text(self.pair_uri.clone());
                     }
                 });
+                let remaining = self
+                    .pair_deadline
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()).as_secs());
+                match remaining {
+                    Some(0) => {
+                        ui.label(
+                            RichText::new(t!("配对码已过期，请重新生成"))
+                                .color(module.theme.palette.label_secondary),
+                        );
+                    }
+                    Some(secs) => {
+                        ui.label(crate::i18n::fill(
+                            t!("{expires} 秒内有效"),
+                            &[("expires", secs.to_string())],
+                        ));
+                    }
+                    None => {}
+                }
+                ui.label(
+                    RichText::new(t!("手机扫码或点击配对链接即可连接，无需手输。"))
+                        .small()
+                        .color(module.theme.palette.label_secondary),
+                );
             }
             if !string(&status, "deviceId").is_empty() {
                 ui.add_space(12.0);
@@ -978,6 +1238,20 @@ fn initial_form(
     let mut form = status.clone();
     for key in ["appSecret", "secret", "clientSecret"] {
         form[key] = json!("");
+    }
+    if channel != "hub" {
+        let users = form
+            .get("allowedUsers")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        form["allowedUsers"] = json!(users);
     }
     if channel != "hub" {
         if text(&form, "defaultAgentId", "").is_empty() {
@@ -1088,6 +1362,16 @@ fn routing_form(
                 form,
                 "autoApprove",
             );
+            ui.add_space(12.0);
+            text_value(
+                ui,
+                theme,
+                t!("用户白名单"),
+                form,
+                "allowedUsers",
+                t!("逗号分隔的用户 ID，留空不限制"),
+                false,
+            );
         },
     );
 }
@@ -1124,6 +1408,7 @@ fn feishu_form(ui: &mut egui::Ui, theme: &Theme, form: &mut Value) {
             form,
             "richProgress",
         );
+        setup_guidance(ui, "feishu");
     });
 }
 fn wecom_form(ui: &mut egui::Ui, theme: &Theme, form: &mut Value) {
@@ -1138,6 +1423,7 @@ fn wecom_form(ui: &mut egui::Ui, theme: &Theme, form: &mut Value) {
         text_value(ui, theme, "Secret", form, "secret", hint, true);
         ui.add_space(12.0);
         text_value(ui, theme, "WebSocket URL", form, "wsUrl", "wss://…", false);
+        setup_guidance(ui, "wecom");
     });
 }
 fn qq_form(ui: &mut egui::Ui, theme: &Theme, form: &mut Value) {
@@ -1171,9 +1457,43 @@ fn qq_form(ui: &mut egui::Ui, theme: &Theme, form: &mut Value) {
             form,
             "nativeC2cStream",
         );
+        setup_guidance(ui, "qq");
     });
 }
 
+fn setup_guidance(ui: &mut egui::Ui, channel: &str) {
+    ui.add_space(8.0);
+    ui.collapsing(t!("配置指引"), |ui| match channel {
+        "feishu" => {
+            ui.hyperlink_to(t!("飞书开放平台"), "https://open.feishu.cn/app");
+            ui.label(t!("1. 创建企业自建应用，启用机器人能力"));
+            ui.label(t!(
+                "2. 权限：im:message、im:message:send_as_bot、im:resource（文件上传下载）；流式打字机另需 cardkit:card:write"
+            ));
+            ui.label(t!(
+                "3. 事件订阅选长连接模式：im.message.receive_v1、card.action.trigger"
+            ));
+            ui.label(t!("4. 发布应用后，将 App ID / App Secret 填入上方"));
+        }
+        "wecom" => {
+            ui.hyperlink_to(
+                t!("企业微信管理后台"),
+                "https://work.weixin.qq.com/wework_admin/frame",
+            );
+            ui.label(t!("应用管理 → 智能机器人 → 创建机器人，连接方式选长连接"));
+            ui.label(t!("将 Bot ID / Secret 填入上方；私有部署企业可自定义 WebSocket URL"));
+        }
+        "qq" => {
+            ui.hyperlink_to(t!("QQ 机器人开放平台"), "https://q.qq.com");
+            ui.label(t!("创建机器人后获取 App ID / Client Secret"));
+            ui.label(t!(
+                "正式环境默认启用 IP 白名单：把本机出口 IP 加入白名单，否则无法连接"
+            ));
+            ui.label(t!("沙箱联调可用环境变量 WORK_QQ_API_BASE 覆盖接入域名"));
+        }
+        _ => {}
+    });
+}
 fn text_value(
     ui: &mut egui::Ui,
     theme: &Theme,

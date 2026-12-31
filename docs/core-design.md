@@ -624,16 +624,18 @@ Zone C — Scratch:  当前 Turn user/tool + 调用末尾 ephemeral user（turn-
 
 | 通道 | 连接 | 渐进流 | 审批 / ask | 备注 |
 |------|------|--------|------------|------|
-| **飞书** | 出站长连接 | 进度卡 PATCH（可挂审批按钮） | schema 2.0 交互卡片 / 表单 | `auto_approve` 默认 false |
-| **QQ** | Gateway WS | `native_c2c_stream` | Keyboard | 群 `require_mention` / `deny_tools` |
-| **企微** | 出站 WS | 原生 `msgtype: stream` | 流内文字菜单 | ~5s 占位规则 |
-| **微信** | iLink 长轮询 | 「正在处理…」→ 终态（无中途编辑） | 回复 `1/2/3` 文字菜单 | peer `/project` 覆盖账号默认项目 |
+| **飞书** | 出站长连接（应用服务端 ClientConfig）；重连离线历史补齐（`im/v1/messages`，需 im:message 读权限） | CardKit 流式打字机（需 `cardkit:card:write`，缺权限回退进度卡 PATCH）；终态卡带耗时 note 尾注 | schema 2.0 交互卡片 / 表单（显式 `update_multi:true`） | 卡片回调先 ACK 后异步；message_id 去重（WS 与补齐共享）；文本编辑用 PUT；出站媒体 multipart 上传（图 ≤10MB / 文件 ≤30MB） |
+| **QQ** | Gateway WS（`api.bot.qq.com`） | `native_c2c_stream`（replace 前缀不可改写）+ `input_notify` 输入状态 | Keyboard（label ≤10 字符）；markdown 工具行加粗 | 被动窗口 60 分钟；msg_id 去重；关闭码策略；群全量 `GROUP_MESSAGE_CREATE`；出站媒体 `/files` 直传（≤5MB）/ 分片上传（>5MB，upload_prepare/part_finish，200MB 硬限） |
+| **企微** | 出站 WS | 原生 `msgtype: stream` markdown（ack 管理、20480 字节截断、终态状态标题、超 10 分钟经 `aibot_send_msg` 续接） | `button_interaction` 模板卡片（点击回调 → `aibot_respond_update_msg` 原地更新；失败回退文字菜单） | 事件回调（被踢停连 / 欢迎语 / feedback）；图片 / 文件 / 视频 / 混排入站；出站媒体三步上传（512KB 分片，media_id 回复） |
+| **微信** | iLink 长轮询（协议世代 3.1.0） | 「正在处理…」→ 终态 + `sendtyping` 输入状态 | 回复 `1/2/3` 文字菜单；终态 ✅/❌ 状态标题（markdown 自动转纯文本） | PIN 验证码 / 自动刷码；ret=-14 暂停 1h；owner 校验；出站媒体 getuploadurl + AES-128-ECB + CDN（x-encrypted-param） |
 
 出站统一为 `OutboundMessage`（text / markdown / card）；Endpoint 按 `Capabilities` 降级（如微信 card → 编号文本）。
 
+上传去重缓存（平台+账号+md5→media 引用，按平台 TTL）；断线重连在状态卡可见（lastDisconnect）。配对与运维：设置页提供**测试连接**（分步凭证/连通性诊断）与**配对码**（桌面生成 6 位码，渠道会话发送 `/pair <码>` 即绑定项目，5 分钟一次性）；`/files`、`/get` 浏览与获取项目文件；`/stop`（停/停止/取消）中止进行中回合；**用户白名单**（allowedUsers，空=不限）；各平台表单内置配置指引（权限清单 / 长连接事件 / IP 白名单）。终态回复发送失败入 **outbox** 持久化退避重试（≤5 次）；自动化可配 deliverChannel/deliverPeer，完成后结果经 outbox 投递到渠道。
+
 ### 12.3 非目标（通道层）
 
-独立原生 App / 小程序、非官方 QQ 协议、用 IM 复刻完整桌面 Trace/Memory/Settings、完整二进制出站上传、微信原生卡片（iLink 无）。
+独立原生 App / 小程序、非官方 QQ 协议、用 IM 复刻完整桌面 Trace/Memory/Settings、微信原生卡片（iLink 无）。敏感文件（密钥/凭据类，路径+内容双层检测）禁止经渠道出域，`/files` 列表隐藏、`/get` 显式拒绝。出站媒体默认**懒加载**：turn 报告附文件清单 + 获取按钮（飞书卡片 / 企微模板卡 / QQ 键盘），点击才上传投递（数据最小化，文件平时不出本机）；微信经 /get 命令；单条 ≤3 个附件，按各平台大小/格式限制降级或跳过；QQ >5MB 分片上传暂未实现。
 
 ---
 

@@ -8,6 +8,9 @@ struct DanmoApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(model)
+                .onOpenURL { url in
+                    model.handlePairURL(url)
+                }
         }
     }
 }

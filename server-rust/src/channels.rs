@@ -13,6 +13,8 @@ pub(crate) struct WeixinChannel {
     pub(crate) default_agent_id: String,
     pub(crate) default_model_id: String,
     pub(crate) auto_approve: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) allowed_users: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) default_project_id: String,
 }
@@ -31,6 +33,8 @@ pub(crate) struct FeishuChannel {
     pub(crate) domain: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) project_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) allowed_users: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rich_progress: Option<bool>,
 }
@@ -45,6 +49,8 @@ pub(crate) struct WecomChannel {
     pub(crate) bot_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) secret: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) allowed_users: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) ws_url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -65,6 +71,8 @@ pub(crate) struct QQChannel {
     pub(crate) project_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) native_c2c_stream: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) allowed_users: Vec<String>,
     #[serde(default)]
     pub(crate) group: QQGroupPolicy,
 }
@@ -201,6 +209,7 @@ fn feishu_status_payload(fs: &FeishuChannel, running: bool) -> Value {
         "projectId": fs.project_id,
         "hasAppSecret": !fs.app_secret.is_empty(),
         "richProgress": fs.rich_progress.unwrap_or(true),
+        "allowedUsers": fs.allowed_users,
     })
 }
 
@@ -215,6 +224,7 @@ fn wecom_status_payload(wc: &WecomChannel, running: bool) -> Value {
         "projectId": wc.project_id,
         "wsUrl": wc.ws_url,
         "hasSecret": !wc.secret.is_empty(),
+        "allowedUsers": wc.allowed_users,
     })
 }
 
@@ -236,6 +246,7 @@ fn qq_status_payload(qc: &QQChannel, running: bool) -> Value {
         "groupDenyTools": deny_tools,
         "requireMention": qc.group.require_mention.unwrap_or(true),
         "nativeC2cStream": qc.native_c2c_stream.unwrap_or(true),
+        "allowedUsers": qc.allowed_users,
     })
 }
 
@@ -250,7 +261,11 @@ pub(crate) async fn feishu_status(
         .as_ref()
         .map(|runtime| runtime.feishu_running())
         .unwrap_or(false);
-    Ok(Json(feishu_status_payload(&fs, running)))
+    let mut payload = feishu_status_payload(&fs, running);
+    if let Some(runtime) = state.channel_runtime.as_ref() {
+        payload["lastDisconnect"] = json!(runtime.feishu_last_disconnect());
+    }
+    Ok(Json(payload))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -271,6 +286,8 @@ pub(crate) struct FeishuConfigureRequest {
     app_secret: String,
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
     project_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    allowed_users: Option<Vec<String>>,
     rich_progress: Option<bool>,
 }
 
@@ -313,6 +330,9 @@ pub(crate) async fn feishu_configure(
     }
     if request.rich_progress.is_some() {
         fs.rich_progress = request.rich_progress;
+    }
+    if let Some(users) = request.allowed_users {
+        fs.allowed_users = users;
     }
     validate_channel_default_agent(&state, &fs.default_agent_id)?;
     if request.enabled {
@@ -364,7 +384,11 @@ pub(crate) async fn wecom_status(
         .as_ref()
         .map(|runtime| runtime.wecom_running())
         .unwrap_or(false);
-    Ok(Json(wecom_status_payload(&wc, running)))
+    let mut payload = wecom_status_payload(&wc, running);
+    if let Some(runtime) = state.channel_runtime.as_ref() {
+        payload["lastDisconnect"] = json!(runtime.wecom_last_disconnect());
+    }
+    Ok(Json(payload))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -381,6 +405,8 @@ pub(crate) struct WecomConfigureRequest {
     bot_id: String,
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
     secret: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    allowed_users: Option<Vec<String>>,
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
     ws_url: String,
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
@@ -417,6 +443,9 @@ pub(crate) async fn wecom_configure(
     }
     if !request.project_id.is_empty() {
         wc.project_id = request.project_id;
+    }
+    if let Some(users) = request.allowed_users {
+        wc.allowed_users = users;
     }
     validate_channel_default_agent(&state, &wc.default_agent_id)?;
     if request.enabled {
@@ -468,7 +497,11 @@ pub(crate) async fn qq_status(
         .as_ref()
         .map(|runtime| runtime.qq_running())
         .unwrap_or(false);
-    Ok(Json(qq_status_payload(&qc, running)))
+    let mut payload = qq_status_payload(&qc, running);
+    if let Some(runtime) = state.channel_runtime.as_ref() {
+        payload["lastDisconnect"] = json!(runtime.qq_last_disconnect());
+    }
+    Ok(Json(payload))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -487,6 +520,8 @@ pub(crate) struct QQConfigureRequest {
     client_secret: String,
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
     project_id: String,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    allowed_users: Option<Vec<String>>,
     group_deny_tools: Option<Vec<String>>,
     require_mention: Option<bool>,
     native_c2c_stream: Option<bool>,
@@ -528,6 +563,9 @@ pub(crate) async fn qq_configure(
     }
     if request.native_c2c_stream.is_some() {
         qc.native_c2c_stream = request.native_c2c_stream;
+    }
+    if let Some(users) = request.allowed_users {
+        qc.allowed_users = users;
     }
     validate_channel_default_agent(&state, &qc.default_agent_id)?;
     if request.enabled {
@@ -591,6 +629,8 @@ pub(crate) struct WeixinConfigureRequest {
     #[serde(default, deserialize_with = "crate::json::null_to_default")]
     default_model_id: String,
     auto_approve: Option<bool>,
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    allowed_users: Option<Vec<String>>,
 }
 
 pub(crate) async fn weixin_configure(
@@ -613,6 +653,9 @@ pub(crate) async fn weixin_configure(
         wx.auto_approve = auto_approve;
     } else if request.enabled {
         wx.auto_approve = false;
+    }
+    if let Some(users) = request.allowed_users {
+        wx.allowed_users = users;
     }
     validate_channel_default_agent(&state, &wx.default_agent_id)?;
     if request.enabled {
@@ -738,6 +781,52 @@ pub(crate) async fn weixin_update_account(
         .map(Json)
 }
 
+pub(crate) async fn channel_test(
+    State(state): State<crate::AppState>,
+    axum::extract::Path(channel): axum::extract::Path<String>,
+) -> Result<Json<Value>, crate::ApiError> {
+    Ok(Json(
+        crate::channels_runtime::test_channel_connection(&state, &channel).await?,
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ChannelPairCodeRequest {
+    #[serde(default, deserialize_with = "crate::json::null_to_default")]
+    project_id: String,
+}
+
+pub(crate) async fn channel_pair_code(
+    State(state): State<crate::AppState>,
+    Json(request): Json<ChannelPairCodeRequest>,
+) -> Result<Json<Value>, crate::ApiError> {
+    let project_id = request.project_id.trim();
+    if project_id.is_empty() {
+        return Err(crate::ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "projectId required".into(),
+        ));
+    }
+    let products = state.products.clone().ok_or_else(|| {
+        crate::ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "channel manager unavailable".to_string(),
+        )
+    })?;
+    let project = products
+        .store()
+        .project(project_id)
+        .map_err(|_| crate::ApiError::new(StatusCode::BAD_REQUEST, "项目不存在".to_string()))?;
+    let code = crate::channels_runtime::create_channel_pair_code(&project.id);
+    Ok(Json(json!({
+        "code": code,
+        "expiresIn": 300,
+        "projectId": project.id,
+        "projectName": project.name,
+    })))
+}
+
 pub(crate) async fn weixin_bindings(
     State(state): State<crate::AppState>,
 ) -> Result<Json<Value>, crate::ApiError> {
@@ -847,10 +936,22 @@ mod tests {
             else {
                 return;
             };
-            let _ = events_tx.send(subscribe.to_text().unwrap_or_default().to_string());
+            let subscribe_text = subscribe.to_text().unwrap_or_default().to_string();
+            let _ = events_tx.send(subscribe_text.clone());
+            let subscribe_req_id = serde_json::from_str::<Value>(&subscribe_text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .pointer("/headers/req_id")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+                .unwrap_or_default();
             let _ = sink
                 .send(Message::Text(
-                    json!({"errcode":0,"errmsg":"ok"}).to_string().into(),
+                    json!({"headers":{"req_id":subscribe_req_id},"errcode":0,"errmsg":"ok"})
+                        .to_string()
+                        .into(),
                 ))
                 .await;
             let callback = json!({
@@ -999,7 +1100,10 @@ mod tests {
             .iter()
             .find(|value| value.pointer("/body/stream/finish") == Some(&json!(true)))
             .expect("final stream reply");
-        assert_eq!(final_reply["body"]["stream"]["content"], "hello from agent");
+        assert_eq!(
+            final_reply["body"]["stream"]["content"],
+            "**已完成**\n\nhello from agent"
+        );
         let binding = store
             .channel_binding("wecom", "bot-1", "u1")
             .unwrap()
@@ -1016,6 +1120,7 @@ mod tests {
     async fn qq_gateway_streams_c2c_reply_and_reports_running_status() {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
+        let _env = crate::channels_runtime::QQ_ENV_LOCK.lock().await;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ws_addr = listener.local_addr().unwrap();
@@ -1211,7 +1316,8 @@ mod tests {
                     serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null)
                 })
                 .collect::<Vec<_>>();
-            if stream_bodies.len() >= 2 || tokio::time::Instant::now() >= deadline {
+            let finished = stream_bodies.iter().any(|body| body["input_state"] == 10);
+            if finished || tokio::time::Instant::now() >= deadline {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1223,7 +1329,11 @@ mod tests {
             .iter()
             .find(|body| body["input_state"] == 10)
             .expect("final stream update");
-        assert_eq!(final_body["content_raw"], "**已完成**\n\nhello from agent");
+        // replace-mode finish extends the sent prefix instead of prepending.
+        assert_eq!(
+            final_body["content_raw"],
+            "正在处理…\n\nhello from agent\n\n**已完成**"
+        );
         assert_eq!(final_body["stream_msg_id"], "stream-1");
 
         let mut binding = None;
@@ -1251,6 +1361,7 @@ mod tests {
 
     #[tokio::test]
     async fn feishu_websocket_acks_event_and_patches_reply() {
+        let _env = crate::channels_runtime::FEISHU_ENV_LOCK.lock().await;
         use crate::channels_runtime::{
             decode_feishu_frame, encode_feishu_frame, FeishuFrame, FeishuHeader,
         };
@@ -1496,7 +1607,7 @@ mod tests {
             .unwrap()
             .contains("正在处理…"));
         let final_body = patched_final.expect("feishu final patch");
-        assert_eq!(final_body["msg_type"], "interactive");
+        assert!(final_body.get("msg_type").is_none());
         let final_content: Value =
             serde_json::from_str(final_body["content"].as_str().unwrap()).unwrap();
         assert_eq!(final_content["header"]["title"]["content"], "已完成");
@@ -1528,7 +1639,7 @@ mod tests {
     #[tokio::test]
     async fn weixin_login_monitor_replies_and_account_management() {
         let api = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
             .and(wiremock::matchers::path("/ilink/bot/get_bot_qrcode"))
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
                 "qrcode":"qr-1","qrcode_img_content":"data:image/png;base64,AAAA"
@@ -1542,7 +1653,7 @@ mod tests {
                 "bot_token":"wx-token",
                 "ilink_bot_id":"bot@im",
                 "baseurl": api.uri(),
-                "ilink_user_id":"wx-user"
+                "ilink_user_id":"wx-peer"
             })))
             .mount(&api)
             .await;
@@ -1717,7 +1828,9 @@ mod tests {
         assert_eq!(sent[0]["msg"]["context_token"], "ctx-1");
         let final_send = sent
             .iter()
-            .find(|body| body["msg"]["item_list"][0]["text_item"]["text"] == "hello from agent")
+            .find(|body| {
+                body["msg"]["item_list"][0]["text_item"]["text"] == "✅ 已完成\n\nhello from agent"
+            })
             .expect("final weixin reply");
         assert_eq!(final_send["msg"]["to_user_id"], "wx-peer");
         assert_eq!(final_send["msg"]["context_token"], "ctx-1");
@@ -1895,6 +2008,84 @@ mod tests {
             let (status, body) = call(&app, method, uri, Some(json!({}))).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(body["error"], "weixin bridge unavailable");
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_test_diagnoses_feishu_and_qq_credentials() {
+        let _env = crate::channels_runtime::QQ_ENV_LOCK.lock().await;
+        let _env2 = crate::channels_runtime::FEISHU_ENV_LOCK.lock().await;
+        let api = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(
+                "/open-apis/auth/v3/tenant_access_token/internal",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "code":0,"tenant_access_token":"tok","expire":7200
+            })))
+            .mount(&api)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/callback/ws/endpoint"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "code":0,"data":{"URL":"wss://example?service_id=7"}
+            })))
+            .mount(&api)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/token"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "code":100016,"message":"client secret error"
+            })))
+            .mount(&api)
+            .await;
+        let old_feishu = std::env::var("WORK_FEISHU_API_ORIGIN").ok();
+        let old_qq = std::env::var("WORK_QQ_TOKEN_URL").ok();
+        std::env::set_var("WORK_FEISHU_API_ORIGIN", api.uri());
+        std::env::set_var("WORK_QQ_TOKEN_URL", format!("{}/token", api.uri()));
+        let temp = tempfile::tempdir().unwrap();
+        let app = test_app(&temp);
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/v1/channels/feishu",
+            Some(json!({"enabled": false, "appId":"cli_1","appSecret":"sec"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/v1/channels/feishu/test",
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["steps"].as_array().unwrap().len(), 2);
+
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/v1/channels/qq",
+            Some(json!({"enabled": false, "appId":"app-1","clientSecret":"bad"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = call(&app, "POST", "/api/v1/channels/qq/test", Some(json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], false, "{body}");
+        assert!(body["steps"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("100016"));
+        match old_feishu {
+            Some(value) => std::env::set_var("WORK_FEISHU_API_ORIGIN", value),
+            None => std::env::remove_var("WORK_FEISHU_API_ORIGIN"),
+        }
+        match old_qq {
+            Some(value) => std::env::set_var("WORK_QQ_TOKEN_URL", value),
+            None => std::env::remove_var("WORK_QQ_TOKEN_URL"),
         }
     }
 }

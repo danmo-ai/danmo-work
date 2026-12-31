@@ -460,6 +460,14 @@ impl AppState {
                 axum::routing::put(channels::qq_configure),
             )
             .route(
+                "/api/v1/channels/{channel}/test",
+                axum::routing::post(channels::channel_test),
+            )
+            .route(
+                "/api/v1/channels/pair/code",
+                axum::routing::post(channels::channel_pair_code),
+            )
+            .route(
                 "/api/v1/market/sources",
                 axum::routing::get(market::list_sources),
             )

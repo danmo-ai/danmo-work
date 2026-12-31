@@ -1072,6 +1072,21 @@ pub(crate) async fn remote_configure(
     )))
 }
 
+/// Pairing link + QR: phone scans or taps instead of typing hub URL and code.
+fn build_pairing_payload(hub: &str, code: &str, expires_in: i64) -> Value {
+    let pair_uri =
+        reqwest::Url::parse_with_params("danmowork://pair", &[("hub", hub), ("code", code)])
+            .map(|url| url.to_string())
+            .unwrap_or_default();
+    let qrcode_url = crate::channels_runtime::qr_png_data_url(&pair_uri).ok();
+    json!({
+        "code": code,
+        "expiresIn": expires_in,
+        "pairUri": pair_uri,
+        "qrcodeUrl": qrcode_url,
+    })
+}
+
 pub(crate) async fn remote_pair_code(
     State(state): State<crate::AppState>,
 ) -> Result<Json<Value>, crate::ApiError> {
@@ -1095,7 +1110,11 @@ pub(crate) async fn remote_pair_code(
         ));
     }
     match connector.request_pairing_code().await {
-        Ok((code, expires_in)) => Ok(Json(json!({"code": code, "expiresIn": expires_in}))),
+        Ok((code, expires_in)) => {
+            let cfg = connector.config();
+            let hub = hub_https_base(&cfg.hub_url);
+            Ok(Json(build_pairing_payload(&hub, &code, expires_in)))
+        }
         Err(error) => Err(crate::ApiError::new(StatusCode::BAD_GATEWAY, error)),
     }
 }
@@ -1307,5 +1326,23 @@ mod tests {
         assert_eq!(code, "abc123");
         assert_eq!(expires, 300);
         pair_connector.revoke_tokens().await.unwrap();
+    }
+
+    #[test]
+    fn pairing_payload_carries_deeplink_and_scannable_qr() {
+        use base64::Engine as _;
+        let payload = build_pairing_payload("https://hub.danmo.work", "ABC123", 300);
+        assert_eq!(payload["code"], "ABC123");
+        assert_eq!(payload["expiresIn"], 300);
+        let uri = payload["pairUri"].as_str().unwrap();
+        assert!(uri.starts_with("danmowork://pair?"), "{uri}");
+        assert!(uri.contains("hub=https%3A%2F%2Fhub.danmo.work"), "{uri}");
+        assert!(uri.contains("code=ABC123"), "{uri}");
+        let qr = payload["qrcodeUrl"].as_str().unwrap();
+        assert!(qr.starts_with("data:image/png;base64,"));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(qr.trim_start_matches("data:image/png;base64,"))
+            .unwrap();
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
     }
 }

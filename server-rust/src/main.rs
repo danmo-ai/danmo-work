@@ -261,6 +261,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         danmo_work_server::automations::AutomationManager::open(config.product_db_path.clone())?;
     automations.set_products(products.clone());
     automations.set_projects(projects.clone());
+    automations.set_config(config_manager.clone());
     products.recover_session_deletions()?;
     products.migrate_archived_sessions()?;
     // Waiting gates survive restarts. Only deadlines or explicit decisions wake them.

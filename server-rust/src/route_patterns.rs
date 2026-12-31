@@ -56,6 +56,8 @@ pub(crate) const ROUTES: &[(&str, &[&str])] = &[
     ("/api/v1/channels/wecom", &["PUT"]),
     ("/api/v1/channels/qq/status", &["GET"]),
     ("/api/v1/channels/qq", &["PUT"]),
+    ("/api/v1/channels/{channel}/test", &["POST"]),
+    ("/api/v1/channels/pair/code", &["POST"]),
     ("/api/v1/market/sources", &["GET"]),
     ("/api/v1/market/catalog", &["GET"]),
     ("/api/v1/market/install", &["POST"]),

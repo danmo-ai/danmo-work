@@ -33,6 +33,8 @@ aes = "0.8"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 sha2 = "0.10"
+md-5 = "0.10"
+sha1 = "0.10"
 zip = "2"
 danmo-agent = { path = "../../danmo-agent/crates/agent" }
 danmo-office = { path = "../../danmo-ui/crates/danmo-office" }
@@ -40,7 +42,7 @@ model-client = { path = "../../danmo-agent/crates/model-client" }
 model-types = { path = "../../danmo-agent/crates/model-types" }
 futures-core = "0.3"
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"

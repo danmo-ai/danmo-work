@@ -377,6 +377,29 @@ pub struct ProductStore {
     pub(crate) ask_waiters:
         Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
 }
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ChannelTarget {
+    pub channel_type: String,
+    pub account_id: String,
+    pub receive_id: String,
+    pub receive_type: String,
+    pub context: Value,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProductOutboxEntry {
+    pub id: String,
+    pub channel_type: String,
+    pub account_id: String,
+    pub receive_id: String,
+    pub receive_type: String,
+    pub context_json: String,
+    pub text: String,
+    pub attempts: i64,
+    pub status: String,
+    pub next_attempt_at: String,
+}
+
 impl ProductStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ProductError> {
         let path = path.as_ref();
@@ -478,6 +501,20 @@ impl ProductStore {
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY(channel_type, account_id, peer_id)
             );
+            CREATE TABLE IF NOT EXISTS product_channel_outbox (
+                id TEXT PRIMARY KEY,
+                channel_type TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                receive_id TEXT NOT NULL,
+                receive_type TEXT NOT NULL,
+                context_json TEXT NOT NULL,
+                text TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                next_attempt_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS weixin_accounts (
                 account_id TEXT PRIMARY KEY,
                 token TEXT NOT NULL,
@@ -551,6 +588,7 @@ impl ProductStore {
             CREATE TABLE product_pending_messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL, attachments_json TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, agent_id TEXT NOT NULL, model_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE INDEX product_pending_session_order ON product_pending_messages(session_id, status, position, created_at);
             CREATE TABLE product_channel_bindings (channel_type TEXT NOT NULL, account_id TEXT NOT NULL, peer_id TEXT NOT NULL, session_id TEXT NOT NULL, meta_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(channel_type, account_id, peer_id));
+            CREATE TABLE product_channel_outbox (id TEXT PRIMARY KEY, channel_type TEXT NOT NULL, account_id TEXT NOT NULL, receive_id TEXT NOT NULL, receive_type TEXT NOT NULL, context_json TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', next_attempt_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE weixin_accounts (account_id TEXT PRIMARY KEY, token TEXT NOT NULL, base_url TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT NOT NULL, sync_buf TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             CREATE TABLE weixin_bindings (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, peer_user_id TEXT NOT NULL, session_id TEXT NOT NULL, context_token TEXT NOT NULL, meta_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(account_id, peer_user_id));
             "#,
@@ -850,6 +888,95 @@ impl ProductStore {
             })
             .optional()?;
         Ok(binding)
+    }
+
+    pub(crate) fn enqueue_channel_outbox(
+        &self,
+        target: &ChannelTarget,
+        text: &str,
+    ) -> Result<(), ProductError> {
+        let conn = self.conn.lock().expect("product store lock");
+        let timestamp = now();
+        conn.execute(
+            "INSERT INTO product_channel_outbox(id,channel_type,account_id,receive_id,receive_type,context_json,text,attempts,status,next_attempt_at,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,0,'pending',?8,?9,?10)",
+            params![
+                new_id("outbox"),
+                target.channel_type,
+                target.account_id,
+                target.receive_id,
+                target.receive_type,
+                target.context.to_string(),
+                text,
+                timestamp,
+                timestamp,
+                timestamp
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn list_due_channel_outbox(
+        &self,
+        now: &str,
+        limit: i64,
+    ) -> Result<Vec<ProductOutboxEntry>, ProductError> {
+        let conn = self.conn.lock().expect("product store lock");
+        let mut statement = conn.prepare(
+            "SELECT id,channel_type,account_id,receive_id,receive_type,context_json,text,attempts,status,next_attempt_at FROM product_channel_outbox WHERE status='pending' AND next_attempt_at<=?1 ORDER BY next_attempt_at LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![now, limit], |row| {
+            Ok(ProductOutboxEntry {
+                id: row.get(0)?,
+                channel_type: row.get(1)?,
+                account_id: row.get(2)?,
+                receive_id: row.get(3)?,
+                receive_type: row.get(4)?,
+                context_json: row.get(5)?,
+                text: row.get(6)?,
+                attempts: row.get(7)?,
+                status: row.get(8)?,
+                next_attempt_at: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub(crate) fn update_channel_outbox(
+        &self,
+        id: &str,
+        attempts: i64,
+        status: &str,
+        next_attempt_at: &str,
+    ) -> Result<(), ProductError> {
+        let conn = self.conn.lock().expect("product store lock");
+        conn.execute(
+            "UPDATE product_channel_outbox SET attempts=?2, status=?3, next_attempt_at=?4, updated_at=?5 WHERE id=?1",
+            params![id, attempts, status, next_attempt_at, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_channel_bindings(
+        &self,
+        channel_type: &str,
+    ) -> Result<Vec<ProductChannelBinding>, ProductError> {
+        let conn = self.conn.lock().expect("product store lock");
+        let mut statement = conn.prepare(
+            "SELECT channel_type, account_id, peer_id, session_id, meta_json, created_at, updated_at FROM product_channel_bindings WHERE channel_type = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = statement.query_map(params![channel_type], |row| {
+            let meta_json: String = row.get(4)?;
+            Ok(ProductChannelBinding {
+                channel_type: row.get(0)?,
+                account_id: row.get(1)?,
+                peer_id: row.get(2)?,
+                session_id: row.get(3)?,
+                meta: serde_json::from_str(&meta_json).unwrap_or_default(),
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn upsert_channel_binding(
