@@ -8,12 +8,14 @@ Usage (from repo root):
 PNG and ICO are written on every platform. macOS .icns needs `iconutil`
 and is skipped with a warning when that tool is missing. Pillow is required.
 
-Design follows the Danmo Novel / DanQing family so the apps read as one
-set: a deep-ink ground (#3A1620) and the three traditional pigments
-(朱砂 vermilion, 石青 azurite, 赭石 ochre). Danmo Work is the work pad —
-a cream clipboard with a cinnabar clip, two azurite rules, and an ochre
-cut edge. The macOS continuous-curvature squircle is kept because this
-icon ships as a desktop .icns / .ico, not as a full-bleed mobile asset.
+Design follows the Danmo Novel / DanQing family mode: one rounded square
+plus a few circles of different colour and size. The ground is the deep
+plum ink shared with Danmo Novel, inside a porcelain squircle bezel; the
+mark is a cluster of the three
+traditional pigments (朱砂 vermilion, 石青 azurite, 赭石 ochre) descending
+in size, so the rhythm survives at 16pt where a detailed scene collapses.
+The macOS continuous-curvature squircle is kept because this icon ships
+as a desktop .icns / .ico, not as a full-bleed mobile asset.
 
 Everything is drawn at 4x and downsampled once.
 """
@@ -27,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MASTER = os.path.join(SCRIPT_DIR, "icon_master.png")
@@ -36,26 +38,37 @@ PREVIEW = os.path.join(SCRIPT_DIR, "..", "out", "app-icon-preview.png")
 SIZE = 1024
 SS = 4
 
-# Pigments shared with Danmo Novel, sampled from its shipped icon.
+# Pigments and ink ground shared with Danmo Novel so the apps read as
+# one set: same plum ink, different mark.
 INK = (58, 22, 32)          # #3A1620  deep plum ink ground
-VERMILION = (201, 55, 86)   # #C93756  朱砂 — the clip
-AZURITE = (42, 122, 130)    # #2A7A82  石青 — the rules
-OCHRE = (200, 172, 128)     # #C8AC80  赭石 — cut edge
-PAPER = (242, 230, 208)     # #F2E6D0  warmed page
-PAPER_SHADE = (223, 203, 172)
+VERMILION = (201, 55, 86)   # #C93756  朱砂 — the lead orb
+AZURITE = (42, 122, 130)    # #2A7A82  石青 — the second orb
+OCHRE = (200, 172, 128)     # #C8AC80  赭石 — the small orb
+RIM_LIGHT = (250, 250, 251)  # porcelain bezel, lit from above
+RIM_SHADE = (196, 196, 199)
 
-# Squircle tuning: 824px artwork centred in the 1024 canvas.
+# Squircle tuning: 824px artwork centred in the 1024 canvas. The inner
+# squircle leaves a bezel of ~8% of the tile, as in the family reference.
 SQUIRCLE_HALF = 412
 SQUIRCLE_N = 5.0
+INNER_HALF = 348
+
+# Orb cluster: (cx, cy, radius, pigment). Sizes descend so the triangle
+# reads as one gesture; gaps stay ~25-35px so orbs never fuse at 32pt.
+ORBS = [
+    (404, 438, 118, VERMILION),
+    (642, 484, 96, AZURITE),
+    (518, 624, 66, OCHRE),
+]
 
 
 def lerp(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def _squircle_mask(size: int) -> Image.Image:
+def _squircle_mask(size: int, half: float = SQUIRCLE_HALF) -> Image.Image:
     cx = cy = size / 2
-    a = SQUIRCLE_HALF * (size / SIZE)
+    a = half * (size / SIZE)
     n = SQUIRCLE_N
     pts = []
     for i in range(720):
@@ -72,56 +85,75 @@ def _squircle_mask(size: int) -> Image.Image:
     return mask
 
 
-def _ground(size: int) -> Image.Image:
-    """Full ink ground with a soft top-left lift.
+def _wash(size: int, base, light, vertical: bool = False) -> Image.Image:
+    """Low-contrast wash on a small grid, upscaled so it stays cheap at 4x.
 
-    A flat fill looks dead at 1024 and muddy at 20pt; a very low-contrast
-    diagonal wash keeps depth without reading as a gradient. Computed on a
-    small grid and upscaled so the wash stays cheap at 4x.
+    A flat fill looks dead at 1024 and muddy at 20pt; the wash keeps depth
+    without reading as a gradient. Diagonal for the ink ground, vertical
+    for the porcelain bezel.
     """
     n = 64
-    img = Image.new("RGB", (n, n), INK)
+    img = Image.new("RGB", (n, n), base)
     px = img.load()
-    light = (76, 34, 48)
     for y in range(n):
         for x in range(n):
-            d = (x + y) / (2 * n)
+            d = y / n if vertical else (x + y) / (2 * n)
             t = max(0.0, 1.0 - d * 1.55) ** 2
-            px[x, y] = lerp(INK, light, t * 0.55)
+            px[x, y] = lerp(base, light, t * 0.55)
     return img.resize((size, size), Image.BICUBIC)
 
 
+def _ground(size: int) -> Image.Image:
+    return _wash(size, INK, (76, 34, 48))
+
+
+def _rim(size: int) -> Image.Image:
+    return _wash(size, RIM_SHADE, RIM_LIGHT, vertical=True)
+
+
+def _orb(size_scale: int, cx: int, cy: int, r: int, color):
+    """One pigment orb with a soft top-left lift, as a (layer, mask) pair."""
+    s = size_scale
+    light = lerp(color, (255, 255, 255), 0.16)
+    dark = lerp(color, (0, 0, 0), 0.14)
+    n = 48
+    grid = Image.new("RGB", (n, n), color)
+    px = grid.load()
+    for gy in range(n):
+        for gx in range(n):
+            x = cx - r + (gx + 0.5) * (2 * r / n)
+            y = cy - r + (gy + 0.5) * (2 * r / n)
+            d = ((x - cx) + (y - cy)) / (2 * r)
+            t = (1 - d) / 2
+            px[gx, gy] = lerp(dark, light, t ** 1.25)
+    layer = grid.resize((2 * r * s, 2 * r * s), Image.BICUBIC)
+    mask = Image.new("L", (2 * r * s, 2 * r * s), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, 2 * r * s - 1, 2 * r * s - 1], fill=255)
+    return layer, mask
+
+
 def _draw_mark(img: Image.Image) -> None:
-    """Cream work pad, scaled to sit with Novel's book at the same weight."""
-    d = ImageDraw.Draw(img)
+    """The circle cluster: contact shadow first, then the three orbs."""
     s = SS
 
-    def box(x0, y0, x1, y1):
-        return [x0 * s, y0 * s, x1 * s, y1 * s]
+    # Soft contact shadow computed at 1x (already smooth) and lifted to 4x.
+    shadow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    d = ImageDraw.Draw(shadow)
+    for cx, cy, r, _ in ORBS:
+        d.ellipse([cx - r, cy - r + 12, cx + r, cy + r + 12], fill=(0, 0, 0, 88))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(12))
+    shadow = shadow.resize((SIZE * s, SIZE * s), Image.BICUBIC)
+    img.paste(shadow, (0, 0), shadow)
 
-    # Back sheet, ochre cut edge, then the cream board. One thin edge is
-    # enough; more sheets turn to grey mush below ~40pt. The pad is sized
-    # to Novel's book so the two marks weigh the same in the Dock.
-    d.rounded_rectangle(box(286, 308, 762, 812), radius=44 * s, fill=PAPER_SHADE)
-    d.rounded_rectangle(box(268, 280, 744, 784), radius=44 * s, fill=OCHRE)
-    d.rounded_rectangle(box(268, 258, 744, 762), radius=44 * s, fill=PAPER)
-
-    # Cinnabar clip. The punched ring is paper so the hardware reads as a
-    # clip rather than a second page; at 32pt it collapses to a highlight.
-    d.rounded_rectangle(box(424, 180, 588, 296), radius=22 * s, fill=VERMILION)
-    d.ellipse(box(476, 154, 536, 214), fill=VERMILION)
-    d.ellipse(box(492, 170, 520, 198), fill=PAPER)
-
-    # Two rules of work, not a paragraph. Azurite is the ink on the page.
-    # Kept thick enough that both strokes still separate at 32pt.
-    ink = lerp(AZURITE, PAPER, 0.10)
-    d.rounded_rectangle(box(340, 408, 672, 448), radius=20 * s, fill=ink)
-    d.rounded_rectangle(box(340, 516, 560, 556), radius=20 * s, fill=ink)
+    for cx, cy, r, color in ORBS:
+        layer, mask = _orb(s, cx, cy, r, color)
+        img.paste(layer, ((cx - r) * s, (cy - r) * s), mask)
 
 
 def generate_master(path: str) -> None:
     big = SIZE * SS
-    art = _ground(big)
+    art = _rim(big)
+    art.paste(_ground(big), (0, 0), _squircle_mask(big, INNER_HALF))
     _draw_mark(art)
     art = art.resize((SIZE, SIZE), Image.LANCZOS).convert("RGBA")
 
