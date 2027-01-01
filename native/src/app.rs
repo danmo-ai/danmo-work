@@ -62,10 +62,9 @@ const CENTER_PANEL_TARGET_W: f32 = 764.0;
 /// Narrowest centre column after dragging (matches opencode-rune's 400pt
 /// session floor).
 const CENTER_PANEL_MIN_W: f32 = 400.0;
-/// Default right-panel floor for regular tabs.
-const RIGHT_PANEL_MIN_W: f32 = 420.0;
-/// Default right-panel floor for wide tabs (files, trajectory, browser).
-const RIGHT_PANEL_WIDE_MIN_W: f32 = 480.0;
+/// Shared right-panel floor. Keeping this independent of the selected tab
+/// prevents tab switches from resizing or hiding the panel.
+const RIGHT_PANEL_MIN_W: f32 = 480.0;
 
 /// Right-panel (default, min, max) widths for the space left beside the
 /// centre column. The centre column keeps its comfortable target width and the
@@ -73,11 +72,8 @@ const RIGHT_PANEL_WIDE_MIN_W: f32 = 480.0;
 /// centre (matching opencode-rune's three-column split, adapted to our wider
 /// reading container). The caller hides the panel when the row cannot hold
 /// both floors, instead of shrinking either pane below its minimum.
-fn right_panel_widths(available: f32, tab: usize) -> (f32, f32, f32) {
-    let panel_min = match tab {
-        TAB_BROWSER | TAB_FILES | TAB_TRAJECTORY => RIGHT_PANEL_WIDE_MIN_W,
-        _ => RIGHT_PANEL_MIN_W,
-    };
+fn right_panel_widths(available: f32) -> (f32, f32, f32) {
+    let panel_min = RIGHT_PANEL_MIN_W;
     if !available.is_finite() || available <= 0.0 {
         return (panel_min, panel_min, panel_min);
     }
@@ -91,8 +87,8 @@ fn right_panel_widths(available: f32, tab: usize) -> (f32, f32, f32) {
 /// The desired centre is remembered even when the current row cannot hold it:
 /// the displayed split clamps to the tab floors, and a later widen restores
 /// the centre instead of freezing a squeezed layout.
-fn right_panel_width_for_centre(available: f32, tab: usize, centre: f32) -> f32 {
-    let (default, min, max) = right_panel_widths(available, tab);
+fn right_panel_width_for_centre(available: f32, centre: f32) -> f32 {
+    let (default, min, max) = right_panel_widths(available);
     if !available.is_finite() || available <= 0.0 || !centre.is_finite() || centre <= 0.0 {
         return default;
     }
@@ -113,11 +109,8 @@ fn set_right_panel_width(ctx: &egui::Context, id: egui::Id, width: f32) {
     });
 }
 
-fn panel_floor(tab: usize) -> f32 {
-    match tab {
-        TAB_BROWSER | TAB_FILES | TAB_TRAJECTORY => RIGHT_PANEL_WIDE_MIN_W,
-        _ => RIGHT_PANEL_MIN_W,
-    }
+fn panel_floor() -> f32 {
+    RIGHT_PANEL_MIN_W
 }
 
 /// Sidebar action row. Same 28pt `ListRow` rhythm as the demo navigation.
@@ -434,11 +427,31 @@ struct WorkspaceRootMention {
     description: String,
 }
 
+#[derive(Clone)]
+enum FileTreeLine {
+    Node {
+        node: FileNodeDto,
+        depth: usize,
+    },
+    Loading {
+        depth: usize,
+    },
+    Error {
+        path: String,
+        error: String,
+        depth: usize,
+    },
+    Empty {
+        depth: usize,
+    },
+}
+
 enum FileUiAction {
     SwitchRoot(String),
     OpenDir(String),
     OpenFile(String),
-    Up,
+    RetryDir(String),
+    CollapseAll,
     Refresh,
 }
 
@@ -772,12 +785,19 @@ pub struct NativeApp {
     pending_busy: HashSet<String>,
     pending_edit: Option<(String, String)>,
     files: Vec<FileNodeDto>,
+    file_dirs: HashMap<String, Vec<FileNodeDto>>,
+    files_expanded: HashSet<String>,
+    files_dir_loading: HashSet<String>,
+    files_dir_errors: HashMap<String, String>,
     files_path: String,
     files_filter: String,
     files_loading: bool,
     files_error: Option<String>,
+    files_reveal_pending: bool,
     file_selected: Option<String>,
     file_preview: Option<FilePreview>,
+    file_loading: bool,
+    file_error: Option<String>,
     file_meta: FileMeta,
     file_exit_confirm: Option<FileExitAction>,
     files_tree_width: f32,
@@ -833,9 +853,9 @@ pub struct NativeApp {
     right_maximized: bool,
     right_tab: usize,
     right_tabs: Vec<usize>,
-    /// Dragged centre-column width per tab, persisted in `native-ui.json`.
-    /// Tabs without an entry keep the 764pt reading target.
-    centre_widths: HashMap<usize, f32>,
+    /// Dragged centre-column width shared by every right-panel tab.
+    /// `None` keeps the 764pt reading target.
+    centre_width: Option<f32>,
     web: Option<danmo_webview::WebViewPanel>,
     embedded_views: Option<eframe::EmbeddedViews>,
     palette: CommandPaletteState,
@@ -1087,15 +1107,22 @@ impl NativeApp {
             pending_busy: HashSet::new(),
             pending_edit: None,
             files: Vec::new(),
+            file_dirs: HashMap::new(),
+            files_expanded: HashSet::new(),
+            files_dir_loading: HashSet::new(),
+            files_dir_errors: HashMap::new(),
             files_path: String::new(),
             files_filter: String::new(),
             files_loading: false,
             files_error: None,
+            files_reveal_pending: false,
             file_selected: None,
             file_preview: None,
+            file_loading: false,
+            file_error: None,
             file_meta: FileMeta::default(),
             file_exit_confirm: None,
-            files_tree_width: 150.0,
+            files_tree_width: 220.0,
             file_raw: String::new(),
             changes: None,
             git_branches: Remote::new(),
@@ -1144,7 +1171,7 @@ impl NativeApp {
             right_maximized: false,
             right_tab: TAB_PLAN,
             right_tabs: vec![TAB_PLAN],
-            centre_widths: HashMap::new(),
+            centre_width: None,
             web: None,
             embedded_views: None,
             palette: CommandPaletteState::new(),
@@ -1633,8 +1660,8 @@ impl NativeApp {
             || self.show_experts
     }
 
-    /// Show a file a tool row mentions in the Files panel: the tab opens on
-    /// the file's directory and the file is selected.
+    /// Show a file a tool row mentions in the Files panel: expand its parent
+    /// branches, scroll the row into view and select the document.
     fn reveal_file(&mut self, path: &str) {
         let Some(project_id) = self.current_project() else {
             self.toasts.warning(&self.ctx, t!("当前会话没有关联项目"));
@@ -1651,11 +1678,15 @@ impl NativeApp {
             return;
         }
         self.open_right_tab(TAB_FILES);
-        let dir = relative
-            .rsplit_once('/')
-            .map(|(dir, _)| dir.to_owned())
-            .unwrap_or_default();
-        self.load_files(dir);
+        let root = file_path_root(&relative).to_owned();
+        self.load_files(root);
+        let mut dir = parent_file_path(&relative);
+        while !file_path_is_root(&dir) {
+            self.files_expanded.insert(dir.clone());
+            self.request_file_dir(project_id.clone(), dir.clone());
+            dir = parent_file_path(&dir);
+        }
+        self.files_reveal_pending = true;
         self.load_file(relative);
     }
 
@@ -2003,11 +2034,19 @@ impl NativeApp {
         self.events.clear();
         self.pending.clear();
         self.files.clear();
+        self.file_dirs.clear();
+        self.files_expanded.clear();
+        self.files_dir_loading.clear();
+        self.files_dir_errors.clear();
         self.files_path.clear();
         self.files_filter.clear();
+        self.files_loading = false;
         self.files_error = None;
+        self.files_reveal_pending = false;
         self.file_selected = None;
         self.file_preview = None;
+        self.file_loading = false;
+        self.file_error = None;
         self.file_meta = FileMeta::default();
         self.file_exit_confirm = None;
         self.changes = None;
@@ -2121,18 +2160,38 @@ impl NativeApp {
             return;
         };
         self.files_path = path.clone();
+        self.files.clear();
+        self.file_dirs.clear();
+        self.files_expanded.clear();
+        self.files_dir_loading.clear();
+        self.files_dir_errors.clear();
         self.files_error = None;
-        self.file_selected = None;
-        self.file_preview = None;
-        self.file_raw.clear();
-        self.file_meta = FileMeta::default();
-        self.file_exit_confirm = None;
-        if !self.network {
-            self.files = demo_files(&path);
-            self.files_loading = false;
+        self.files_reveal_pending = false;
+        self.files_loading = false;
+        self.request_file_dir(project_id, path);
+    }
+
+    /// Load one directory without disturbing the selected document. Directory
+    /// contents are cached so expanding a branch never replaces the preview.
+    fn request_file_dir(&mut self, project_id: String, path: String) {
+        if file_path_root(&path) != file_path_root(&self.files_path) {
             return;
         }
-        self.files_loading = true;
+        let is_root = path == self.files_path;
+        if self.files_dir_loading.contains(&path) || (is_root && self.files_loading) {
+            return;
+        }
+        self.files_dir_errors.remove(&path);
+        if is_root {
+            self.files_loading = true;
+            self.files_error = None;
+        } else {
+            self.files_dir_loading.insert(path.clone());
+        }
+        if !self.network {
+            self.apply_file_listing(&project_id, path.clone(), demo_files(&path));
+            return;
+        }
         let api = self.api.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -2154,11 +2213,50 @@ impl NativeApp {
         });
     }
 
-    fn apply_file_listing(&mut self, project_id: &str, path: String, nodes: Vec<FileNodeDto>) {
-        if self.current_project().as_deref() == Some(project_id) && self.files_path == path {
+    fn refresh_file_tree(&mut self) {
+        let Some(project_id) = self.current_project() else {
+            return;
+        };
+        let root = self.files_path.clone();
+        let expanded = self.files_expanded.clone();
+        self.load_files(root.clone());
+        self.files_expanded = expanded;
+        for path in self.files_expanded.iter().cloned().collect::<Vec<_>>() {
+            if path != root {
+                self.request_file_dir(project_id.clone(), path);
+            }
+        }
+    }
+
+    fn clear_file_selection(&mut self) {
+        self.file_selected = None;
+        self.file_preview = None;
+        self.file_loading = false;
+        self.file_error = None;
+        self.file_raw.clear();
+        self.file_meta = FileMeta::default();
+        self.file_exit_confirm = None;
+    }
+
+    fn apply_file_listing(&mut self, project_id: &str, path: String, mut nodes: Vec<FileNodeDto>) {
+        if self.current_project().as_deref() != Some(project_id)
+            || file_path_root(&path) != file_path_root(&self.files_path)
+        {
+            return;
+        }
+        nodes.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        self.files_dir_loading.remove(&path);
+        self.files_dir_errors.remove(&path);
+        if self.files_path == path {
             self.files = nodes;
             self.files_loading = false;
             self.files_error = None;
+        } else {
+            self.file_dirs.insert(path, nodes);
         }
     }
 
@@ -2168,6 +2266,8 @@ impl NativeApp {
         };
         self.file_selected = Some(path.clone());
         self.file_preview = None;
+        self.file_loading = true;
+        self.file_error = None;
         self.file_exit_confirm = None;
         self.file_raw.clear();
         if !self.network {
@@ -2179,6 +2279,7 @@ impl NativeApp {
                     modified: content.modified,
                 };
             }
+            self.file_loading = false;
             return;
         }
         let api = self.api.clone();
@@ -2434,23 +2535,27 @@ impl NativeApp {
         match action {
             FileUiAction::SwitchRoot(root) => {
                 self.files_filter.clear();
+                self.clear_file_selection();
                 self.load_files(root);
             }
             FileUiAction::OpenDir(path) => {
-                self.files_filter.clear();
-                self.load_files(path);
-            }
-            FileUiAction::OpenFile(path) => self.load_file(path),
-            FileUiAction::Refresh => {
-                let path = self.files_path.clone();
-                self.load_files(path);
-            }
-            FileUiAction::Up => {
-                let path = parent_file_path(&self.files_path);
-                if path != self.files_path {
-                    self.load_files(path);
+                if !self.files_expanded.remove(&path) {
+                    self.files_expanded.insert(path.clone());
+                    if !self.file_dirs.contains_key(&path) {
+                        if let Some(project_id) = self.current_project() {
+                            self.request_file_dir(project_id, path);
+                        }
+                    }
                 }
             }
+            FileUiAction::OpenFile(path) => self.load_file(path),
+            FileUiAction::RetryDir(path) => {
+                if let Some(project_id) = self.current_project() {
+                    self.request_file_dir(project_id, path);
+                }
+            }
+            FileUiAction::CollapseAll => self.files_expanded.clear(),
+            FileUiAction::Refresh => self.refresh_file_tree(),
         }
     }
 
@@ -3461,7 +3566,8 @@ impl NativeApp {
                             size: content.size,
                             modified: content.modified,
                         };
-                        self.files_loading = false;
+                        self.file_loading = false;
+                        self.file_error = None;
                     }
                 }
                 Loaded::AiDiff { path, diff } => {
@@ -3499,12 +3605,20 @@ impl NativeApp {
                     path,
                     error,
                 } => {
-                    if self.current_project().as_deref() == Some(project_id.as_str())
-                        && (self.files_path == path
-                            || self.file_selected.as_deref() == Some(path.as_str()))
-                    {
-                        self.files_loading = false;
-                        self.files_error = Some(error);
+                    if self.current_project().as_deref() != Some(project_id.as_str()) {
+                        continue;
+                    }
+                    if self.file_selected.as_deref() == Some(path.as_str()) {
+                        self.file_loading = false;
+                        self.file_error = Some(error);
+                    } else if file_path_root(&path) == file_path_root(&self.files_path) {
+                        self.files_dir_loading.remove(&path);
+                        if self.files_path == path {
+                            self.files_loading = false;
+                            self.files_error = Some(error);
+                        } else {
+                            self.files_dir_errors.insert(path, error);
+                        }
                     }
                 }
                 Loaded::SidebarChanged { message } => {
@@ -4755,7 +4869,7 @@ impl NativeApp {
         if toggle_panel {
             let window_w = self.ctx.content_rect().width();
             let rail = if self.rail_collapsed { 0.0 } else { 200.0 };
-            let narrow = window_w - rail < CENTER_PANEL_MIN_W + panel_floor(self.right_tab);
+            let narrow = window_w - rail < CENTER_PANEL_MIN_W + panel_floor();
             if narrow && self.inspector_open && !self.panel_keep_open {
                 self.panel_keep_open = true;
             } else {
@@ -4885,14 +4999,16 @@ impl NativeApp {
             self.apply_zoom(&ctx);
             self.apply_reduce_motion(&ctx);
             self.traj_fold_tools = prefs.fold_tools;
-            self.centre_widths = prefs
-                .centre_widths
-                .iter()
-                .filter(|(tab, width)| {
-                    **tab <= TAB_BROWSER && width.is_finite() && **width >= CENTER_PANEL_MIN_W
-                })
-                .map(|(tab, width)| (*tab, *width))
-                .collect();
+            self.centre_width = prefs
+                .centre_width
+                .filter(|width| width.is_finite() && *width >= CENTER_PANEL_MIN_W)
+                .or_else(|| {
+                    prefs
+                        .centre_widths
+                        .get(&self.right_tab)
+                        .copied()
+                        .filter(|width| width.is_finite() && *width >= CENTER_PANEL_MIN_W)
+                });
             self.prefs_saved = prefs;
         }
         self.drain();
@@ -5071,7 +5187,7 @@ impl NativeApp {
             .min_size(200.0)
             .max_size(360.0);
         let window_w = ctx.content_rect().width();
-        let panel_min = panel_floor(self.right_tab);
+        let panel_min = panel_floor();
         let sessions = self.module == Module::Sessions;
         let want_panel = sessions && self.inspector_open;
         // Keep the saved rail and panel choices. When the window cannot hold
@@ -5758,8 +5874,7 @@ impl NativeApp {
             // centre keeps its reading width and the right panel takes the rest.
             let available_width = root.available_rect_before_wrap().width();
             let panel_maximized = self.right_maximized && self.inspector_open;
-            let (_default_width, normal_min, normal_max) =
-                right_panel_widths(available_width, self.right_tab);
+            let (_default_width, normal_min, normal_max) = right_panel_widths(available_width);
             // egui's Panel prefers its stored PanelState over default_size on
             // every frame after the first. Recompute the split from the desired
             // centre width so a narrow first frame, window restore, rail drag,
@@ -5767,23 +5882,17 @@ impl NativeApp {
             // splitter is moving so the drag itself stays in control.
             // Panel::right below receives an already-persistent id as its salt,
             // so the stored PanelState lives under the doubly-scoped id.
-            let normal_id = root.make_persistent_id(root.make_persistent_id((
-                "native-right-panel",
-                self.right_tab,
-                false,
-            )));
+            let normal_id =
+                root.make_persistent_id(root.make_persistent_id(("native-right-panel", false)));
             let resize_id = normal_id.with("__resize");
             let splitter_busy = ctx
                 .read_response(resize_id)
                 .is_some_and(|response| response.dragged() || response.drag_stopped());
             let desired_centre = self
-                .centre_widths
-                .get(&self.right_tab)
-                .copied()
+                .centre_width
                 .filter(|width| width.is_finite() && *width >= CENTER_PANEL_MIN_W)
                 .unwrap_or(CENTER_PANEL_TARGET_W);
-            let fitted_width =
-                right_panel_width_for_centre(available_width, self.right_tab, desired_centre);
+            let fitted_width = right_panel_width_for_centre(available_width, desired_centre);
             if !panel_maximized && !splitter_busy {
                 set_right_panel_width(&ctx, normal_id, fitted_width);
             }
@@ -5793,13 +5902,11 @@ impl NativeApp {
                 (fitted_width, normal_min, normal_max)
             };
             let mut panel_open = self.inspector_open && panel_fits;
-            // Per-tab panel ids keep each tab's dragged width and default separate.
+            // All tabs share one PanelState so activation never changes width.
             // Maximizing uses its own id so the normal width survives the round trip.
-            let right_panel = egui::Panel::right(root.make_persistent_id((
-                "native-right-panel",
-                self.right_tab,
-                panel_maximized,
-            )))
+            let right_panel = egui::Panel::right(
+                root.make_persistent_id(("native-right-panel", panel_maximized)),
+            )
             .show_separator_line(true)
             .drag_to_open(false)
             .resizable(!panel_maximized)
@@ -6033,7 +6140,7 @@ impl NativeApp {
                     let width = state.outer_rect.width();
                     let centre = available_width - width;
                     if centre.is_finite() && centre >= CENTER_PANEL_MIN_W {
-                        self.centre_widths.insert(self.right_tab, centre);
+                        self.centre_width = Some(centre);
                     }
                 }
             }
@@ -7880,7 +7987,7 @@ impl NativeApp {
                 < 200.0
                     + CENTER_PANEL_MIN_W
                     + if self.inspector_open {
-                        panel_floor(self.right_tab)
+                        panel_floor()
                     } else {
                         0.0
                     };
@@ -7902,7 +8009,8 @@ impl NativeApp {
             theme_id: self.theme_id.to_owned(),
             theme_scheme: Some(self.theme_scheme.name().to_owned()),
             theme_dark: self.theme_dark,
-            centre_widths: self.centre_widths.clone(),
+            centre_width: self.centre_width,
+            centre_widths: HashMap::new(),
             zoom_percent: self.zoom_percent,
             reduce_motion: self.reduce_motion,
             sidebar_material: self.sidebar_material,
@@ -16181,15 +16289,15 @@ impl NativeApp {
     }
 
     fn file_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
-        // Files tab: directory list on the left, file content on the right
-        // (replaces the old list ⇄ preview navigation).
+        // Files tab: lazy-loaded directory tree on the left, stable document
+        // preview on the right. Expanding branches never replaces the preview.
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 120.0 || rect.height() < 40.0 {
             return None;
         }
         ui.allocate_exact_size(rect.size(), egui::Sense::hover());
 
-        let min_tree = 150.0;
+        let min_tree = 180.0;
         let min_view = 220.0;
         let divider_w = 7.0;
         let max_tree = (rect.width() - min_view - divider_w).max(min_tree);
@@ -16248,147 +16356,222 @@ impl NativeApp {
     }
 
     fn file_list_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Option<FileUiAction> {
-        let mut header_action = None;
-        ui.add_space(8.0);
-        let mut selected_root = file_path_root(&self.files_path).to_owned();
-        let mut roots = vec![(String::new(), t!("主目录"))];
-        if let Some(project) = self
-            .current_project()
-            .and_then(|id| self.projects.iter().find(|project| project.id == id))
-        {
-            roots.extend(
-                project
-                    .accessible_directories
-                    .iter()
-                    .filter(|directory| !directory.alias.trim().is_empty())
-                    .map(|directory| {
-                        (
-                            format!("@{}", directory.alias.trim()),
-                            directory.alias.as_str(),
-                        )
-                    }),
-            );
-        }
-        if Select::new("native-file-root", &mut selected_root, &roots)
-            .label(t!("文件根目录"))
-            .width(ui.available_width())
-            .show(ui)
-            .changed()
-        {
-            header_action = Some(FileUiAction::SwitchRoot(selected_root));
-        }
-        ui.add_space(8.0);
-        if header_action.is_some() {
-            return header_action;
-        }
-        // Reference file-panel bar is 48pt; the tree scrolls beneath it.
-        ui.horizontal(|ui| {
-            let path = if self.files_path.is_empty() {
-                "/"
-            } else {
-                self.files_path.as_str()
-            };
-            ui.label(
-                RichText::new(path)
-                    .font(danmo_ui::theme(ui.ctx()).font_id(TextRole::Caption))
-                    .color(theme.palette.label_secondary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::widgets::row_action(Icon::Refresh, t!("刷新文件"))
-                    .show(ui)
-                    .clicked()
-                {
-                    header_action = Some(FileUiAction::Refresh);
-                }
-                if !file_path_is_root(&self.files_path)
-                    && crate::widgets::row_action(Icon::ChevronUp, t!("上一级"))
-                        .show(ui)
-                        .clicked()
-                {
-                    header_action = Some(FileUiAction::Up);
-                }
-            });
-        });
-        ui.add_space(8.0);
-        if header_action.is_some() {
-            return header_action;
-        }
-        TextInput::new(&mut self.files_filter)
-            .search(true)
-            .placeholder(t!("筛选文件"))
-            .accessible_name(t!("筛选文件"))
-            .show(ui);
-        ui.add_space(8.0);
-
-        if let Some(error) = &self.files_error {
-            Notice::danger(t!("读取目录失败"))
-                .body(error.as_str())
-                .show(ui);
-            return None;
-        }
-        if self.files_loading {
-            for _ in 0..6 {
-                Skeleton::text().show(ui);
-                ui.add_space(6.0);
-            }
-            return None;
-        }
-        if self.files.is_empty() {
-            EmptyState::new(Icon::Folder, t!("目录为空")).show(ui);
-            return None;
-        }
-
-        let mut clicked = None;
-        let selected = self.file_selected.clone();
-        let query = self.files_filter.trim().to_lowercase();
-        let visible: Vec<&FileNodeDto> = self
-            .files
-            .iter()
-            .filter(|node| {
-                query.is_empty()
-                    || node.name.to_lowercase().contains(&query)
-                    || node.path.to_lowercase().contains(&query)
-            })
-            .collect();
-        if visible.is_empty() {
-            EmptyState::new(Icon::Search, t!("没有匹配文件"))
-                .description(t!("尝试缩短文件名或清除筛选。"))
-                .show(ui);
-            return None;
-        }
-        ScrollArea::vertical()
-            .id_salt("native-file-list")
-            .auto_shrink([false, false])
+        let mut action = None;
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for node in visible {
-                    let icon = if node.is_dir {
-                        Icon::Folder
-                    } else {
-                        DocumentKind::from_path(&node.path).icon()
-                    };
-                    let trailing = if node.is_dir {
-                        String::new()
-                    } else {
-                        human_size(node.size)
-                    };
-                    if ListRow::new(node.name.as_str())
-                        .icon(icon)
-                        .trailing(trailing.as_str())
-                        .selected(selected.as_deref() == Some(node.path.as_str()))
-                        .neutral_selected(true)
+                let mut selected_root = file_path_root(&self.files_path).to_owned();
+                let mut roots = vec![(String::new(), t!("主目录"))];
+                if let Some(project) = self
+                    .current_project()
+                    .and_then(|id| self.projects.iter().find(|project| project.id == id))
+                {
+                    roots.extend(
+                        project
+                            .accessible_directories
+                            .iter()
+                            .filter(|directory| !directory.alias.trim().is_empty())
+                            .map(|directory| {
+                                (
+                                    format!("@{}", directory.alias.trim()),
+                                    directory.alias.as_str(),
+                                )
+                            }),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let select_width = (ui.available_width() - 60.0).max(72.0);
+                    if Select::new("native-file-root", &mut selected_root, &roots)
+                        .width(select_width)
+                        .ghost(true)
+                        .show(ui)
+                        .changed()
+                    {
+                        action = Some(FileUiAction::SwitchRoot(selected_root));
+                    }
+                    if crate::widgets::row_action(Icon::ChevronUp, t!("收起全部目录"))
                         .show(ui)
                         .clicked()
                     {
-                        clicked = Some(if node.is_dir {
-                            FileUiAction::OpenDir(node.path.clone())
-                        } else {
-                            FileUiAction::OpenFile(node.path.clone())
-                        });
+                        action = Some(FileUiAction::CollapseAll);
+                    }
+                    if crate::widgets::row_action(Icon::Refresh, t!("刷新文件"))
+                        .show(ui)
+                        .clicked()
+                    {
+                        action = Some(FileUiAction::Refresh);
+                    }
+                });
+                ui.add_space(8.0);
+                TextInput::new(&mut self.files_filter)
+                    .search(true)
+                    .placeholder(t!("筛选文件"))
+                    .accessible_name(t!("筛选文件"))
+                    .width(ui.available_width())
+                    .show(ui);
+                ui.add_space(8.0);
+
+                if let Some(error) = &self.files_error {
+                    Notice::danger(t!("读取目录失败"))
+                        .body(error.as_str())
+                        .show(ui);
+                } else if self.files_loading {
+                    for _ in 0..6 {
+                        Skeleton::text().show(ui);
+                        ui.add_space(6.0);
+                    }
+                } else if self.files.is_empty() && self.files_filter.trim().is_empty() {
+                    EmptyState::new(Icon::Folder, t!("目录为空")).show(ui);
+                } else {
+                    let lines = self.file_tree_lines();
+                    if lines.is_empty() {
+                        EmptyState::new(Icon::Search, t!("没有匹配文件"))
+                            .description(t!("尝试缩短文件名或清除筛选。"))
+                            .show(ui);
+                    } else {
+                        let selected = self.file_selected.clone();
+                        let filter_active = !self.files_filter.trim().is_empty();
+                        let reveal_pending = self.files_reveal_pending;
+                        ScrollArea::vertical()
+                            .id_salt("native-file-tree")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                for line in lines {
+                                    match line {
+                                        FileTreeLine::Node { node, depth } => {
+                                            let is_dir = node.is_dir;
+                                            let path = node.path.clone();
+                                            let is_selected =
+                                                selected.as_deref() == Some(path.as_str());
+                                            let response = file_tree_row(
+                                                ui,
+                                                theme,
+                                                &node,
+                                                depth,
+                                                self.files_expanded.contains(&path),
+                                                is_selected,
+                                                filter_active,
+                                            );
+                                            if is_selected && reveal_pending {
+                                                response.scroll_to_me(Some(Align::Center));
+                                                self.files_reveal_pending = false;
+                                            }
+                                            if response.clicked() {
+                                                action = Some(if is_dir {
+                                                    FileUiAction::OpenDir(path)
+                                                } else {
+                                                    FileUiAction::OpenFile(path)
+                                                });
+                                            }
+                                        }
+                                        FileTreeLine::Loading { depth } => {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(depth as f32 * 14.0 + 24.0);
+                                                Spinner::new().size(13.0).show(ui);
+                                                ui.label(
+                                                    RichText::new(t!("正在加载目录"))
+                                                        .font(theme.font_id(TextRole::Caption))
+                                                        .color(theme.palette.label_tertiary),
+                                                );
+                                            });
+                                        }
+                                        FileTreeLine::Error { path, error, depth } => {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(depth as f32 * 14.0 + 24.0);
+                                                ui.label(
+                                                    RichText::new(t!("读取目录失败"))
+                                                        .font(theme.font_id(TextRole::Caption))
+                                                        .color(theme.palette.danger),
+                                                )
+                                                .on_hover_text(error);
+                                                if crate::widgets::row_action(
+                                                    Icon::Refresh,
+                                                    t!("重试"),
+                                                )
+                                                .show(ui)
+                                                .clicked()
+                                                {
+                                                    action =
+                                                        Some(FileUiAction::RetryDir(path.clone()));
+                                                }
+                                            });
+                                        }
+                                        FileTreeLine::Empty { depth } => {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(depth as f32 * 14.0 + 40.0);
+                                                ui.label(
+                                                    RichText::new(t!("空目录"))
+                                                        .font(theme.font_id(TextRole::Caption))
+                                                        .color(theme.palette.label_tertiary),
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                            });
                     }
                 }
             });
-        clicked
+        action
+    }
+
+    fn file_tree_lines(&self) -> Vec<FileTreeLine> {
+        let query = self.files_filter.trim().to_lowercase();
+        if !query.is_empty() {
+            let mut nodes = self
+                .files
+                .iter()
+                .chain(self.file_dirs.values().flatten())
+                .filter(|node| {
+                    node.name.to_lowercase().contains(&query)
+                        || node.path.to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            nodes.sort_by_key(|node| node.path.to_lowercase());
+            return nodes
+                .into_iter()
+                .map(|node| FileTreeLine::Node { node, depth: 0 })
+                .collect();
+        }
+
+        fn append_children(
+            app: &NativeApp,
+            nodes: &[FileNodeDto],
+            depth: usize,
+            lines: &mut Vec<FileTreeLine>,
+        ) {
+            for node in nodes {
+                lines.push(FileTreeLine::Node {
+                    node: node.clone(),
+                    depth,
+                });
+                if !node.is_dir || !app.files_expanded.contains(&node.path) {
+                    continue;
+                }
+                if app.files_dir_loading.contains(&node.path) {
+                    lines.push(FileTreeLine::Loading { depth: depth + 1 });
+                } else if let Some(error) = app.files_dir_errors.get(&node.path) {
+                    lines.push(FileTreeLine::Error {
+                        path: node.path.clone(),
+                        error: error.clone(),
+                        depth: depth + 1,
+                    });
+                } else if let Some(children) = app.file_dirs.get(&node.path) {
+                    if children.is_empty() {
+                        lines.push(FileTreeLine::Empty { depth: depth + 1 });
+                    } else {
+                        append_children(app, children, depth + 1, lines);
+                    }
+                }
+            }
+        }
+
+        let mut lines = Vec::new();
+        append_children(self, &self.files, 0, &mut lines);
+        lines
     }
 
     fn file_view_pane(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -16465,7 +16648,17 @@ impl NativeApp {
             meta_parts.push(file_modified_label(self.file_meta.modified));
         }
         let meta = meta_parts.join(" · ");
+        let show_save = is_office && office_dirty && !office_read_only;
+        let mode_inline = has_mode && (!office_dirty || ui.available_width() >= 340.0);
+        let mut action_width = 48.0;
+        if mode_inline {
+            action_width += 96.0;
+        }
+        if show_save {
+            action_width += 44.0;
+        }
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(preview) = &self.file_preview {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
@@ -16475,17 +16668,7 @@ impl NativeApp {
                     theme.palette.label_secondary,
                 );
             }
-            let meta_font = theme.font_id(TextRole::Caption);
-            let meta_w = ui
-                .painter()
-                .layout_no_wrap(
-                    meta.clone(),
-                    meta_font.clone(),
-                    theme.palette.label_tertiary,
-                )
-                .size()
-                .x;
-            let name_max = (ui.available_width() - 260.0 - meta_w - 48.0).max(60.0);
+            let name_max = (ui.available_width() - action_width - 24.0).max(24.0);
             let shown = clamp_text_width(ui, &file_name, &theme.font_id(TextRole::Body), name_max);
             ui.add(
                 egui::Label::new(
@@ -16496,35 +16679,6 @@ impl NativeApp {
                 .truncate(),
             )
             .on_hover_text(selected.as_str());
-            let info = crate::widgets::row_action(Icon::Info, t!("文件信息")).show(ui);
-            egui::Popup::menu(&info).show(|ui| {
-                ui.set_min_width(240.0);
-                ui.label(
-                    RichText::new(selected.as_str())
-                        .font(theme.font_id(TextRole::Caption))
-                        .color(theme.palette.label_secondary),
-                );
-                ui.add_space(6.0);
-                let kind_label = self
-                    .file_preview
-                    .as_ref()
-                    .map(|preview| preview.kind().label().to_owned())
-                    .unwrap_or_default();
-                ui.label(
-                    RichText::new(format!("{} · {}", kind_label, meta))
-                        .font(theme.font_id(TextRole::Caption))
-                        .color(theme.palette.label_tertiary),
-                );
-                ui.add_space(6.0);
-                if menu_item(ui, t!("复制路径"), None, None, true).clicked() {
-                    copy_path = true;
-                }
-            });
-            ui.label(
-                RichText::new(meta)
-                    .font(meta_font)
-                    .color(theme.palette.label_tertiary),
-            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if crate::widgets::row_action(Icon::Close, t!("关闭文件"))
                     .show(ui)
@@ -16536,6 +16690,45 @@ impl NativeApp {
                     .icon(Icon::MoreHorizontal)
                     .icon_only(true)
                     .show(ui, |ui| {
+                        ui.set_min_width(240.0);
+                        ui.set_max_width(280.0);
+                        let path = clamp_text_width(
+                            ui,
+                            &selected,
+                            &theme.font_id(TextRole::Caption),
+                            240.0,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(path)
+                                    .font(theme.font_id(TextRole::Caption))
+                                    .color(theme.palette.label_secondary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(selected.as_str());
+                        ui.add_space(4.0);
+                        let kind_label = self
+                            .file_preview
+                            .as_ref()
+                            .map(|preview| preview.kind().label().to_owned())
+                            .unwrap_or_default();
+                        ui.label(
+                            RichText::new(format!("{} · {}", kind_label, meta))
+                                .font(theme.font_id(TextRole::Caption))
+                                .color(theme.palette.label_tertiary),
+                        );
+                        ui.separator();
+                        if has_mode && !mode_inline {
+                            let label = if edit_mode {
+                                t!("预览")
+                            } else {
+                                t!("编辑")
+                            };
+                            if menu_item(ui, label, None, None, true).clicked() {
+                                mode_change = Some(!edit_mode);
+                            }
+                        }
                         if menu_item(ui, t!("复制路径"), None, None, true).clicked() {
                             copy_path = true;
                         }
@@ -16558,21 +16751,15 @@ impl NativeApp {
                             }
                         }
                     });
-                if is_office && office_dirty {
-                    Badge::new(t!("未保存"))
-                        .tone(Tone::Warning)
-                        .bordered(false)
-                        .show(ui);
-                    if !office_read_only
-                        && Button::primary(t!("保存"))
-                            .size(ControlSize::Small)
-                            .show(ui)
-                            .clicked()
-                    {
-                        save_office = true;
-                    }
+                if show_save
+                    && Button::primary(t!("保存"))
+                        .size(ControlSize::Small)
+                        .show(ui)
+                        .clicked()
+                {
+                    save_office = true;
                 }
-                if has_mode {
+                if mode_inline {
                     let options = [(false, t!("预览")), (true, t!("编辑"))];
                     if Segmented::new("native-file-mode", &mut edit_mode, &options)
                         .show(ui)
@@ -16609,9 +16796,7 @@ impl NativeApp {
             if office_dirty {
                 self.file_exit_confirm = Some(FileExitAction::Close);
             } else {
-                self.file_selected = None;
-                self.file_preview = None;
-                self.file_meta = FileMeta::default();
+                self.clear_file_selection();
                 return;
             }
         }
@@ -16647,11 +16832,11 @@ impl NativeApp {
         }
         self.render_file_exit_confirm(&selected);
         ui.add_space(8.0);
-        if self.files_loading {
+        if self.file_loading {
             Skeleton::new(ui.available_width(), 14.0).show(ui);
             return;
         }
-        if let Some(error) = &self.files_error {
+        if let Some(error) = &self.file_error {
             Notice::danger(t!("读取文件失败"))
                 .body(error.as_str())
                 .show(ui);
@@ -16752,9 +16937,7 @@ impl NativeApp {
                 }
             }
             FileExitAction::Close => {
-                self.file_selected = None;
-                self.file_preview = None;
-                self.file_meta = FileMeta::default();
+                self.clear_file_selection();
             }
         }
     }
@@ -18625,6 +18808,114 @@ fn status_label(status: &str) -> &str {
         "idle" | "active" => t!("空闲"),
         other => other,
     }
+}
+
+fn file_tree_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    node: &FileNodeDto,
+    depth: usize,
+    expanded: bool,
+    selected: bool,
+    filter_active: bool,
+) -> egui::Response {
+    let height = 30.0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let hovered = response.hovered();
+    if response.clicked() {
+        response.request_focus();
+    }
+    let radius = egui::CornerRadius::same(theme.radius.row);
+    if selected {
+        ui.painter()
+            .rect_filled(rect, radius, theme.palette.control_fill);
+    } else if hovered {
+        ui.painter()
+            .rect_filled(rect, radius, theme.palette.surface_inset_hover);
+    }
+    let indent = depth as f32 * 14.0;
+    let chevron_x = rect.left() + 4.0 + indent;
+    if node.is_dir {
+        Icon::ChevronRight.paint_rotated(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::Pos2::new(chevron_x + 7.0, rect.center().y),
+                Vec2::splat(12.0),
+            ),
+            theme.palette.label_tertiary,
+            if expanded {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                0.0
+            },
+        );
+    }
+    let icon_x = chevron_x + 19.0;
+    let icon = if node.is_dir {
+        Icon::Folder
+    } else {
+        DocumentKind::from_path(&node.path).icon()
+    };
+    icon.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::Pos2::new(icon_x + 7.0, rect.center().y),
+            Vec2::splat(15.0),
+        ),
+        if selected {
+            theme.palette.label_primary
+        } else {
+            theme.palette.label_tertiary
+        },
+    );
+
+    let label_x = icon_x + 21.0;
+    let size = (!node.is_dir && rect.width() >= 260.0).then(|| human_size(node.size));
+    let size_width = size.as_ref().map_or(0.0, |size| {
+        ui.painter()
+            .layout_no_wrap(
+                size.clone(),
+                theme.font_id(TextRole::Caption),
+                theme.palette.label_tertiary,
+            )
+            .size()
+            .x
+            + 12.0
+    });
+    let label_width = (rect.right() - 8.0 - size_width - label_x).max(0.0);
+    let label = clamp_text_width(ui, &node.name, &theme.font_id(TextRole::Body), label_width);
+    ui.painter().text(
+        egui::Pos2::new(label_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        theme.font_id(TextRole::Body),
+        if selected || node.is_dir {
+            theme.palette.label_primary
+        } else {
+            theme.palette.label_secondary
+        },
+    );
+    if let Some(size) = size {
+        ui.painter().text(
+            egui::Pos2::new(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            size,
+            theme.font_id(TextRole::Caption),
+            theme.palette.label_tertiary,
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, node.name.clone())
+    });
+    let hover = if filter_active {
+        node.path.as_str()
+    } else {
+        node.name.as_str()
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover)
 }
 
 fn clamp_text_width(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
@@ -20996,6 +21287,7 @@ mod app_tests {
         app.load_file("README.md".to_owned());
         app.files_path = "@docs/subdir".to_owned();
         app.files_filter = "readme".to_owned();
+        app.files_loading = true;
         assert!(app.file_selected.is_some());
         assert!(app.file_preview.is_some());
         assert!(!app.file_raw.is_empty());
@@ -21003,6 +21295,7 @@ mod app_tests {
         app.handle_file_action(FileUiAction::SwitchRoot("@docs".to_owned()));
 
         assert_eq!(app.files_path, "@docs");
+        assert!(!app.files_loading);
         assert!(app.files_filter.is_empty());
         assert!(app.file_selected.is_none());
         assert!(app.file_preview.is_none());
@@ -21011,18 +21304,15 @@ mod app_tests {
         assert_eq!(app.file_meta.modified, 0);
         assert!(file_path_is_root(&app.files_path));
 
-        app.load_files("@docs/subdir".to_owned());
-        app.handle_file_action(FileUiAction::Up);
-        assert_eq!(app.files_path, "@docs");
-        app.handle_file_action(FileUiAction::Up);
-        assert_eq!(
-            app.files_path, "@docs",
-            "Up must clamp at the selected root"
-        );
-
-        app.load_files("src".to_owned());
-        app.handle_file_action(FileUiAction::Up);
-        assert_eq!(app.files_path, "");
+        app.load_files(String::new());
+        app.handle_file_action(FileUiAction::OpenDir("src".to_owned()));
+        assert!(app.files_expanded.contains("src"));
+        assert_eq!(app.file_dirs["src"].len(), 2);
+        app.handle_file_action(FileUiAction::OpenFile("src/main.rs".to_owned()));
+        app.handle_file_action(FileUiAction::OpenDir("src".to_owned()));
+        assert!(!app.files_expanded.contains("src"));
+        assert_eq!(app.file_selected.as_deref(), Some("src/main.rs"));
+        assert!(app.file_preview.is_some());
         assert_eq!(file_path_root("@docs/subdir/file.txt"), "@docs");
         assert_eq!(file_path_root("src/main.rs"), "");
     }
@@ -21652,26 +21942,26 @@ mod app_tests {
     fn right_panel_takes_the_remainder_beside_the_reading_column() {
         // Wide window: the centre keeps its 764pt outer reading target and the
         // right panel absorbs the rest.
-        let (default, min, max) = right_panel_widths(1500.0, TAB_PLAN);
+        let (default, min, max) = right_panel_widths(1500.0);
         assert!((default - 736.0).abs() < 0.01);
         assert_eq!(min, RIGHT_PANEL_MIN_W);
         assert!((max - (1500.0 - CENTER_PANEL_MIN_W)).abs() < 0.01);
 
-        // Default window: the right panel keeps its 420pt floor so the centre
+        // Default window: the right panel keeps its shared 480pt floor so the centre
         // does not collapse below a readable width.
-        let (default, min, max) = right_panel_widths(1040.0, TAB_PLAN);
+        let (default, min, max) = right_panel_widths(1040.0);
         assert_eq!(default, RIGHT_PANEL_MIN_W);
         assert_eq!(min, RIGHT_PANEL_MIN_W);
         assert_eq!(max, 640.0);
 
-        // Wide tabs (files, trajectory, browser) keep a wider floor.
-        let (default, min, _) = right_panel_widths(1100.0, TAB_FILES);
-        assert_eq!(default, RIGHT_PANEL_WIDE_MIN_W);
-        assert_eq!(min, RIGHT_PANEL_WIDE_MIN_W);
+        // Every tab uses the same floor, so activation cannot resize the panel.
+        let (default, min, _) = right_panel_widths(1100.0);
+        assert_eq!(default, RIGHT_PANEL_MIN_W);
+        assert_eq!(min, RIGHT_PANEL_MIN_W);
 
         // Narrow rows keep both floors. The shell hides the right panel when
         // the row cannot hold the centre minimum and the panel minimum.
-        let (default, min, max) = right_panel_widths(800.0, TAB_PLAN);
+        let (default, min, max) = right_panel_widths(800.0);
         assert_eq!(default, RIGHT_PANEL_MIN_W);
         assert_eq!(min, RIGHT_PANEL_MIN_W);
         assert_eq!(max, RIGHT_PANEL_MIN_W);
@@ -21679,22 +21969,22 @@ mod app_tests {
 
     #[test]
     fn squeezed_centre_restores_when_the_row_widens() {
-        // 1040pt cannot hold the 764pt reading column beside the 420pt floor,
+        // 1040pt cannot hold the 764pt reading column beside the 480pt floor,
         // so the centre yields. The desired 764pt split comes back on a wide row.
-        let narrow = right_panel_width_for_centre(1040.0, TAB_PLAN, CENTER_PANEL_TARGET_W);
+        let narrow = right_panel_width_for_centre(1040.0, CENTER_PANEL_TARGET_W);
         assert_eq!(narrow, RIGHT_PANEL_MIN_W);
         assert!((1040.0 - narrow) < CENTER_PANEL_TARGET_W);
 
-        let wide = right_panel_width_for_centre(1488.0, TAB_PLAN, CENTER_PANEL_TARGET_W);
+        let wide = right_panel_width_for_centre(1488.0, CENTER_PANEL_TARGET_W);
         assert!((wide - (1488.0 - CENTER_PANEL_TARGET_W)).abs() < 0.01);
         assert!(((1488.0 - wide) - CENTER_PANEL_TARGET_W).abs() < 0.01);
 
         // A dragged centre is restored the same way after a temporary clamp.
-        // Files keep a 480pt floor, so a 628pt centre yields on the narrow row
-        // and returns once the row is wide enough.
-        let dragged = right_panel_width_for_centre(1040.0, TAB_FILES, 628.0);
-        assert_eq!(dragged, RIGHT_PANEL_WIDE_MIN_W);
-        let restored = right_panel_width_for_centre(1488.0, TAB_FILES, 628.0);
+        // A 628pt centre yields on the narrow row and returns once the row is
+        // wide enough, independently of which tab is active.
+        let dragged = right_panel_width_for_centre(1040.0, 628.0);
+        assert_eq!(dragged, RIGHT_PANEL_MIN_W);
+        let restored = right_panel_width_for_centre(1488.0, 628.0);
         assert!((restored - (1488.0 - 628.0)).abs() < 0.01);
     }
 
@@ -21766,11 +22056,7 @@ fn composer_footer_stays_within_composer_card() {
             let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
             *id_cell.borrow_mut() = Some((
                 ui.make_persistent_id("native-sessions"),
-                ui.make_persistent_id(ui.make_persistent_id((
-                    "native-right-panel",
-                    app.right_tab,
-                    false,
-                ))),
+                ui.make_persistent_id(ui.make_persistent_id(("native-right-panel", false))),
             ));
             app.show_ui(ui);
         });
@@ -21829,11 +22115,7 @@ fn window_resize_keeps_centre_reading_width() {
             let mut guard = handle.borrow_mut();
             let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
             *id_cell.borrow_mut() = Some((
-                ui.make_persistent_id(ui.make_persistent_id((
-                    "native-right-panel",
-                    app.right_tab,
-                    false,
-                ))),
+                ui.make_persistent_id(ui.make_persistent_id(("native-right-panel", false))),
                 ui.make_persistent_id("native-sessions"),
             ));
             app.show_ui(ui);
@@ -21898,11 +22180,7 @@ fn widening_from_a_narrow_window_restores_the_reading_column() {
             let mut guard = handle.borrow_mut();
             let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
             *id_cell.borrow_mut() = Some((
-                ui.make_persistent_id(ui.make_persistent_id((
-                    "native-right-panel",
-                    app.right_tab,
-                    false,
-                ))),
+                ui.make_persistent_id(ui.make_persistent_id(("native-right-panel", false))),
                 ui.make_persistent_id("native-sessions"),
             ));
             app.show_ui(ui);
@@ -21942,7 +22220,7 @@ fn widening_from_a_narrow_window_restores_the_reading_column() {
 }
 
 #[test]
-fn dragged_right_width_persists_per_tab() {
+fn dragged_right_width_persists_across_tabs() {
     use egui_kittest::Harness;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -21959,11 +22237,7 @@ fn dragged_right_width_persists_per_tab() {
             let app = guard.get_or_insert_with(|| NativeApp::demo(ui.ctx()));
             *id_cell.borrow_mut() = Some((
                 ui.make_persistent_id("native-sessions"),
-                ui.make_persistent_id(ui.make_persistent_id((
-                    "native-right-panel",
-                    app.right_tab,
-                    false,
-                ))),
+                ui.make_persistent_id(ui.make_persistent_id(("native-right-panel", false))),
             ));
             app.show_ui(ui);
         });
@@ -21996,20 +22270,31 @@ fn dragged_right_width_persists_per_tab() {
         .outer_rect
         .right();
     let centre = state(&harness).outer_rect.left() - rail_right;
-    let guard = app.borrow();
-    let a = guard.as_ref().expect("app");
-    let recorded = a.centre_widths.get(&a.right_tab).copied();
-    assert!(
-        recorded.is_some_and(|width| (width - centre).abs() < 3.0),
-        "dragged centre must be recorded for persistence: {recorded:?} centre={centre}"
-    );
-    assert!(
-        a.prefs_saved
-            .centre_widths
-            .get(&a.right_tab)
-            .is_some_and(|width| (width - centre).abs() < 3.0),
-        "dragged centre must reach the prefs snapshot"
-    );
+    {
+        let guard = app.borrow();
+        let a = guard.as_ref().expect("app");
+        let recorded = a.centre_width;
+        assert!(
+            recorded.is_some_and(|width| (width - centre).abs() < 3.0),
+            "dragged centre must be recorded for persistence: {recorded:?} centre={centre}"
+        );
+        assert!(
+            a.prefs_saved
+                .centre_width
+                .is_some_and(|width| (width - centre).abs() < 3.0),
+            "dragged centre must reach the prefs snapshot"
+        );
+    }
+
+    for tab in [TAB_FILES, TAB_PLAN, TAB_FILES] {
+        app.borrow_mut().as_mut().expect("app").open_right_tab(tab);
+        harness.run_steps(3);
+        let switched = state(&harness).outer_rect.width();
+        assert!(
+            (switched - after).abs() < 0.5,
+            "tab {tab} must reuse the dragged width: before={after} after={switched}"
+        );
+    }
 }
 #[cfg(test)]
 mod usage_ui_tests {

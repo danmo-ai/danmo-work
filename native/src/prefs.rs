@@ -120,11 +120,13 @@ pub struct Prefs {
     /// still read this field; `theme_scheme` is authoritative.
     #[serde(default = "default_true")]
     pub theme_dark: bool,
-    /// Dragged centre-column widths per tab. Tabs without an entry use the
-    /// reading-column default (centre 764pt, right takes the remainder).
-    /// Older files stored absolute right-panel widths in `right_widths`;
-    /// those entries are ignored so a squeezed split cannot stick.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    /// Dragged centre-column width shared by every right-panel tab.
+    /// `None` uses the reading-column default (centre 764pt, right remainder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre_width: Option<f32>,
+    /// Legacy per-tab widths, read only to migrate the active tab's value.
+    /// Older absolute `right_widths` entries remain ignored.
+    #[serde(default, skip_serializing)]
     pub centre_widths: HashMap<usize, f32>,
     /// Whole-app zoom, in percent.
     #[serde(default = "default_zoom")]
@@ -161,6 +163,7 @@ impl Default for Prefs {
             theme_id: default_theme_id(),
             theme_scheme: Some("system".to_owned()),
             theme_dark: true,
+            centre_width: None,
             centre_widths: HashMap::new(),
             zoom_percent: 100,
             reduce_motion: ReduceMotion::System,
@@ -229,6 +232,15 @@ mod tests {
     fn legacy_right_widths_are_ignored() {
         let old: Prefs = serde_json::from_str(r#"{"right_widths":{"1":859.625}}"#).unwrap();
         assert!(old.centre_widths.is_empty());
+    }
+
+    #[test]
+    fn shared_centre_width_loads_and_legacy_map_stays_deserializable() {
+        let current: Prefs = serde_json::from_str(r#"{"centre_width":640.0}"#).unwrap();
+        assert_eq!(current.centre_width, Some(640.0));
+        let legacy: Prefs = serde_json::from_str(r#"{"centre_widths":{"1":628.0}}"#).unwrap();
+        assert_eq!(legacy.centre_width, None);
+        assert_eq!(legacy.centre_widths.get(&1), Some(&628.0));
     }
 
     #[test]

@@ -1078,6 +1078,41 @@ fn file_panel_lists_and_previews() {
 }
 
 #[test]
+fn file_tree_expands_and_collapses_without_changing_preview() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("README.md").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness
+        .query_all_by_label_contains("Native 文件预览")
+        .next()
+        .is_some());
+
+    harness.get_by_label("src").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("main.rs").next().is_some());
+    assert!(harness
+        .query_all_by_label_contains("Native 文件预览")
+        .next()
+        .is_some());
+
+    harness.get_by_label("src").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("main.rs").next().is_none());
+    assert!(harness
+        .query_all_by_label_contains("Native 文件预览")
+        .next()
+        .is_some());
+
+    harness.get_by_label("src").click_accesskit();
+    harness.run_steps(2);
+    harness.get_by_label("收起全部目录").click_accesskit();
+    harness.run_steps(3);
+    assert!(harness.query_all_by_label("main.rs").next().is_none());
+}
+
+#[test]
 fn left_sidebar_groups_by_project() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
@@ -2416,6 +2451,33 @@ fn markdown_preview_and_source_are_separate_from_editing() {
 }
 
 #[test]
+fn file_header_keeps_metadata_in_more_menu() {
+    let (mut harness, _app) = harness();
+    harness.run_steps(4);
+    open_panel(&mut harness, "文件");
+    harness.get_by_label("README.md").click_accesskit();
+    harness.run_steps(3);
+
+    assert!(harness.query_all_by_label("文件信息").next().is_none());
+    assert!(harness
+        .query_all_by_label_contains("Markdown · ")
+        .next()
+        .is_none());
+    assert!(harness.query_all_by_label("预览").next().is_some());
+    assert!(harness.query_all_by_label("编辑").next().is_some());
+    assert!(harness.query_all_by_label("更多操作").next().is_some());
+    assert!(harness.query_all_by_label("关闭文件").next().is_some());
+
+    harness.get_by_label("更多操作").click_accesskit();
+    harness.run_steps(2);
+    assert!(harness
+        .query_all_by_label_contains("Markdown · ")
+        .next()
+        .is_some());
+    assert!(harness.query_all_by_label("复制路径").next().is_some());
+}
+
+#[test]
 fn html_source_can_open_in_browser_panel() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
@@ -2437,12 +2499,15 @@ fn html_source_can_open_in_browser_panel() {
 }
 
 #[test]
-fn file_panel_filters_current_directory() {
+fn file_panel_filters_loaded_tree() {
     let (mut harness, _app) = harness();
     harness.run_steps(4);
     open_panel(&mut harness, "文件");
     harness.get_by_label("samples").click_accesskit();
     harness.run_steps(3);
+    // Filtering includes loaded descendants even after their branch closes.
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(2);
     harness
         .get_by_role_and_label(egui::Role::TextInput, "筛选文件")
         .focus();
@@ -2455,6 +2520,9 @@ fn file_panel_filters_current_directory() {
     assert!(harness.query_all_by_label("sample.docx").next().is_none());
     harness.get_by_label("清除").click_accesskit();
     harness.run_steps(3);
+    assert!(harness.query_all_by_label("sample.docx").next().is_none());
+    harness.get_by_label("samples").click_accesskit();
+    harness.run_steps(2);
     assert!(harness.query_all_by_label("sample.docx").next().is_some());
 }
 
@@ -2475,11 +2543,11 @@ fn document_files_use_dedicated_read_only_viewers() {
         harness.get_by_label(name).click_accesskit();
         harness.run_steps(8);
         assert!(harness.query_all_by_label("无法预览文件").next().is_none());
-        // The document kind is reported in the file-info popover.
-        harness.get_by_label("文件信息").click_accesskit();
+        // Type and metadata live together at the top of the overflow menu.
+        harness.get_by_label("更多操作").click_accesskit();
         harness.run_steps(2);
         assert!(harness.query_all_by_label_contains(kind).next().is_some());
-        harness.get_by_label("文件信息").click_accesskit();
+        harness.get_by_label("更多操作").click_accesskit();
         harness.run_steps(2);
     }
 }
